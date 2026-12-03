@@ -1,0 +1,790 @@
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  ChevronRight as ChevronExpand,
+  Download,
+  Upload,
+  Lock,
+  BookOpen,
+  Copy,
+  Sparkles,
+  Search,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { http, getApiErrorMessage } from '@/api/http';
+import { useAuth } from '@/stores/auth.context';
+import type {
+  Department,
+  WeekInfo,
+  WeeklyDepartmentGroup,
+  WeeklyScheduleResponse,
+} from '@/types';
+import {
+  COMPANY_SHIFT_LEGEND,
+  computeCompanyTotals,
+  computeDepartmentTotals,
+  evaluateShiftClient,
+} from '@/lib/shiftFormula';
+import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
+import { ShiftCellEditor } from '@/components/schedule/ShiftCellEditor';
+import { ExcelImportModal } from '@/components/schedule/ExcelImportModal';
+import { cn } from '@/lib/utils';
+
+export function SchedulesPage() {
+  const { user, activeWeekNumber } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
+  const queryClient = useQueryClient();
+
+  const [weekNumber, setWeekNumber] = useState<number>(activeWeekNumber || 1);
+  const [selectedDeptId, setSelectedDeptId] = useState<string>('');
+  const [search, setSearch] = useState<string>('');
+  const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  const { data: weeksData } = useQuery<{
+    weeks: WeekInfo[];
+    activeWeekNumber: number;
+    serverToday: string;
+  }>({
+    queryKey: ['weeks', 2027],
+    queryFn: async () => {
+      const res = await http.get('/schedules/weeks', { params: { year: 2027 } });
+      return res.data.data;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const { data: allDepartments } = useQuery<Department[]>({
+    queryKey: ['departments-list'],
+    queryFn: async () => {
+      const res = await http.get('/departments');
+      return res.data.data;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const weeklyQueryKey = ['weekly-schedule', 2027, weekNumber, selectedDeptId, search];
+
+  const { data: scheduleData, isLoading } = useQuery<WeeklyScheduleResponse>({
+    queryKey: weeklyQueryKey,
+    queryFn: async () => {
+      const res = await http.get('/schedules/weekly', {
+        params: {
+          year: 2027,
+          week: weekNumber,
+          ...(selectedDeptId ? { departmentId: selectedDeptId } : {}),
+          ...(search.trim() ? { search: search.trim() } : {}),
+        },
+      });
+      return res.data.data;
+    },
+  });
+
+  // Optimistic UI mutation cho từng ô mã ca (0ms instant totals recalculation!)
+  const cellMutation = useMutation({
+    mutationFn: async (vars: {
+      departmentId: string;
+      employeeId: string;
+      workDate: string;
+      shiftCode: string;
+      manualMealOverride?: { hasLunch: boolean; hasDinner: boolean } | null;
+    }) => {
+      const res = await http.put('/schedules/cell', {
+        employeeId: vars.employeeId,
+        workDate: vars.workDate,
+        shiftCode: vars.shiftCode,
+        manualMealOverride: vars.manualMealOverride ?? null,
+      });
+      return res.data.data;
+    },
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: weeklyQueryKey });
+      const previous = queryClient.getQueryData<WeeklyScheduleResponse>(weeklyQueryKey);
+
+      if (previous) {
+        const next: WeeklyScheduleResponse = {
+          ...previous,
+          departments: previous.departments.map((dept) => {
+            if (dept.id !== vars.departmentId) return dept;
+            return {
+              ...dept,
+              employees: dept.employees.map((emp) => {
+                if (emp.id !== vars.employeeId) return emp;
+                const nextDays = { ...emp.days };
+                if (!vars.shiftCode.trim()) {
+                  delete nextDays[vars.workDate];
+                } else {
+                  nextDays[vars.workDate] = evaluateShiftClient({
+                    departmentCode: dept.code,
+                    rawShiftCode: vars.shiftCode,
+                    shiftRules: dept.shiftRules,
+                    includeInLunch: emp.includeInLunch,
+                    includeInDinner: emp.includeInDinner,
+                    manualMealOverride: vars.manualMealOverride,
+                  });
+                }
+                return { ...emp, days: nextDays };
+              }),
+            };
+          }),
+        };
+        queryClient.setQueryData(weeklyQueryKey, next);
+      }
+
+      return { previous };
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous) {
+        queryClient.setQueryData(weeklyQueryKey, ctx.previous);
+      }
+      toast.error(getApiErrorMessage(err));
+    },
+  });
+
+  const metaMutation = useMutation({
+    mutationFn: async (vars: {
+      employeeId: string;
+      compOffText?: string;
+      annualLeaveText?: string;
+      note?: string;
+    }) => {
+      await http.put('/schedules/weekly-meta', {
+        year: 2027,
+        weekNumber,
+        ...vars,
+      });
+    },
+    onError: (err) => {
+      toast.error(getApiErrorMessage(err));
+      queryClient.invalidateQueries({ queryKey: weeklyQueryKey });
+    },
+  });
+
+  const bulkMutation = useMutation({
+    mutationFn: async (mode: 'COPY_PREVIOUS_WEEK' | 'FILL_DEFAULT_HC') => {
+      const res = await http.post('/schedules/bulk-fill', {
+        year: 2027,
+        weekNumber,
+        departmentId: selectedDeptId || undefined,
+        mode,
+        overwriteExisting: false,
+      });
+      return res.data.data;
+    },
+    onSuccess: (data) => {
+      toast.success(`Đã cập nhật ${data.affected} ô lịch làm việc.`);
+      queryClient.invalidateQueries({ queryKey: weeklyQueryKey });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const handleExportExcel = async () => {
+    setExporting(true);
+    try {
+      const res = await http.get('/excel/export', {
+        params: {
+          year: 2027,
+          week: weekNumber,
+          ...(selectedDeptId ? { departmentId: selectedDeptId } : {}),
+        },
+        responseType: 'blob',
+      });
+      const blob = new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `CA_TONG_TUAN_${String(weekNumber).padStart(2, '0')}_2027.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success('Đã xuất file Excel kèm công thức.');
+    } catch (err) {
+      toast.error(getApiErrorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const days = scheduleData?.week.days ?? [];
+  const departments = scheduleData?.departments ?? [];
+  const canEdit = scheduleData?.week.canEdit ?? false;
+  const isPastWeek = scheduleData?.week.isPastWeek ?? false;
+
+  const companyTotals = useMemo(() => {
+    if (!days.length || !departments.length) return null;
+    return computeCompanyTotals(departments, days);
+  }, [departments, days]);
+
+  const totalEmployees = useMemo(
+    () => departments.reduce((sum, d) => sum + d.employees.length, 0),
+    [departments]
+  );
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-white">
+      {/* Top Toolbar */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Week Navigator */}
+          <div className="flex items-center rounded-md border border-zinc-200 bg-white">
+            <button
+              type="button"
+              disabled={weekNumber <= 1}
+              onClick={() => setWeekNumber((w) => Math.max(1, w - 1))}
+              className="flex h-8 w-7 items-center justify-center border-r border-zinc-200 text-zinc-600 hover:bg-zinc-50 disabled:opacity-40 cursor-pointer"
+              title="Tuần trước"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <select
+              value={weekNumber}
+              onChange={(e) => setWeekNumber(Number(e.target.value))}
+              className="h-8 bg-white px-2 text-xs font-medium text-zinc-950 focus:outline-none tabular-nums"
+            >
+              {(weeksData?.weeks ?? []).map((w) => (
+                <option key={w.weekNumber} value={w.weekNumber}>
+                  {w.label}
+                  {w.isCurrentWeek ? ' · Hiện tại' : w.isPastWeek ? ' · Đã qua' : ''}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={weekNumber >= 53}
+              onClick={() => setWeekNumber((w) => Math.min(53, w + 1))}
+              className="flex h-8 w-7 items-center justify-center border-l border-zinc-200 text-zinc-600 hover:bg-zinc-50 disabled:opacity-40 cursor-pointer"
+              title="Tuần sau"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setWeekNumber(weeksData?.activeWeekNumber ?? activeWeekNumber)}
+          >
+            Tuần hiện tại
+          </Button>
+
+          {/* Lock status badge */}
+          {isPastWeek && !isAdmin && (
+            <Badge tone="warning" className="gap-1 py-1">
+              <Lock className="h-3 w-3" />
+              <span>Tuần đã khóa sổ (Chỉ xem)</span>
+            </Badge>
+          )}
+          {isPastWeek && isAdmin && (
+            <Badge tone="info" className="py-1">
+              Tuần đã qua · Quyền chỉnh sửa Admin
+            </Badge>
+          )}
+
+          {/* Department filter */}
+          {isAdmin ? (
+            <Select
+              value={selectedDeptId}
+              onChange={(e) => setSelectedDeptId(e.target.value)}
+              className="h-8 w-44 text-xs"
+            >
+              <option value="">Tất cả bộ phận ({allDepartments?.length ?? 11})</option>
+              {(allDepartments ?? []).map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} — {d.name}
+                </option>
+              ))}
+            </Select>
+          ) : (
+            <Badge tone="neutral" className="h-8 px-2.5 text-xs">
+              {user?.department?.code} · {user?.department?.name}
+            </Badge>
+          )}
+
+          {/* Search */}
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tìm nhân sự..."
+              className="h-8 w-44 pl-8 text-xs"
+            />
+          </div>
+        </div>
+
+        {/* Action buttons */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button variant="ghost" size="sm" onClick={() => setLegendOpen(true)}>
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>Ký hiệu</span>
+          </Button>
+
+          {canEdit && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={bulkMutation.isPending || weekNumber <= 1}
+                onClick={() => bulkMutation.mutate('COPY_PREVIOUS_WEEK')}
+                title="Sao chép lịch từ tuần liền trước vào các ô đang trống"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy tuần trước</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={bulkMutation.isPending}
+                onClick={() => bulkMutation.mutate('FILL_DEFAULT_HC')}
+                title="Điền mặc định HC (Thứ 2 - Thứ 7) & NT (Chủ Nhật) cho các ô trống"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Điền chuẩn HC</span>
+              </Button>
+            </>
+          )}
+
+          {isAdmin && (
+            <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import Excel</span>
+            </Button>
+          )}
+
+          <Button size="sm" disabled={exporting} onClick={handleExportExcel}>
+            <Download className="h-3.5 w-3.5" />
+            <span>{exporting ? 'Đang xuất...' : 'Xuất Excel'}</span>
+          </Button>
+        </div>
+      </header>
+
+      {/* Subtle status strip */}
+      <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-4 py-1.5 text-[11px] text-zinc-500 shrink-0">
+        <div>
+          Hiển thị <strong className="text-zinc-900 tabular-nums">{totalEmployees}</strong> nhân sự ·{' '}
+          <strong className="text-zinc-900 tabular-nums">{departments.length}</strong> bộ phận
+          {scheduleData?.serverToday && (
+            <span className="ml-2 text-zinc-400 tabular-nums">
+              (Ngày hệ thống: {scheduleData.serverToday})
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="inline-flex items-center gap-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Tính bữa trưa
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> Tính bữa tối
+          </span>
+        </div>
+      </div>
+
+      {/* Main Excel-like Schedule Table */}
+      <div className="flex-1 overflow-auto">
+        {isLoading ? (
+          <div className="flex h-64 items-center justify-center text-xs text-zinc-500">
+            Đang tải bảng lịch tuần {weekNumber}/2027...
+          </div>
+        ) : departments.length === 0 ? (
+          <div className="flex h-64 items-center justify-center text-xs text-zinc-500">
+            Không có dữ liệu bộ phận hoặc nhân sự phù hợp.
+          </div>
+        ) : (
+          <table className="w-full border-collapse text-[13px]">
+            <thead className="sticky top-0 z-20 bg-zinc-100">
+              <tr className="border-b border-zinc-200">
+                <th className="sticky left-0 z-30 w-10 border-r border-zinc-200 bg-zinc-100 px-2 py-2 text-center text-[11px] font-semibold text-zinc-600">
+                  #
+                </th>
+                <th className="sticky left-10 z-30 min-w-[185px] border-r border-zinc-200 bg-zinc-100 px-2.5 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-700">
+                  Họ và tên
+                </th>
+                <th className="min-w-[110px] border-r border-zinc-200 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-700">
+                  Bộ phận
+                </th>
+                <th className="min-w-[165px] border-r border-zinc-200 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-700">
+                  Chức vụ
+                </th>
+                {days.map((d) => (
+                  <th
+                    key={d.date}
+                    className={cn(
+                      'min-w-[88px] border-r border-zinc-200 px-1.5 py-1.5 text-center',
+                      !d.inTargetYear && 'bg-zinc-100/70 text-zinc-400',
+                      d.dayOfWeek === 7 && d.inTargetYear && 'bg-zinc-200/50'
+                    )}
+                  >
+                    <div className="text-[11px] font-semibold text-zinc-800">{d.dayLabel}</div>
+                    <div className="text-[11px] font-normal text-zinc-500 tabular-nums">
+                      {d.shortDate}
+                    </div>
+                  </th>
+                ))}
+                <th className="min-w-[60px] border-r border-zinc-200 bg-zinc-100 px-2 py-2 text-center text-[11px] font-semibold text-zinc-700">
+                  Công
+                </th>
+                <th className="min-w-[64px] border-r border-zinc-200 px-1.5 py-2 text-center text-[11px] font-semibold text-zinc-700">
+                  NB
+                </th>
+                <th className="min-w-[64px] border-r border-zinc-200 px-1.5 py-2 text-center text-[11px] font-semibold text-zinc-700">
+                  NP
+                </th>
+                <th className="min-w-[140px] px-2 py-2 text-left text-[11px] font-semibold text-zinc-700">
+                  Ghi chú
+                </th>
+              </tr>
+            </thead>
+
+            <tbody>
+              {departments.map((dept) => (
+                <DepartmentSection
+                  key={dept.id}
+                  dept={dept}
+                  days={days}
+                  canEdit={canEdit}
+                  collapsed={Boolean(collapsedDepts[dept.id])}
+                  onToggleCollapse={() =>
+                    setCollapsedDepts((prev) => ({ ...prev, [dept.id]: !prev[dept.id] }))
+                  }
+                  onSaveCell={(employeeId, workDate, payload) =>
+                    cellMutation.mutate({
+                      departmentId: dept.id,
+                      employeeId,
+                      workDate,
+                      shiftCode: payload.shiftCode,
+                      manualMealOverride: payload.manualMealOverride,
+                    })
+                  }
+                  onSaveMeta={(employeeId, patch) =>
+                    metaMutation.mutate({ employeeId, ...patch })
+                  }
+                />
+              ))}
+            </tbody>
+
+            {/* Sticky Grand Total Footer for Admin viewing multiple departments */}
+            {companyTotals && departments.length > 1 && (
+              <tfoot className="sticky bottom-0 z-20 border-t-2 border-zinc-300 bg-zinc-100 shadow-[0_-1px_0_#d4d4d8]">
+                <tr className="border-b border-zinc-200 bg-zinc-100 font-semibold text-zinc-950">
+                  <td
+                    colSpan={4}
+                    className="sticky left-0 z-30 border-r border-zinc-200 bg-zinc-100 px-3 py-1.5 text-xs uppercase tracking-wide"
+                  >
+                    TỔNG TOÀN CÔNG TY — ĐI LÀM
+                  </td>
+                  {companyTotals.work.map((val, idx) => (
+                    <td
+                      key={idx}
+                      className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums"
+                    >
+                      {val}
+                    </td>
+                  ))}
+                  <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums">
+                    {companyTotals.weekWorkTotal}
+                  </td>
+                  <td colSpan={3} className="px-2 py-1.5 text-[11px] font-normal text-zinc-500">
+                    Tổng quân số đi làm
+                  </td>
+                </tr>
+                <tr className="border-b border-zinc-200 bg-emerald-50/80 font-semibold text-emerald-900">
+                  <td
+                    colSpan={4}
+                    className="sticky left-0 z-30 border-r border-zinc-200 bg-emerald-50 px-3 py-1.5 text-xs uppercase tracking-wide"
+                  >
+                    TỔNG TOÀN CÔNG TY — BỮA TRƯA
+                  </td>
+                  {companyTotals.lunch.map((val, idx) => (
+                    <td
+                      key={idx}
+                      className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums"
+                    >
+                      {val}
+                    </td>
+                  ))}
+                  <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums">
+                    {companyTotals.weekLunchTotal}
+                  </td>
+                  <td colSpan={3} className="px-2 py-1.5 text-[11px] font-normal text-emerald-700">
+                    Tổng suất cơm trưa
+                  </td>
+                </tr>
+                <tr className="bg-blue-50/80 font-semibold text-blue-900">
+                  <td
+                    colSpan={4}
+                    className="sticky left-0 z-30 border-r border-zinc-200 bg-blue-50 px-3 py-1.5 text-xs uppercase tracking-wide"
+                  >
+                    TỔNG TOÀN CÔNG TY — BỮA TỐI
+                  </td>
+                  {companyTotals.dinner.map((val, idx) => (
+                    <td
+                      key={idx}
+                      className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums"
+                    >
+                      {val}
+                    </td>
+                  ))}
+                  <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums">
+                    {companyTotals.weekDinnerTotal}
+                  </td>
+                  <td colSpan={3} className="px-2 py-1.5 text-[11px] font-normal text-blue-700">
+                    Tổng suất cơm tối
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        )}
+      </div>
+
+      {/* Legend Modal */}
+      <Modal
+        open={legendOpen}
+        onClose={() => setLegendOpen(false)}
+        title="Bảng Ký Hiệu Ca Làm Việc & Nghỉ"
+        description="Áp dụng chuẩn theo mẫu LỊCH CHIA CA TỔNG của Công ty CP Khu nghỉ dưỡng và Sân golf Đầm Vạc."
+      >
+        <div className="divide-y divide-zinc-100 text-xs">
+          {COMPANY_SHIFT_LEGEND.map((item) => (
+            <div key={item.code} className="flex items-center justify-between py-2">
+              <span className="font-mono font-semibold text-zinc-950">{item.code}</span>
+              <span className="text-zinc-600 text-right">{item.desc}</span>
+            </div>
+          ))}
+        </div>
+      </Modal>
+
+      {/* Import Modal (Admin) */}
+      {isAdmin && (
+        <ExcelImportModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          year={2027}
+          weekNumber={weekNumber}
+          weekLabel={scheduleData?.week.label ?? `Tuần ${weekNumber}/2027`}
+          onSuccess={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
+        />
+      )}
+    </div>
+  );
+}
+
+function DepartmentSection({
+  dept,
+  days,
+  canEdit,
+  collapsed,
+  onToggleCollapse,
+  onSaveCell,
+  onSaveMeta,
+}: {
+  dept: WeeklyDepartmentGroup;
+  days: WeeklyScheduleResponse['week']['days'];
+  canEdit: boolean;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  onSaveCell: (
+    employeeId: string,
+    workDate: string,
+    payload: { shiftCode: string; manualMealOverride?: { hasLunch: boolean; hasDinner: boolean } | null }
+  ) => void;
+  onSaveMeta: (
+    employeeId: string,
+    patch: { compOffText?: string; annualLeaveText?: string; note?: string }
+  ) => void;
+}) {
+  const totals = useMemo(() => computeDepartmentTotals(dept, days), [dept, days]);
+
+  return (
+    <>
+      {/* Department Header Strip */}
+      <tr className="border-t-2 border-b border-zinc-200 bg-zinc-50">
+        <td
+          colSpan={15}
+          className="sticky left-0 z-10 bg-zinc-50 px-3 py-1.5"
+        >
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            className="flex items-center gap-2 text-left text-xs font-semibold text-zinc-950 cursor-pointer"
+          >
+            {collapsed ? (
+              <ChevronExpand className="h-3.5 w-3.5 text-zinc-500" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
+            )}
+            <span>{dept.code}</span>
+            <span className="font-normal text-zinc-500">— {dept.name}</span>
+            <Badge tone="neutral" className="ml-1 tabular-nums">
+              {dept.employees.length} NV
+            </Badge>
+            {dept.extraDinnerPerDay > 0 && (
+              <Badge tone="info" className="tabular-nums">
+                +{dept.extraDinnerPerDay} suất tối/ngày
+              </Badge>
+            )}
+          </button>
+        </td>
+      </tr>
+
+      {/* 3 Summary Rows Right Above Department Employees (Matching Excel Layout!) */}
+      <tr className="border-b border-zinc-200 bg-zinc-50/70 text-xs font-semibold text-zinc-900">
+        <td
+          colSpan={4}
+          className="sticky left-0 z-10 border-r border-zinc-200 bg-zinc-50 px-3 py-1 text-[11px] uppercase tracking-wide text-zinc-700"
+        >
+          ĐI LÀM
+        </td>
+        {totals.work.map((val, idx) => (
+          <td
+            key={idx}
+            className="border-r border-zinc-200 px-2 py-1 text-center tabular-nums"
+          >
+            {val}
+          </td>
+        ))}
+        <td className="border-r border-zinc-200 bg-zinc-100/70 px-2 py-1 text-center tabular-nums">
+          {totals.weekWorkTotal}
+        </td>
+        <td colSpan={3} className="bg-zinc-50/40" />
+      </tr>
+
+      <tr className="border-b border-zinc-200 bg-emerald-50/40 text-xs font-semibold text-emerald-800">
+        <td
+          colSpan={4}
+          className="sticky left-0 z-10 border-r border-zinc-200 bg-emerald-50/70 px-3 py-1 text-[11px] uppercase tracking-wide"
+        >
+          BỮA TRƯA
+        </td>
+        {totals.lunch.map((val, idx) => (
+          <td
+            key={idx}
+            className="border-r border-zinc-200 px-2 py-1 text-center tabular-nums"
+          >
+            {val}
+          </td>
+        ))}
+        <td className="border-r border-zinc-200 bg-emerald-50 px-2 py-1 text-center tabular-nums">
+          {totals.weekLunchTotal}
+        </td>
+        <td colSpan={3} className="bg-emerald-50/20" />
+      </tr>
+
+      <tr className="border-b border-zinc-200 bg-blue-50/40 text-xs font-semibold text-blue-800">
+        <td
+          colSpan={4}
+          className="sticky left-0 z-10 border-r border-zinc-200 bg-blue-50/70 px-3 py-1 text-[11px] uppercase tracking-wide"
+        >
+          BỮA TỐI
+        </td>
+        {totals.dinner.map((val, idx) => (
+          <td
+            key={idx}
+            className="border-r border-zinc-200 px-2 py-1 text-center tabular-nums"
+          >
+            {val}
+          </td>
+        ))}
+        <td className="border-r border-zinc-200 bg-blue-50 px-2 py-1 text-center tabular-nums">
+          {totals.weekDinnerTotal}
+        </td>
+        <td colSpan={3} className="bg-blue-50/20" />
+      </tr>
+
+      {/* Employee Rows */}
+      {!collapsed &&
+        dept.employees.map((emp, idx) => {
+          const empWeekWorkUnits = days.reduce((sum, d) => {
+            if (!d.inTargetYear) return sum;
+            const entry = emp.days[d.date];
+            return sum + (entry ? entry.workUnits : 0);
+          }, 0);
+
+          return (
+            <tr
+              key={emp.id}
+              className="border-b border-zinc-200 hover:bg-zinc-50/60"
+            >
+              <td className="sticky left-0 z-10 border-r border-zinc-200 bg-white px-2 py-1 text-center text-[11px] text-zinc-500 tabular-nums">
+                {idx + 1}
+              </td>
+              <td className="sticky left-10 z-10 border-r border-zinc-200 bg-white px-2.5 py-1 text-[13px] font-medium text-zinc-950 whitespace-nowrap">
+                {emp.fullName}
+              </td>
+              <td className="border-r border-zinc-200 px-2 py-1 text-xs text-zinc-600 whitespace-nowrap">
+                {dept.code}
+              </td>
+              <td className="border-r border-zinc-200 px-2 py-1 text-xs text-zinc-600 whitespace-nowrap">
+                {emp.position}
+              </td>
+
+              {days.map((d) => (
+                <td
+                  key={d.date}
+                  className="border-r border-zinc-200 p-0 align-middle"
+                >
+                  <ShiftCellEditor
+                    entry={emp.days[d.date]}
+                    shiftRules={dept.shiftRules}
+                    canEdit={canEdit}
+                    inTargetYear={d.inTargetYear}
+                    onSave={(payload) => onSaveCell(emp.id, d.date, payload)}
+                  />
+                </td>
+              ))}
+
+              <td className="border-r border-zinc-200 bg-zinc-50/70 px-2 py-1 text-center text-xs font-medium text-zinc-900 tabular-nums">
+                {empWeekWorkUnits.toFixed(1)}
+              </td>
+
+              <td className="border-r border-zinc-200 p-0">
+                <input
+                  defaultValue={emp.weeklyMeta.compOffText}
+                  disabled={!canEdit}
+                  onBlur={(e) => {
+                    if (e.target.value !== emp.weeklyMeta.compOffText) {
+                      onSaveMeta(emp.id, { compOffText: e.target.value });
+                    }
+                  }}
+                  className="h-[34px] w-full bg-transparent px-1.5 text-center text-xs tabular-nums focus:bg-zinc-50 focus:outline-none disabled:text-zinc-400"
+                />
+              </td>
+
+              <td className="border-r border-zinc-200 p-0">
+                <input
+                  defaultValue={emp.weeklyMeta.annualLeaveText}
+                  disabled={!canEdit}
+                  onBlur={(e) => {
+                    if (e.target.value !== emp.weeklyMeta.annualLeaveText) {
+                      onSaveMeta(emp.id, { annualLeaveText: e.target.value });
+                    }
+                  }}
+                  className="h-[34px] w-full bg-transparent px-1.5 text-center text-xs tabular-nums focus:bg-zinc-50 focus:outline-none disabled:text-zinc-400"
+                />
+              </td>
+
+              <td className="p-0">
+                <input
+                  defaultValue={emp.weeklyMeta.note}
+                  disabled={!canEdit}
+                  onBlur={(e) => {
+                    if (e.target.value !== emp.weeklyMeta.note) {
+                      onSaveMeta(emp.id, { note: e.target.value });
+                    }
+                  }}
+                  placeholder={canEdit ? '...' : ''}
+                  className="h-[34px] w-full bg-transparent px-2 text-xs text-zinc-700 focus:bg-zinc-50 focus:outline-none disabled:text-zinc-400"
+                />
+              </td>
+            </tr>
+          );
+        })}
+    </>
+  );
+}

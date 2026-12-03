@@ -1,0 +1,106 @@
+import React, { lazy, Suspense } from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Toaster } from 'sonner';
+import { AuthProvider, useAuth } from '@/stores/auth.context';
+import { AppShell } from '@/components/layout/AppShell';
+import { LoginPage } from '@/features/auth/LoginPage';
+
+const SchedulesPage = lazy(() =>
+  import('@/features/schedules/SchedulesPage').then((m) => ({ default: m.SchedulesPage }))
+);
+const DepartmentsPage = lazy(() =>
+  import('@/features/departments/DepartmentsPage').then((m) => ({ default: m.DepartmentsPage }))
+);
+const EmployeesPage = lazy(() =>
+  import('@/features/employees/EmployeesPage').then((m) => ({ default: m.EmployeesPage }))
+);
+const UsersPage = lazy(() =>
+  import('@/features/users/UsersPage').then((m) => ({ default: m.UsersPage }))
+);
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+function PageLoader() {
+  return (
+    <div className="flex h-full min-h-[240px] items-center justify-center text-xs text-zinc-500">
+      Đang tải giao diện...
+    </div>
+  );
+}
+
+function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { user, isLoading } = useAuth();
+  if (isLoading) {
+    return (
+      <div className="flex h-screen items-center justify-center text-xs text-zinc-500">
+        Đang kiểm tra phiên đăng nhập...
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/login" replace />;
+  return <>{children}</>;
+}
+
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (user?.role !== 'ADMIN') {
+    return <Navigate to="/schedules" replace />;
+  }
+  return <>{children}</>;
+}
+
+export function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <BrowserRouter>
+          <Suspense fallback={<PageLoader />}>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route
+                path="/"
+                element={
+                  <ProtectedRoute>
+                    <AppShell />
+                  </ProtectedRoute>
+                }
+              >
+                <Route index element={<Navigate to="/schedules" replace />} />
+                <Route path="schedules" element={<SchedulesPage />} />
+                <Route path="employees" element={<EmployeesPage />} />
+                <Route
+                  path="departments"
+                  element={
+                    <AdminRoute>
+                      <DepartmentsPage />
+                    </AdminRoute>
+                  }
+                />
+                <Route
+                  path="users"
+                  element={
+                    <AdminRoute>
+                      <UsersPage />
+                    </AdminRoute>
+                  }
+                />
+              </Route>
+              <Route path="*" element={<Navigate to="/schedules" replace />} />
+            </Routes>
+          </Suspense>
+        </BrowserRouter>
+        <Toaster position="bottom-right" richColors={false} closeButton />
+      </AuthProvider>
+    </QueryClientProvider>
+  );
+}
+
+export default App;

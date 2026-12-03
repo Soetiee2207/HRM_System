@@ -1,0 +1,89 @@
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { http } from '@/api/http';
+import type { AuthUser } from '@/types';
+
+interface AuthContextValue {
+  user: AuthUser | null;
+  serverToday: string | null;
+  activeWeekNumber: number;
+  isLoading: boolean;
+  login: (email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+  refreshMe: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [serverToday, setServerToday] = useState<string | null>(null);
+  const [activeWeekNumber, setActiveWeekNumber] = useState<number>(1);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const refreshMe = useCallback(async () => {
+    const token = localStorage.getItem('hrm_access_token');
+    if (!token) {
+      setUser(null);
+      setIsLoading(false);
+      return;
+    }
+    try {
+      const res = await http.get('/auth/me');
+      const d = res.data.data;
+      setUser(d.user);
+      setServerToday(d.serverToday);
+      setActiveWeekNumber(d.activeWeekNumber ?? 1);
+    } catch {
+      localStorage.removeItem('hrm_access_token');
+      setUser(null);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshMe();
+  }, [refreshMe]);
+
+  const login = async (email: string, password: string) => {
+    const res = await http.post('/auth/login', { email, password });
+    const d = res.data.data;
+    localStorage.setItem('hrm_access_token', d.accessToken);
+    setUser(d.user);
+    setServerToday(d.serverToday);
+    setActiveWeekNumber(d.activeWeekNumber ?? 1);
+  };
+
+  const logout = async () => {
+    try {
+      await http.post('/auth/logout');
+    } catch {
+      // ignore network error on logout
+    } finally {
+      localStorage.removeItem('hrm_access_token');
+      setUser(null);
+    }
+  };
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        serverToday,
+        activeWeekNumber,
+        isLoading,
+        login,
+        logout,
+        refreshMe,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
+  return ctx;
+}

@@ -1,0 +1,539 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Plus, Pencil, Search } from 'lucide-react';
+import { toast } from 'sonner';
+import { http, getApiErrorMessage } from '@/api/http';
+import { useAuth } from '@/stores/auth.context';
+import type { Department, Employee, EmployeeStatus, EmploymentType, Gender } from '@/types';
+import { Badge, Button, Input, Label, Select, SlideOver } from '@/components/ui/primitives';
+
+const STATUS_LABELS: Record<EmployeeStatus, { label: string; tone: 'success' | 'warning' | 'neutral' | 'danger' }> = {
+  ACTIVE: { label: 'Đang làm việc', tone: 'success' },
+  MATERNITY_LEAVE: { label: 'Nghỉ thai sản', tone: 'warning' },
+  INACTIVE: { label: 'Tạm nghỉ', tone: 'neutral' },
+  RESIGNED: { label: 'Đã nghỉ việc', tone: 'danger' },
+};
+
+const EMPTY_FORM = {
+  employeeCode: '',
+  fullName: '',
+  departmentId: '',
+  teamName: '',
+  position: 'Nhân viên',
+  email: '',
+  phone: '',
+  gender: '' as '' | Gender,
+  dateOfBirth: '',
+  nationalId: '',
+  address: '',
+  joinDate: new Date().toISOString().slice(0, 10),
+  employmentType: 'FULL_TIME' as EmploymentType,
+  status: 'ACTIVE' as EmployeeStatus,
+  includeInLunch: true,
+  includeInDinner: true,
+  compOffBalance: 0,
+  annualLeaveBalance: 12,
+  sortOrder: 0,
+  notes: '',
+  withAccount: false,
+  accountEmail: '',
+  accountPassword: '',
+  accountRole: 'DEPARTMENT_MANAGER' as 'ADMIN' | 'DEPARTMENT_MANAGER',
+};
+
+export function EmployeesPage() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
+  const queryClient = useQueryClient();
+
+  const [deptFilter, setDeptFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editing, setEditing] = useState<Employee | null>(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+
+  const { data: departments = [] } = useQuery<Department[]>({
+    queryKey: ['departments-list'],
+    queryFn: async () => {
+      const res = await http.get('/departments');
+      return res.data.data;
+    },
+  });
+
+  const { data: employees = [], isLoading } = useQuery<Employee[]>({
+    queryKey: ['employees', deptFilter, statusFilter, search],
+    queryFn: async () => {
+      const res = await http.get('/employees', {
+        params: {
+          ...(deptFilter ? { departmentId: deptFilter } : {}),
+          ...(statusFilter ? { status: statusFilter } : {}),
+          ...(search.trim() ? { search: search.trim() } : {}),
+        },
+      });
+      return res.data.data;
+    },
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const payload = {
+        employeeCode: form.employeeCode,
+        fullName: form.fullName,
+        departmentId: form.departmentId,
+        teamName: form.teamName || null,
+        position: form.position,
+        email: form.email || null,
+        phone: form.phone || null,
+        gender: form.gender || null,
+        dateOfBirth: form.dateOfBirth || null,
+        nationalId: form.nationalId || null,
+        address: form.address || null,
+        joinDate: form.joinDate || null,
+        employmentType: form.employmentType,
+        status: form.status,
+        includeInLunch: form.includeInLunch,
+        includeInDinner: form.includeInDinner,
+        compOffBalance: Number(form.compOffBalance),
+        annualLeaveBalance: Number(form.annualLeaveBalance),
+        sortOrder: Number(form.sortOrder),
+        notes: form.notes || null,
+        ...(!editing && form.withAccount
+          ? {
+              createAccount: {
+                email: form.accountEmail,
+                password: form.accountPassword,
+                role: form.accountRole,
+              },
+            }
+          : {}),
+      };
+
+      if (editing) {
+        await http.patch(`/employees/${editing.id}`, payload);
+      } else {
+        await http.post('/employees', payload);
+      }
+    },
+    onSuccess: () => {
+      toast.success(editing ? 'Đã cập nhật hồ sơ nhân sự.' : 'Đã thêm nhân sự mới.');
+      setDrawerOpen(false);
+      setEditing(null);
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const openCreate = () => {
+    setEditing(null);
+    setForm({
+      ...EMPTY_FORM,
+      departmentId: departments[0]?.id ?? '',
+      employeeCode: `HRL${String(employees.length + 1).padStart(3, '0')}`,
+    });
+    setDrawerOpen(true);
+  };
+
+  const openEdit = (emp: Employee) => {
+    setEditing(emp);
+    setForm({
+      ...EMPTY_FORM,
+      employeeCode: emp.employeeCode,
+      fullName: emp.fullName,
+      departmentId: emp.departmentId,
+      teamName: emp.teamName ?? '',
+      position: emp.position,
+      email: emp.email ?? '',
+      phone: emp.phone ?? '',
+      gender: emp.gender ?? '',
+      dateOfBirth: emp.dateOfBirth ? emp.dateOfBirth.slice(0, 10) : '',
+      nationalId: emp.nationalId ?? '',
+      address: emp.address ?? '',
+      joinDate: emp.joinDate ? emp.joinDate.slice(0, 10) : '',
+      employmentType: emp.employmentType,
+      status: emp.status,
+      includeInLunch: emp.includeInLunch,
+      includeInDinner: emp.includeInDinner,
+      compOffBalance: emp.compOffBalance,
+      annualLeaveBalance: emp.annualLeaveBalance,
+      sortOrder: emp.sortOrder,
+      notes: emp.notes ?? '',
+    });
+    setDrawerOpen(true);
+  };
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-white">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-6 py-3.5 shrink-0">
+        <div>
+          <h1 className="text-base font-semibold tracking-tight text-zinc-950">
+            Quản lý Hồ sơ Nhân sự
+          </h1>
+          <p className="text-xs text-zinc-500">
+            {isAdmin
+              ? `Danh sách toàn bộ nhân sự công ty (${employees.length} hồ sơ).`
+              : `Danh sách nhân sự thuộc ${user?.department?.code ?? 'bộ phận của bạn'} (${employees.length} hồ sơ).`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <Select
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value)}
+              className="h-8 w-44 text-xs"
+            >
+              <option value="">Tất cả bộ phận</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} — {d.name}
+                </option>
+              ))}
+            </Select>
+          )}
+          <Select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="h-8 w-36 text-xs"
+          >
+            <option value="">Mọi trạng thái</option>
+            <option value="ACTIVE">Đang làm việc</option>
+            <option value="MATERNITY_LEAVE">Nghỉ thai sản</option>
+            <option value="INACTIVE">Tạm nghỉ</option>
+            <option value="RESIGNED">Đã nghỉ việc</option>
+          </Select>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Mã NV, Họ tên, SĐT..."
+              className="h-8 w-48 pl-8 text-xs"
+            />
+          </div>
+          {isAdmin && (
+            <Button size="sm" onClick={openCreate}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>Thêm nhân sự</span>
+            </Button>
+          )}
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-auto p-6">
+        <div className="rounded-lg border border-zinc-200 bg-white overflow-x-auto">
+          <table className="w-full border-collapse text-[13px]">
+            <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-600">
+              <tr>
+                <th className="px-3 py-2.5">Mã NV</th>
+                <th className="px-3 py-2.5">Họ và tên</th>
+                <th className="px-3 py-2.5">Bộ phận</th>
+                <th className="px-3 py-2.5">Chức vụ / Tổ</th>
+                <th className="px-3 py-2.5">Liên hệ</th>
+                <th className="px-3 py-2.5 text-center">Suất ăn</th>
+                <th className="px-3 py-2.5 text-center">Trạng thái</th>
+                {isAdmin && <th className="px-3 py-2.5 text-right">Thao tác</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-200">
+              {isLoading ? (
+                <tr>
+                  <td colSpan={isAdmin ? 8 : 7} className="px-4 py-8 text-center text-xs text-zinc-500">
+                    Đang tải danh sách nhân sự...
+                  </td>
+                </tr>
+              ) : employees.length === 0 ? (
+                <tr>
+                  <td colSpan={isAdmin ? 8 : 7} className="px-4 py-8 text-center text-xs text-zinc-500">
+                    Không tìm thấy nhân sự phù hợp.
+                  </td>
+                </tr>
+              ) : (
+                employees.map((emp) => {
+                  const st = STATUS_LABELS[emp.status];
+                  return (
+                    <tr key={emp.id} className="hover:bg-zinc-50/70">
+                      <td className="px-3 py-2 font-mono text-xs text-zinc-600 tabular-nums">
+                        {emp.employeeCode}
+                      </td>
+                      <td className="px-3 py-2 font-medium text-zinc-950 whitespace-nowrap">
+                        {emp.fullName}
+                      </td>
+                      <td className="px-3 py-2 text-xs text-zinc-700 whitespace-nowrap">
+                        {emp.department.code}
+                      </td>
+                      <td className="px-3 py-2 text-xs text-zinc-600">
+                        <div>{emp.position}</div>
+                        {emp.teamName && <div className="text-[11px] text-zinc-400">{emp.teamName}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-xs text-zinc-600 tabular-nums">
+                        <div>{emp.phone || '—'}</div>
+                        {emp.email && <div className="text-[11px] text-zinc-400">{emp.email}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-center text-[11px]">
+                        <span className={emp.includeInLunch ? 'text-emerald-700' : 'text-zinc-400'}>
+                          Trưa
+                        </span>
+                        <span className="mx-1 text-zinc-300">·</span>
+                        <span className={emp.includeInDinner ? 'text-blue-700' : 'text-zinc-400'}>
+                          Tối
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-center">
+                        <Badge tone={st.tone}>{st.label}</Badge>
+                      </td>
+                      {isAdmin && (
+                        <td className="px-3 py-2 text-right">
+                          <Button variant="ghost" size="sm" onClick={() => openEdit(emp)}>
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Sửa</span>
+                          </Button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Full Employee Profile SlideOver (Admin) */}
+      <SlideOver
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={editing ? `Hồ sơ nhân sự — ${editing.fullName}` : 'Thêm nhân sự mới'}
+        description="Cập nhật đầy đủ thông tin cá nhân, bộ phận, chức vụ và cấu hình suất ăn mặc định."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveMutation.mutate();
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Mã nhân viên *</Label>
+              <Input
+                required
+                value={form.employeeCode}
+                onChange={(e) => setForm({ ...form, employeeCode: e.target.value })}
+              />
+            </div>
+            <div>
+              <Label>Họ và tên *</Label>
+              <Input
+                required
+                value={form.fullName}
+                onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Bộ phận *</Label>
+              <Select
+                required
+                value={form.departmentId}
+                onChange={(e) => setForm({ ...form, departmentId: e.target.value })}
+              >
+                <option value="">-- Chọn bộ phận --</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <Label>Chức vụ *</Label>
+              <Input
+                required
+                value={form.position}
+                onChange={(e) => setForm({ ...form, position: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Tổ chuyên môn (nếu có)</Label>
+              <Input
+                value={form.teamName}
+                onChange={(e) => setForm({ ...form, teamName: e.target.value })}
+                placeholder="VD: Tổ Kỹ thuật, Tổ Lái máy"
+              />
+            </div>
+            <div>
+              <Label>Thứ tự trong bộ phận</Label>
+              <Input
+                type="number"
+                min={0}
+                value={form.sortOrder}
+                onChange={(e) => setForm({ ...form, sortOrder: Number(e.target.value) })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Số điện thoại</Label>
+              <Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+            </div>
+            <div>
+              <Label>Email liên hệ</Label>
+              <Input
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <Label>Giới tính</Label>
+              <Select
+                value={form.gender}
+                onChange={(e) => setForm({ ...form, gender: e.target.value as '' | Gender })}
+              >
+                <option value="">--</option>
+                <option value="MALE">Nam</option>
+                <option value="FEMALE">Nữ</option>
+                <option value="OTHER">Khác</option>
+              </Select>
+            </div>
+            <div>
+              <Label>Ngày sinh</Label>
+              <Input
+                type="date"
+                value={form.dateOfBirth}
+                onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
+              />
+            </div>
+            <div>
+              <Label>Số CCCD</Label>
+              <Input
+                value={form.nationalId}
+                onChange={(e) => setForm({ ...form, nationalId: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div>
+            <Label>Địa chỉ thường trú / liên hệ</Label>
+            <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <Label>Ngày vào làm</Label>
+              <Input
+                type="date"
+                value={form.joinDate}
+                onChange={(e) => setForm({ ...form, joinDate: e.target.value })}
+              />
+            </div>
+            <div>
+              <Label>Loại hợp đồng</Label>
+              <Select
+                value={form.employmentType}
+                onChange={(e) =>
+                  setForm({ ...form, employmentType: e.target.value as EmploymentType })
+                }
+              >
+                <option value="FULL_TIME">Chính thức</option>
+                <option value="PROBATION">Thử việc</option>
+                <option value="SEASONAL">Thời vụ</option>
+                <option value="PART_TIME">Bán thời gian</option>
+              </Select>
+            </div>
+            <div>
+              <Label>Trạng thái</Label>
+              <Select
+                value={form.status}
+                onChange={(e) => setForm({ ...form, status: e.target.value as EmployeeStatus })}
+              >
+                <option value="ACTIVE">Đang làm việc</option>
+                <option value="MATERNITY_LEAVE">Nghỉ thai sản</option>
+                <option value="INACTIVE">Tạm nghỉ</option>
+                <option value="RESIGNED">Đã nghỉ việc</option>
+              </Select>
+            </div>
+          </div>
+
+          <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3 space-y-2">
+            <div className="text-xs font-semibold text-zinc-900">Cấu hình suất ăn &amp; phép</div>
+            <div className="flex items-center gap-6 text-xs">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.includeInLunch}
+                  onChange={(e) => setForm({ ...form, includeInLunch: e.target.checked })}
+                />
+                <span>Tính suất ăn trưa theo công thức ca</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.includeInDinner}
+                  onChange={(e) => setForm({ ...form, includeInDinner: e.target.checked })}
+                />
+                <span>Tính suất ăn tối theo công thức ca</span>
+              </label>
+            </div>
+          </div>
+
+          {!editing && (
+            <div className="rounded-md border border-zinc-200 p-3 space-y-3">
+              <label className="flex items-center gap-2 text-xs font-medium text-zinc-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.withAccount}
+                  onChange={(e) => setForm({ ...form, withAccount: e.target.checked })}
+                />
+                <span>Cấp luôn tài khoản đăng nhập hệ thống cho nhân sự này</span>
+              </label>
+              {form.withAccount && (
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <Label>Email đăng nhập *</Label>
+                    <Input
+                      type="email"
+                      required
+                      value={form.accountEmail}
+                      onChange={(e) => setForm({ ...form, accountEmail: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <Label>Mật khẩu khởi tạo *</Label>
+                    <Input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={form.accountPassword}
+                      onChange={(e) => setForm({ ...form, accountPassword: e.target.value })}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-zinc-100 pt-3">
+            <Button variant="outline" onClick={() => setDrawerOpen(false)}>
+              Hủy
+            </Button>
+            <Button type="submit" disabled={saveMutation.isPending}>
+              {saveMutation.isPending ? 'Đang lưu...' : 'Lưu hồ sơ nhân sự'}
+            </Button>
+          </div>
+        </form>
+      </SlideOver>
+    </div>
+  );
+}

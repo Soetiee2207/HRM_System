@@ -1,0 +1,196 @@
+import React, { useState } from 'react';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import {
+  CalendarDays,
+  Building2,
+  Users,
+  ShieldCheck,
+  PanelLeftClose,
+  PanelLeftOpen,
+  LogOut,
+  KeyRound,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { useAuth } from '@/stores/auth.context';
+import { http, getApiErrorMessage } from '@/api/http';
+import { cn } from '@/lib/utils';
+import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
+
+export function AppShell() {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [collapsed, setCollapsed] = useState(false);
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [savingPwd, setSavingPwd] = useState(false);
+
+  const isAdmin = user?.role === 'ADMIN';
+
+  const navItems = [
+    { to: '/schedules', label: 'Lịch chia ca tuần', icon: CalendarDays, visible: true },
+    { to: '/departments', label: 'Bộ phận & Công thức', icon: Building2, visible: isAdmin },
+    { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: true },
+    { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, visible: isAdmin },
+  ].filter((item) => item.visible);
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPwd(true);
+    try {
+      await http.patch('/auth/change-password', { currentPassword, newPassword });
+      toast.success('Đã đổi mật khẩu thành công.');
+      setPwdOpen(false);
+      setCurrentPassword('');
+      setNewPassword('');
+    } catch (err) {
+      toast.error(getApiErrorMessage(err));
+    } finally {
+      setSavingPwd(false);
+    }
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-white text-zinc-950">
+      {/* Minimalist Zinc Sidebar */}
+      <aside
+        className={cn(
+          'flex h-full flex-col border-r border-zinc-200 bg-zinc-50 transition-[width] duration-150 shrink-0',
+          collapsed ? 'w-14' : 'w-56'
+        )}
+      >
+        <div className="flex h-12 items-center justify-between border-b border-zinc-200 px-3">
+          {!collapsed && (
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold tracking-tight text-zinc-950">
+                ĐẦM VẠC HRM
+              </div>
+              <div className="truncate text-[11px] text-zinc-500">Lịch chia ca 2027</div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            className="rounded p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-950 cursor-pointer"
+            title={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+          >
+            {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-2">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                title={collapsed ? item.label : undefined}
+                className={({ isActive }) =>
+                  cn(
+                    'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
+                    isActive
+                      ? 'bg-zinc-950 text-zinc-50'
+                      : 'text-zinc-700 hover:bg-zinc-200/60 hover:text-zinc-950',
+                    collapsed && 'justify-center px-0'
+                  )
+                }
+              >
+                <Icon className="h-4 w-4 shrink-0 stroke-[1.75]" />
+                {!collapsed && <span className="truncate">{item.label}</span>}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-zinc-200 p-2.5">
+          {!collapsed && user && (
+            <div className="mb-2 rounded-md border border-zinc-200 bg-white px-2.5 py-2">
+              <div className="truncate text-xs font-medium text-zinc-950">{user.fullName}</div>
+              <div className="truncate text-[11px] text-zinc-500">{user.email}</div>
+              <div className="mt-1.5">
+                {isAdmin ? (
+                  <Badge tone="dark">Admin toàn hệ thống</Badge>
+                ) : (
+                  <Badge tone="neutral">{user.department?.code ?? 'Bộ phận'}</Badge>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className={cn('flex gap-1', collapsed ? 'flex-col items-center' : 'items-center')}>
+            <Button
+              variant="ghost"
+              size={collapsed ? 'icon' : 'sm'}
+              className={cn(!collapsed && 'flex-1 justify-start text-zinc-600')}
+              onClick={() => setPwdOpen(true)}
+              title="Đổi mật khẩu"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {!collapsed && <span>Mật khẩu</span>}
+            </Button>
+            <Button
+              variant="ghost"
+              size={collapsed ? 'icon' : 'sm'}
+              className={cn(!collapsed && 'text-zinc-600 hover:text-red-700')}
+              onClick={handleLogout}
+              title="Đăng xuất"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              {!collapsed && <span>Thoát</span>}
+            </Button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Workspace */}
+      <main className="flex flex-1 flex-col min-w-0 overflow-hidden bg-white">
+        <Outlet />
+      </main>
+
+      <Modal
+        open={pwdOpen}
+        onClose={() => setPwdOpen(false)}
+        title="Đổi mật khẩu tài khoản"
+        description="Cập nhật mật khẩu đăng nhập nội bộ của bạn."
+      >
+        <form onSubmit={handleChangePassword} className="space-y-3">
+          <div>
+            <Label htmlFor="current-pwd">Mật khẩu hiện tại</Label>
+            <Input
+              id="current-pwd"
+              type="password"
+              required
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="new-pwd">Mật khẩu mới (tối thiểu 6 ký tự)</Label>
+            <Input
+              id="new-pwd"
+              type="password"
+              required
+              minLength={6}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setPwdOpen(false)}>
+              Hủy
+            </Button>
+            <Button type="submit" disabled={savingPwd}>
+              {savingPwd ? 'Đang lưu...' : 'Cập nhật mật khẩu'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}

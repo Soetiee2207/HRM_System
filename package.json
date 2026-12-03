@@ -1,0 +1,19 @@
+{
+  "name": "hrm-schedule-system",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "postinstall": "npm --workspace server run prisma:generate",
+    "dev": "node scripts/dev.mjs",
+    "build": "npm --workspace server run prisma:generate && npm --workspace server run build && npm --workspace client run build",
+    "build:vercel": "npm --workspace server run prisma:generate && npm --workspace client run build",
+    "test": "npm --workspace server run test",
+    "db:push": "npm --workspace server run prisma:push",
+    "db:migrate:deploy": "npm --workspace server run prisma:migrate:deploy",
+    "db:seed": "npm --workspace server run prisma:seed"
+  }
+}

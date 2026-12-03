@@ -1,0 +1,185 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  ADMIN
+  DEPARTMENT_MANAGER
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PROBATION
+  SEASONAL
+  PART_TIME
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  MATERNITY_LEAVE
+  INACTIVE
+  RESIGNED
+}
+
+enum ShiftCategory {
+  WORK
+  WEEKLY_OFF
+  ANNUAL_LEAVE
+  COMP_OFF
+  HOLIDAY
+  UNPAID_LEAVE
+  SICK_LEAVE
+  BUSINESS_TRIP
+}
+
+model Department {
+  id                String   @id @default(uuid()) @db.Uuid
+  code              String   @unique @db.VarChar(40)
+  name              String   @db.VarChar(150)
+  description       String?  @db.Text
+  extraLunchPerDay  Int      @default(0) @map("extra_lunch_per_day")
+  extraDinnerPerDay Int      @default(0) @map("extra_dinner_per_day")
+  sortOrder         Int      @default(0) @map("sort_order")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  employees  Employee[]
+  managers   User[]
+  shiftRules DepartmentShiftRule[]
+
+  @@index([sortOrder])
+  @@map("departments")
+}
+
+model DepartmentShiftRule {
+  id             String        @id @default(uuid()) @db.Uuid
+  departmentId   String?       @map("department_id") @db.Uuid
+  shiftCode      String        @map("shift_code") @db.VarChar(40)
+  category       ShiftCategory @default(WORK)
+  countsAsWork   Boolean       @default(true) @map("counts_as_work")
+  workDaysWeight Decimal       @default(1.0) @map("work_days_weight") @db.Decimal(3, 1)
+  countsAsLunch  Boolean       @default(false) @map("counts_as_lunch")
+  countsAsDinner Boolean       @default(false) @map("counts_as_dinner")
+  description    String?       @db.VarChar(255)
+  sortOrder      Int           @default(0) @map("sort_order")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  @@unique([departmentId, shiftCode], name: "uq_dept_shift_code")
+  @@index([departmentId])
+  @@map("department_shift_rules")
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique @db.VarChar(150)
+  passwordHash String    @map("password_hash") @db.VarChar(255)
+  fullName     String    @map("full_name") @db.VarChar(150)
+  role         Role      @default(DEPARTMENT_MANAGER)
+  departmentId String?   @map("department_id") @db.Uuid
+  employeeId   String?   @unique @map("employee_id") @db.Uuid
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  department     Department?     @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  employee       Employee?       @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  updatedEntries DailySchedule[] @relation("ScheduleUpdatedBy")
+
+  @@index([departmentId])
+  @@map("users")
+}
+
+model Employee {
+  id                 String         @id @default(uuid()) @db.Uuid
+  employeeCode       String         @unique @map("employee_code") @db.VarChar(30)
+  fullName           String         @map("full_name") @db.VarChar(150)
+  departmentId       String         @map("department_id") @db.Uuid
+  teamName           String?        @map("team_name") @db.VarChar(100)
+  position           String         @default("Nhân viên") @db.VarChar(120)
+  email              String?        @db.VarChar(150)
+  phone              String?        @db.VarChar(30)
+  gender             Gender?
+  dateOfBirth        DateTime?      @map("date_of_birth") @db.Date
+  nationalId         String?        @map("national_id") @db.VarChar(30)
+  address            String?        @db.Text
+  joinDate           DateTime       @default(now()) @map("join_date") @db.Date
+  resignDate         DateTime?      @map("resign_date") @db.Date
+  employmentType     EmploymentType @default(FULL_TIME) @map("employment_type")
+  status             EmployeeStatus @default(ACTIVE)
+  includeInLunch     Boolean        @default(true) @map("include_in_lunch")
+  includeInDinner    Boolean        @default(true) @map("include_in_dinner")
+  compOffBalance     Decimal        @default(0) @map("comp_off_balance") @db.Decimal(6, 1)
+  annualLeaveBalance Decimal        @default(0) @map("annual_leave_balance") @db.Decimal(5, 1)
+  sortOrder          Int            @default(0) @map("sort_order")
+  notes              String?        @db.Text
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+
+  department  Department           @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  user        User?
+  schedules   DailySchedule[]
+  weeklyMetas WeeklyEmployeeMeta[]
+
+  @@index([departmentId, sortOrder])
+  @@index([status])
+  @@map("employees")
+}
+
+model DailySchedule {
+  id                   String   @id @default(uuid()) @db.Uuid
+  employeeId           String   @map("employee_id") @db.Uuid
+  workDate             DateTime @map("work_date") @db.Date
+  shiftCode            String   @map("shift_code") @db.VarChar(40)
+  isWorking            Boolean  @default(true) @map("is_working")
+  workUnits            Decimal  @default(1.0) @map("work_units") @db.Decimal(3, 1)
+  hasLunch             Boolean  @default(false) @map("has_lunch")
+  hasDinner            Boolean  @default(false) @map("has_dinner")
+  isManualMealOverride Boolean  @default(false) @map("is_manual_meal_override")
+  cellNote             String?  @map("cell_note") @db.VarChar(255)
+  updatedById          String?  @map("updated_by_id") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  employee  Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  updatedBy User?    @relation("ScheduleUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([employeeId, workDate], name: "uq_employee_work_date")
+  @@index([workDate])
+  @@index([employeeId, workDate])
+  @@map("daily_schedules")
+}
+
+model WeeklyEmployeeMeta {
+  id              String   @id @default(uuid()) @db.Uuid
+  employeeId      String   @map("employee_id") @db.Uuid
+  year            Int      @default(2027)
+  weekNumber      Int      @map("week_number")
+  compOffText     String?  @map("comp_off_text") @db.VarChar(50)
+  annualLeaveText String?  @map("annual_leave_text") @db.VarChar(50)
+  note            String?  @db.VarChar(255)
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, year, weekNumber], name: "uq_employee_year_week")
+  @@index([year, weekNumber])
+  @@map("weekly_employee_metas")
+}

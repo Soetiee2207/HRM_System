@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  getWeeksOfYear,
+  getWeekByDate,
+  getActiveWeekNumber,
+  isDateLockedForNonAdmin,
+} from './week2027.util';
+
+test('getWeeksOfYear(2027) generates 53 weeks covering 2027-01-01 to 2027-12-31', () => {
+  const weeks = getWeeksOfYear(2027);
+  assert.equal(weeks.length, 53);
+
+  // Week 1: Fri 01/01/2027 - Sun 03/01/2027
+  assert.equal(weeks[0].weekNumber, 1);
+  assert.equal(weeks[0].startDate, '2027-01-01');
+  assert.equal(weeks[0].endDate, '2027-01-03');
+  assert.equal(weeks[0].gridStartDate, '2026-12-28');
+  assert.equal(weeks[0].gridEndDate, '2027-01-03');
+  assert.equal(weeks[0].days.length, 7);
+
+  // Week 2: Mon 04/01/2027 - Sun 10/01/2027
+  assert.equal(weeks[1].startDate, '2027-01-04');
+  assert.equal(weeks[1].endDate, '2027-01-10');
+
+  // Week 53: Mon 27/12/2027 - Fri 31/12/2027
+  const last = weeks[weeks.length - 1];
+  assert.equal(last.weekNumber, 53);
+  assert.equal(last.startDate, '2027-12-27');
+  assert.equal(last.endDate, '2027-12-31');
+});
+
+test('getActiveWeekNumber auto-selects current week or Week 1 before 2027', () => {
+  assert.equal(getActiveWeekNumber('2026-12-03', 2027), 1);
+  assert.equal(getActiveWeekNumber('2027-01-01', 2027), 1);
+  assert.equal(getActiveWeekNumber('2027-01-03', 2027), 1);
+  assert.equal(getActiveWeekNumber('2027-01-04', 2027), 2);
+  assert.equal(getActiveWeekNumber('2027-12-31', 2027), 53);
+  assert.equal(getActiveWeekNumber('2028-01-05', 2027), 53);
+});
+
+test('isDateLockedForNonAdmin locks past weeks and allows current/future weeks', () => {
+  // On Mon 2027-01-04 (Week 2), Week 1 (ends 2027-01-03) is locked
+  assert.equal(isDateLockedForNonAdmin('2027-01-02', '2027-01-04', 2027), true);
+  // Week 2 itself is editable
+  assert.equal(isDateLockedForNonAdmin('2027-01-04', '2027-01-04', 2027), false);
+  assert.equal(isDateLockedForNonAdmin('2027-01-10', '2027-01-04', 2027), false);
+  // Future week 3 is editable
+  assert.equal(isDateLockedForNonAdmin('2027-01-12', '2027-01-04', 2027), false);
+  // On 2026-12-03, Week 1 is not locked
+  assert.equal(isDateLockedForNonAdmin('2027-01-01', '2026-12-03', 2027), false);
+
+  const w = getWeekByDate('2027-01-04', 2027);
+  assert.equal(w?.weekNumber, 2);
+});

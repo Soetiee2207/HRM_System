@@ -1,0 +1,94 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import compression from 'compression';
+import cookieParser from 'cookie-parser';
+import morgan from 'morgan';
+import { env } from './config/env';
+import { prisma } from './config/db';
+import { errorHandler } from './middlewares/error.middleware';
+import { authRouter } from './modules/auth/auth.routes';
+import { usersRouter } from './modules/users/users.routes';
+import { departmentsRouter } from './modules/departments/departments.routes';
+import { employeesRouter } from './modules/employees/employees.routes';
+import { schedulesRouter } from './modules/schedules/schedules.routes';
+import { excelRouter } from './modules/excel/excel.routes';
+
+export function createApp() {
+  const app = express();
+
+  app.use(helmet({ contentSecurityPolicy: false }));
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) return callback(null, true);
+        if (env.ALLOWED_ORIGINS.includes(origin) || env.ALLOWED_ORIGINS.includes('*')) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
+      credentials: true,
+    })
+  );
+  app.use(compression());
+  app.use(cookieParser());
+  app.use(express.json({ limit: '2mb' }));
+  app.use(morgan(env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+
+  app.get('/api/v1/health', async (req, res) => {
+    const checkDb = req.query.db === '1' || req.query.db === 'true';
+    let dbStatus: 'skipped' | 'ok' | 'error' = 'skipped';
+    if (checkDb) {
+      try {
+        await prisma.$queryRaw`SELECT 1`;
+        dbStatus = 'ok';
+      } catch {
+        dbStatus = 'error';
+      }
+    }
+    res.status(dbStatus === 'error' ? 503 : 200).json({
+      success: dbStatus !== 'error',
+      data: {
+        status: dbStatus === 'error' ? 'degraded' : 'ok',
+        db: dbStatus,
+        timestamp: new Date().toISOString(),
+      },
+    });
+  });
+
+  app.use('/api/v1/auth', authRouter);
+  app.use('/api/v1/users', usersRouter);
+  app.use('/api/v1/departments', departmentsRouter);
+  app.use('/api/v1/employees', employeesRouter);
+  app.use('/api/v1/schedules', schedulesRouter);
+  app.use('/api/v1/excel', excelRouter);
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({
+      success: false,
+      error: { code: 'NOT_FOUND', message: 'Endpoint không tồn tại.' },
+    });
+  });
+
+  // Tùy chọn chạy chung FE + BE trên 1 process duy nhất (Render / Koyeb / Railway)
+  const clientDistDir = path.resolve(__dirname, '../../client/dist');
+  if (env.SERVE_STATIC === 'true' && fs.existsSync(clientDistDir)) {
+    app.use(express.static(clientDistDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(clientDistDir, 'index.html'));
+    });
+  } else {
+    app.use((_req, res) => {
+      res.status(404).json({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Endpoint không tồn tại.' },
+      });
+    });
+  }
+
+  app.use(errorHandler);
+
+  return app;
+}
