@@ -135,8 +135,12 @@ async function seed() {
     includeInDinner: boolean;
     sortOrder: number;
     sampleCodes: string[];
+    compOffText: string;
+    annualLeaveText: string;
+    note: string;
   }
 
+  const isNumericText = (s: string) => /^\d+(\.\d+)?$/.test(s.trim());
   const empSpecs: SeedEmpSpec[] = [];
 
   if (fs.existsSync(sampleExcelPath)) {
@@ -169,6 +173,10 @@ async function seed() {
         sampleCodes.push(normalizeShiftCode(getCellText(row.getCell(colIdx))));
       }
 
+      const rawNb = getCellText(row.getCell(11));
+      const rawNp = getCellText(row.getCell(12));
+      const rawNote = getCellText(row.getCell(13));
+
       empSpecs.push({
         employeeCode: empCode,
         fullName,
@@ -180,6 +188,9 @@ async function seed() {
         includeInDinner: true,
         sortOrder,
         sampleCodes,
+        compOffText: isNumericText(rawNb) ? rawNb : '',
+        annualLeaveText: isNumericText(rawNp) ? rawNp : '',
+        note: rawNote,
       });
     }
   } else {
@@ -200,6 +211,9 @@ async function seed() {
           includeInDinner: true,
           sortOrder: i,
           sampleCodes: ['HC', 'HC', 'HC', 'HC', 'HC', 'HC', 'NT'],
+          compOffText: '',
+          annualLeaveText: '',
+          note: '',
         });
       }
     }
@@ -230,20 +244,22 @@ async function seed() {
   });
   const empIdByCode = new Map(dbEmployees.map((e) => [e.employeeCode, e.id]));
 
-  // Gom toàn bộ lịch Tuần 01 & Tuần 02 vào mảng lớn rồi batch insert bằng createMany
+  // Gom toàn bộ lịch FULL 7 NGÀY (Thứ 2 -> Chủ Nhật) của Tuần 01 & Tuần 02 vào mảng lớn
   const scheduleRows: Prisma.DailyScheduleCreateManyInput[] = [];
+  const metaRows: Prisma.WeeklyEmployeeMetaCreateManyInput[] = [];
+
   for (const spec of empSpecs) {
     const employeeId = empIdByCode.get(spec.employeeCode);
     if (!employeeId) continue;
 
     const targetDays: Array<{ date: string; code: string }> = [];
     week1.days.forEach((d, idx) => {
-      if (d.inTargetYear && spec.sampleCodes[idx]) {
+      if (spec.sampleCodes[idx]) {
         targetDays.push({ date: d.date, code: spec.sampleCodes[idx] });
       }
     });
     week2.days.forEach((d, idx) => {
-      if (d.inTargetYear && spec.sampleCodes[idx]) {
+      if (spec.sampleCodes[idx]) {
         targetDays.push({ date: d.date, code: spec.sampleCodes[idx] });
       }
     });
@@ -267,17 +283,57 @@ async function seed() {
         updatedById: adminUser.id,
       });
     }
+
+    if (spec.compOffText || spec.annualLeaveText || spec.note) {
+      for (const wk of [week1.weekNumber, week2.weekNumber]) {
+        metaRows.push({
+          employeeId,
+          year: 2027,
+          weekNumber: wk,
+          compOffText: spec.compOffText || null,
+          annualLeaveText: spec.annualLeaveText || null,
+          note: spec.note || null,
+        });
+      }
+    }
   }
 
-  for (const chunk of chunkArray(scheduleRows, 500)) {
-    await prisma.dailySchedule.createMany({
-      data: chunk,
-      skipDuplicates: true,
+  const allSeededEmpIds = Array.from(empIdByCode.values());
+  const allSeededDates = [...week1.days, ...week2.days].map((d) => parseYMD(d.date));
+
+  await prisma.$transaction(async (tx) => {
+    await tx.dailySchedule.deleteMany({
+      where: {
+        employeeId: { in: allSeededEmpIds },
+        workDate: { in: allSeededDates },
+      },
     });
-  }
+    for (const chunk of chunkArray(scheduleRows, 500)) {
+      await tx.dailySchedule.createMany({
+        data: chunk,
+        skipDuplicates: true,
+      });
+    }
+
+    if (metaRows.length > 0) {
+      await tx.weeklyEmployeeMeta.deleteMany({
+        where: {
+          employeeId: { in: allSeededEmpIds },
+          year: 2027,
+          weekNumber: { in: [week1.weekNumber, week2.weekNumber] },
+        },
+      });
+      for (const chunk of chunkArray(metaRows, 500)) {
+        await tx.weeklyEmployeeMeta.createMany({
+          data: chunk,
+          skipDuplicates: true,
+        });
+      }
+    }
+  });
 
   console.log(
-    `Đã nạp thành công ${empSpecs.length} nhân sự & ${scheduleRows.length} ô lịch Tuần 01–02/2027 (Batch mode)!`
+    `Đã nạp thành công ${empSpecs.length} nhân sự, ${scheduleRows.length} ô lịch (Full 7 ngày Tuần 01–02/2027) & ${metaRows.length} dòng NB/NP!`
   );
   console.log('Seed hoàn tất!');
 }

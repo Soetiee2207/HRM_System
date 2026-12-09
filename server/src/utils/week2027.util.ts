@@ -72,13 +72,12 @@ export function getTodayVN(now: Date = new Date()): string {
 const weeksCache = new Map<number, WeekInfo[]>();
 
 /**
- * Sinh toàn bộ danh sách tuần của năm (mặc định 2027: 01/01/2027 -> 31/12/2027).
- * Mỗi tuần luôn có khung 7 ngày Thứ 2 -> Chủ Nhật để bảng Web & Excel cố định cột D..J.
- * Với năm 2027:
- *  - Tuần 1: grid 28/12/2026..03/01/2027, phạm vi hiệu lực 2027: 01/01/2027..03/01/2027
- *  - Tuần 2: 04/01/2027..10/01/2027
+ * Sinh toàn bộ danh sách 53 tuần của năm (mặc định 2027).
+ * Mọi tuần đều mở FULL 7 slot Thứ 2 -> Chủ Nhật để bảng Web & Excel đủ 7 ngày D..J:
+ *  - Tuần 1: Thứ 2 28/12/2026 -> Chủ Nhật 03/01/2027 (Full 7 ngày)
+ *  - Tuần 2: Thứ 2 04/01/2027 -> Chủ Nhật 10/01/2027 (Full 7 ngày)
  *  - ...
- *  - Tuần 53: grid 27/12/2027..02/01/2028, phạm vi hiệu lực 2027: 27/12/2027..31/12/2027
+ *  - Tuần 53: Thứ 2 27/12/2027 -> Chủ Nhật 02/01/2028 (Full 7 ngày)
  */
 export function getWeeksOfYear(year = 2027): WeekInfo[] {
   const cached = weeksCache.get(year);
@@ -106,17 +105,14 @@ export function getWeeksOfYear(year = 2027): WeekInfo[] {
         dayOfWeek: i + 1,
         dayLabel: DAY_LABELS[i],
         shortDate: formatDM(ymd),
-        inTargetYear: ymd >= yearStartStr && ymd <= yearEndStr,
+        inTargetYear: true,
       });
     }
 
-    const inYearDays = days.filter((d) => d.inTargetYear);
-    if (inYearDays.length === 0) break;
-
-    const startDate = inYearDays[0].date;
-    const endDate = inYearDays[inYearDays.length - 1].date;
     const gridStartDate = days[0].date;
     const gridEndDate = days[6].date;
+    const startDate = gridStartDate;
+    const endDate = gridEndDate;
 
     weeks.push({
       year,
@@ -147,14 +143,14 @@ export function getWeekByDate(ymd: string, year = 2027): WeekInfo | undefined {
 
 /**
  * Xác định tuần mặc định hiển thị khi mở ứng dụng:
- * - Nếu today < 01/01/2027 -> Tuần 1 (giai đoạn chuẩn bị lịch đầu năm)
- * - Nếu nằm trong năm 2027 -> Đúng tuần chứa today
- * - Nếu today > 31/12/2027 -> Tuần cuối năm (Tuần 53)
+ * - Nếu today < ngày bắt đầu Tuần 1 (28/12/2026) -> Tuần 1
+ * - Nếu nằm trong phạm vi 53 tuần -> Đúng tuần chứa today
+ * - Nếu today > ngày kết thúc Tuần 53 (02/01/2028) -> Tuần 53
  */
 export function getActiveWeekNumber(todayYMD: string = getTodayVN(), year = 2027): number {
   const weeks = getWeeksOfYear(year);
-  if (todayYMD < `${year}-01-01`) return 1;
-  if (todayYMD > `${year}-12-31`) return weeks[weeks.length - 1].weekNumber;
+  if (todayYMD < weeks[0].startDate) return 1;
+  if (todayYMD > weeks[weeks.length - 1].endDate) return weeks[weeks.length - 1].weekNumber;
 
   const found = weeks.find((w) => todayYMD >= w.startDate && todayYMD <= w.endDate);
   return found ? found.weekNumber : 1;

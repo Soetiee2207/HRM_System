@@ -222,8 +222,9 @@ router.put(
     const body = upsertCellSchema.parse(req.body);
     const today = getTodayVN();
 
-    if (body.workDate < '2027-01-01' || body.workDate > '2027-12-31') {
-      throw Errors.validation('Chỉ được phép cập nhật lịch làm việc trong phạm vi năm 2027.');
+    const week = getWeekByDate(body.workDate, 2027);
+    if (!week) {
+      throw Errors.validation('Ngày làm việc nằm ngoài phạm vi 53 tuần của lịch năm 2027.');
     }
 
     const employee = await prisma.employee.findUnique({
@@ -240,9 +241,6 @@ router.put(
     resolveScopedDepartmentId(req, employee.departmentId);
 
     // 2. Kiểm tra khóa tuần quá khứ (chỉ Admin được sửa tuần đã qua)
-    const week = getWeekByDate(body.workDate, 2027);
-    if (!week) throw Errors.validation('Ngày làm việc không hợp lệ.');
-
     if (req.user!.role !== 'ADMIN' && isPastWeek(week, today)) {
       throw Errors.weekLocked(
         `Tuần ${week.weekNumber} (${week.startDate} - ${week.endDate}) đã kết thúc. Chỉ Admin mới có quyền chỉnh sửa.`
