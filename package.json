@@ -14,6 +14,7 @@
     "test": "npm --workspace server run test",
     "db:push": "npm --workspace server run prisma:push",
     "db:migrate:deploy": "npm --workspace server run prisma:migrate:deploy",
-    "db:seed": "npm --workspace server run prisma:seed"
+    "db:seed": "npm --workspace server run prisma:seed",
+    "db:sync-leave-codes": "npm --workspace server run prisma:sync-leave-codes"
   }
 }

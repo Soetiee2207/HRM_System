@@ -39,39 +39,102 @@ export function normalizeShiftCode(raw: string | null | undefined): string {
     .trim();
 }
 
+export const STANDARD_OFF_CODES = [
+  'NT',
+  'NBT',
+  'NBG',
+  'NP',
+  'NL',
+  'NBL',
+  'NỐ',
+  'NCỐ',
+  'NKL',
+  'NBH',
+  'NTS',
+] as const;
+
+const LEGACY_OFF_MAP: Record<string, string> = {
+  // 11 mã chuẩn mới (bao gồm biến thể chữ hoa/không dấu gõ nhầm)
+  NT: 'NT',
+  NBT: 'NBT',
+  NBG: 'NBG',
+  NP: 'NP',
+  NL: 'NL',
+  NBL: 'NBL',
+  'NỐ': 'NỐ',
+  NO: 'NỐ',
+  'NCỐ': 'NCỐ',
+  NCO: 'NCỐ',
+  NKL: 'NKL',
+  NBH: 'NBH',
+  NTS: 'NTS',
+  // Quy đổi từ mã cũ sang bộ 11 mã chuẩn mới
+  BL: 'NBL',
+  OL: 'NKL',
+  L: 'NL',
+  BH: 'NBH',
+  TS: 'NTS',
+  P: 'NP',
+  NB: 'NBG',
+};
+
+/**
+ * Quy đổi mã nghỉ cũ (BL, OL, L, BH, TS, P, NB, NB-3..8) sang bộ 11 mã nghỉ chuẩn mới.
+ * Các mã ca đi làm (HC, A, B, C, G, ...) và "1/2P" giữ nguyên.
+ */
+export function mapLegacyOffCode(rawCode: string | null | undefined): string {
+  const normalized = normalizeShiftCode(rawCode);
+  if (!normalized) return '';
+  const upper = normalized.toUpperCase();
+  if (LEGACY_OFF_MAP[upper]) {
+    return LEGACY_OFF_MAP[upper];
+  }
+  if (/^NB[-\s]?\d+(\.\d+)?$/i.test(upper)) {
+    return 'NBG';
+  }
+  return normalized;
+}
+
 const OFF_CODE_CATEGORIES: Record<string, ShiftCategory> = {
+  // Bộ 11 ký hiệu nghỉ chuẩn
   NT: 'WEEKLY_OFF',
+  NBT: 'COMP_OFF',
+  NBG: 'COMP_OFF',
   NP: 'ANNUAL_LEAVE',
+  NL: 'HOLIDAY',
+  NBL: 'COMP_OFF',
+  'NỐ': 'SICK_LEAVE',
+  NO: 'SICK_LEAVE',
+  'NCỐ': 'SICK_LEAVE',
+  NCO: 'SICK_LEAVE',
+  NKL: 'UNPAID_LEAVE',
+  NBH: 'SICK_LEAVE',
+  NTS: 'SICK_LEAVE',
+  // Tương thích mã cũ (Admin nhập tay hoặc dữ liệu trước migration)
   P: 'ANNUAL_LEAVE',
   '1/2P': 'ANNUAL_LEAVE',
   OL: 'UNPAID_LEAVE',
   NB: 'COMP_OFF',
-  NBT: 'COMP_OFF',
   BL: 'COMP_OFF',
-  NBL: 'COMP_OFF',
   L: 'HOLIDAY',
   TS: 'SICK_LEAVE',
   BH: 'SICK_LEAVE',
-  'NỐ': 'SICK_LEAVE',
-  NO: 'SICK_LEAVE',
   'CĐ': 'SICK_LEAVE',
   CD: 'SICK_LEAVE',
 };
 
 const COMMON_OFF_RULES: ShiftRuleInput[] = [
   { shiftCode: 'NT', category: 'WEEKLY_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ tuần' },
-  { shiftCode: 'NP', category: 'ANNUAL_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ phép năm' },
-  { shiftCode: 'P', category: 'ANNUAL_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ phép năm' },
-  { shiftCode: '1/2P', category: 'ANNUAL_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ nửa ngày phép' },
-  { shiftCode: 'OL', category: 'UNPAID_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ không lương' },
-  { shiftCode: 'NB', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù' },
-  { shiftCode: 'BL', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù lễ' },
+  { shiftCode: 'NBT', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù tuần' },
+  { shiftCode: 'NBG', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù giờ' },
+  { shiftCode: 'NP', category: 'ANNUAL_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ phép' },
+  { shiftCode: 'NL', category: 'HOLIDAY', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ lễ' },
   { shiftCode: 'NBL', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù lễ' },
-  { shiftCode: 'L', category: 'HOLIDAY', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ lễ' },
   { shiftCode: 'NỐ', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ ốm' },
-  { shiftCode: 'TS', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ thai sản' },
-  { shiftCode: 'BH', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bảo hiểm' },
-  { shiftCode: 'CĐ', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ chế độ' },
+  { shiftCode: 'NCỐ', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ con ốm' },
+  { shiftCode: 'NKL', category: 'UNPAID_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ không lương' },
+  { shiftCode: 'NBH', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bảo hiểm' },
+  { shiftCode: 'NTS', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ thai sản' },
   { shiftCode: 'CT', category: 'BUSINESS_TRIP', countsAsWork: true, workDaysWeight: 1.0, countsAsLunch: false, countsAsDinner: false, description: 'Đi công tác' },
 ];
 
@@ -114,6 +177,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('A9', true, false, 1.0, 'Ca sáng 9h'),
       wRule('B', false, true, 1.0, 'Ca chiều (11h00-19h30)'),
       wRule('B14', false, true, 1.0, 'Ca chiều 14h'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -129,6 +193,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('HC', true, false, 1.0, 'Hành chính'),
       wRule('A', true, false, 1.0, 'Ca sáng'),
       wRule('B', false, true, 1.0, 'Ca chiều'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -144,6 +209,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('HC', true, false, 1.0, 'Hành chính'),
       wRule('HCNH', true, false, 1.0, 'Hành chính Nhà hàng'),
       wRule('B', true, true, 1.0, 'Ca chiều TCKT (ăn trưa + tối)'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -192,6 +258,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('G5.11', false, false, 1.0, 'Ca gãy 5.11'),
       wRule('1/2A', false, false, 0.5, 'Nửa ca sáng'),
       wRule('B', false, false, 1.0, 'Ca chiều'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -213,6 +280,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('A10', true, false, 1.0, 'Ca 10h'),
       wRule('A10.5', true, false, 1.0, 'Ca 10h30'),
       wRule('B', false, true, 1.0, 'Ca chiều'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -252,6 +320,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('B13', false, true, 1.0, 'Ca 13h'),
       wRule('B13.5', false, true, 1.0, 'Ca 13h30'),
       wRule('B14', false, true, 1.0, 'Ca 14h'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -272,6 +341,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('B', false, true, 1.0, 'Ca chiều'),
       wRule('B10', false, true, 1.0, 'Ca chiều 10h'),
       wRule('B11', false, true, 1.0, 'Ca chiều 11h'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -316,6 +386,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('B', false, true, 1.0, 'Ca chiều'),
       wRule('B1', false, false, 1.0, 'Ca B1'),
       wRule('B15', false, true, 1.0, 'Ca 15h'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -338,6 +409,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('A10', true, false, 1.0, 'Ca 10h'),
       wRule('A11', true, true, 1.0, 'Ca 11h Bếp (ăn trưa + tối)'),
       wRule('B', false, true, 1.0, 'Ca chiều'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },
@@ -358,6 +430,7 @@ export const DEFAULT_DEPARTMENTS: DepartmentSeedDefinition[] = [
       wRule('A11', true, false, 1.0, 'Ca 11h'),
       wRule('A12', false, true, 1.0, 'Ca 12h (ăn tối)'),
       wRule('B', false, true, 1.0, 'Ca chiều'),
+      wRule('C', false, false, 1.0, 'Ca đêm'),
       ...COMMON_OFF_RULES,
     ],
   },

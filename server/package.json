@@ -12,7 +12,8 @@
     "prisma:push": "prisma db push",
     "prisma:migrate": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
-    "prisma:seed": "tsx prisma/seed.ts"
+    "prisma:seed": "tsx prisma/seed.ts",
+    "prisma:sync-leave-codes": "tsx prisma/sync-leave-codes.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

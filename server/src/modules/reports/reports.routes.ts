@@ -26,11 +26,16 @@ function classifyOffMetrics(rawCode: string) {
 
   if (code === 'NP' || code === 'P') annualLeave = 1;
   else if (code === '1/2P' || code.includes('1/2P')) annualLeave = 0.5;
-  else if (['NB', 'NBT', 'BL', 'NBL'].includes(code) || /^NB[-\s]?\d+(\.\d+)?$/i.test(code)) compOff = 1;
-  else if (code === 'OL') unpaidLeave = 1;
-  else if (['NỐ', 'NO', 'BH', 'TS', 'CĐ', 'CD'].includes(code)) sickLeave = 1;
-  else if (code === 'NT') weeklyOff = 1;
-  else if (code === 'L') holiday = 1;
+  else if (
+    ['NBT', 'NBG', 'NBL', 'NB', 'BL'].includes(code) ||
+    /^NB[-\s]?\d+(\.\d+)?$/i.test(code)
+  ) {
+    compOff = 1;
+  } else if (code === 'NKL' || code === 'OL') unpaidLeave = 1;
+  else if (['NỐ', 'NO', 'NCỐ', 'NCO', 'NBH', 'NTS', 'BH', 'TS', 'CĐ', 'CD'].includes(code)) {
+    sickLeave = 1;
+  } else if (code === 'NT') weeklyOff = 1;
+  else if (code === 'NL' || code === 'L') holiday = 1;
 
   return { annualLeave, compOff, unpaidLeave, sickLeave, weeklyOff, holiday };
 }
@@ -103,6 +108,14 @@ async function computeMonthlyReport(params: {
         holidayDays += m.holiday;
       }
 
+      const totalOffDays =
+        annualLeaveDays +
+        compOffDays +
+        unpaidLeaveDays +
+        sickLeaveDays +
+        weeklyOffDays +
+        holidayDays;
+
       return {
         employeeId: emp.id,
         employeeCode: emp.employeeCode,
@@ -117,6 +130,7 @@ async function computeMonthlyReport(params: {
         sickLeaveDays,
         weeklyOffDays,
         holidayDays,
+        totalOffDays,
         lunches,
         dinners,
       };
@@ -135,6 +149,7 @@ async function computeMonthlyReport(params: {
         sickLeaveDays: acc.sickLeaveDays + r.sickLeaveDays,
         weeklyOffDays: acc.weeklyOffDays + r.weeklyOffDays,
         holidayDays: acc.holidayDays + r.holidayDays,
+        totalOffDays: acc.totalOffDays + r.totalOffDays,
         lunches: acc.lunches + r.lunches,
         dinners: acc.dinners + r.dinners,
       }),
@@ -147,6 +162,7 @@ async function computeMonthlyReport(params: {
         sickLeaveDays: 0,
         weeklyOffDays: 0,
         holidayDays: 0,
+        totalOffDays: 0,
         lunches: extraLunches,
         dinners: extraDinners,
       }
@@ -175,6 +191,7 @@ async function computeMonthlyReport(params: {
       sickLeaveDays: acc.sickLeaveDays + d.totals.sickLeaveDays,
       weeklyOffDays: acc.weeklyOffDays + d.totals.weeklyOffDays,
       holidayDays: acc.holidayDays + d.totals.holidayDays,
+      totalOffDays: acc.totalOffDays + d.totals.totalOffDays,
       lunches: acc.lunches + d.totals.lunches,
       dinners: acc.dinners + d.totals.dinners,
     }),
@@ -188,6 +205,7 @@ async function computeMonthlyReport(params: {
       sickLeaveDays: 0,
       weeklyOffDays: 0,
       holidayDays: 0,
+      totalOffDays: 0,
       lunches: 0,
       dinners: 0,
     }
@@ -250,6 +268,7 @@ router.get(
       { width: 10 },
       { width: 11 },
       { width: 11 },
+      { width: 11 },
     ];
 
     const border: Partial<ExcelJS.Borders> = {
@@ -259,7 +278,7 @@ router.get(
       right: { style: 'thin', color: { argb: 'FFD4D4D8' } },
     };
 
-    ws.mergeCells('A1:O1');
+    ws.mergeCells('A1:P1');
     ws.getCell('A1').value = `BẢNG TỔNG HỢP CÔNG & SUẤT ĂN THÁNG ${pad2(month)}/${year}`;
     ws.getCell('A1').font = { name: 'Arial', size: 13, bold: true };
     ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -278,6 +297,7 @@ router.get(
       'ỐM/CĐ',
       'NGHỈ TUẦN',
       'NGHỈ LỄ',
+      'TỔNG NGHỈ',
       'BỮA TRƯA',
       'BỮA TỐI',
     ];
@@ -301,7 +321,7 @@ router.get(
       dept.employees.forEach((emp, idx) => {
         const row = ws.getRow(rIdx);
         row.height = 19;
-        const vals = [
+        const vals: Array<number | string | { formula: string; result: number }> = [
           idx + 1,
           emp.employeeCode,
           emp.fullName,
@@ -315,13 +335,14 @@ router.get(
           emp.sickLeaveDays,
           emp.weeklyOffDays,
           emp.holidayDays,
+          { formula: `SUM(H${rIdx}:M${rIdx})`, result: emp.totalOffDays },
           emp.lunches,
           emp.dinners,
         ];
         vals.forEach((v, cIdx) => {
           const cell = row.getCell(cIdx + 1);
           cell.value = v;
-          cell.font = { name: 'Arial', size: 10 };
+          cell.font = { name: 'Arial', size: 10, bold: cIdx === 13 };
           cell.border = border;
           cell.alignment = {
             horizontal: cIdx === 2 || cIdx === 4 ? 'left' : 'center',
@@ -338,18 +359,18 @@ router.get(
       dRow.height = 20;
       dRow.getCell(1).value = `CỘNG ${dept.code} (${dept.employeeCount} NV)`;
 
-      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O'];
+      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'];
       numCols.forEach((colLetter, idx) => {
         const c = dRow.getCell(6 + idx);
         let extra = 0;
-        if (colLetter === 'N') extra = dept.extraLunches;
-        if (colLetter === 'O') extra = dept.extraDinners;
+        if (colLetter === 'O') extra = dept.extraLunches;
+        if (colLetter === 'P') extra = dept.extraDinners;
         c.value = {
           formula: extra > 0 ? `SUM(${colLetter}${startR}:${colLetter}${endR})+${extra}` : `SUM(${colLetter}${startR}:${colLetter}${endR})`,
         };
       });
 
-      for (let c = 1; c <= 15; c++) {
+      for (let c = 1; c <= 16; c++) {
         const cell = dRow.getCell(c);
         cell.font = { name: 'Arial', size: 10, bold: true };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFAFAFA' } };
@@ -366,13 +387,13 @@ router.get(
       const gRow = ws.getRow(rIdx);
       gRow.height = 22;
       gRow.getCell(1).value = 'TỔNG CỘNG TOÀN CÔNG TY';
-      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O'];
+      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'];
       numCols.forEach((colLetter, idx) => {
         gRow.getCell(6 + idx).value = {
           formula: deptTotalRows.map((tr) => `${colLetter}${tr}`).join('+'),
         };
       });
-      for (let c = 1; c <= 15; c++) {
+      for (let c = 1; c <= 16; c++) {
         const cell = gRow.getCell(c);
         cell.font = { name: 'Arial', size: 10, bold: true };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE4E4E7' } };

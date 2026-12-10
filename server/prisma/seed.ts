@@ -3,7 +3,12 @@ import fs from 'fs';
 import bcrypt from 'bcryptjs';
 import ExcelJS from 'exceljs';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { DEFAULT_DEPARTMENTS, evaluateShift, normalizeShiftCode } from '../src/utils/shiftFormula.util';
+import {
+  DEFAULT_DEPARTMENTS,
+  evaluateShift,
+  mapLegacyOffCode,
+  normalizeShiftCode,
+} from '../src/utils/shiftFormula.util';
 import { getWeekByNumber, parseYMD } from '../src/utils/week2027.util';
 import { chunkArray } from '../src/utils/batch.util';
 
@@ -172,7 +177,7 @@ async function seed() {
 
       const sampleCodes: string[] = [];
       for (let colIdx = 4; colIdx <= 10; colIdx++) {
-        sampleCodes.push(normalizeShiftCode(getCellText(row.getCell(colIdx))));
+        sampleCodes.push(mapLegacyOffCode(normalizeShiftCode(getCellText(row.getCell(colIdx)))));
       }
 
       const rawNb = getCellText(row.getCell(11));

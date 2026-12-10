@@ -1,4 +1,38 @@
-import type { DailyEntry, ShiftRule, WeeklyDepartmentGroup, WeekDayInfo } from '@/types';
+import type {
+  DailyEntry,
+  ShiftRule,
+  WeekDayInfo,
+  WeeklyDepartmentGroup,
+  WeeklyEmployeeRow,
+} from '@/types';
+
+export const STANDARD_OFF_CODES = [
+  'NT',
+  'NBT',
+  'NBG',
+  'NP',
+  'NL',
+  'NBL',
+  'NỐ',
+  'NCỐ',
+  'NKL',
+  'NBH',
+  'NTS',
+] as const;
+
+export const OFF_CODE_LABELS: Record<string, string> = {
+  NT: 'Nghỉ tuần',
+  NBT: 'Nghỉ bù tuần',
+  NBG: 'Nghỉ bù giờ',
+  NP: 'Nghỉ phép',
+  NL: 'Nghỉ lễ',
+  NBL: 'Nghỉ bù lễ',
+  'NỐ': 'Nghỉ ốm',
+  'NCỐ': 'Nghỉ con ốm',
+  NKL: 'Nghỉ không lương',
+  NBH: 'Nghỉ bảo hiểm',
+  NTS: 'Nghỉ thai sản',
+};
 
 export function normalizeShiftCode(raw: string | null | undefined): string {
   if (!raw) return '';
@@ -10,20 +44,29 @@ export function normalizeShiftCode(raw: string | null | undefined): string {
 }
 
 const OFF_SET = new Set([
+  // 11 ký hiệu nghỉ chuẩn
   'NT',
+  'NBT',
+  'NBG',
   'NP',
+  'NL',
+  'NBL',
+  'NỐ',
+  'NO',
+  'NCỐ',
+  'NCO',
+  'NKL',
+  'NBH',
+  'NTS',
+  // Fallback tương thích mã cũ
   'P',
   '1/2P',
   'OL',
   'NB',
-  'NBT',
   'BL',
-  'NBL',
   'L',
   'TS',
   'BH',
-  'NỐ',
-  'NO',
   'CĐ',
   'CD',
 ]);
@@ -129,11 +172,77 @@ export function evaluateShiftClient(params: {
   };
 }
 
+export interface WeeklyOffSummary {
+  totalOffDays: number;
+  breakdown: Array<{ code: string; count: number }>;
+  summaryText: string;
+}
+
+const STANDARD_OFF_ORDER = new Map<string, number>(
+  STANDARD_OFF_CODES.map((c, idx) => [c, idx])
+);
+
+function formatOffCount(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+/**
+ * Đếm tổng số ngày nghỉ tuần và phân rã từng loại nghỉ (VD: 1 NT, 1 NP -> Tổng 2 ngày nghỉ)
+ * cho Optimistic UI 0ms trên bảng lịch tuần.
+ */
+export function computeEmployeeWeeklyOffSummary(
+  emp: WeeklyEmployeeRow,
+  days: WeekDayInfo[]
+): WeeklyOffSummary {
+  const counts = new Map<string, number>();
+  let totalOffDays = 0;
+
+  for (const d of days) {
+    if (!d.inTargetYear) continue;
+    const entry = emp.days[d.date];
+    if (!entry || !entry.shiftCode) continue;
+
+    const normalized = normalizeShiftCode(entry.shiftCode);
+    const upper = normalized.toUpperCase();
+
+    if (!entry.isWorking) {
+      if (upper === '1/2P') {
+        totalOffDays += 0.5;
+        counts.set('NP', (counts.get('NP') ?? 0) + 0.5);
+      } else {
+        const displayCode =
+          upper === 'NO' ? 'NỐ' : upper === 'NCO' ? 'NCỐ' : normalized;
+        totalOffDays += 1;
+        counts.set(displayCode, (counts.get(displayCode) ?? 0) + 1);
+      }
+    } else if (upper.includes('1/2P')) {
+      totalOffDays += 0.5;
+      counts.set('NP', (counts.get('NP') ?? 0) + 0.5);
+    }
+  }
+
+  const breakdown = Array.from(counts.entries())
+    .map(([code, count]) => ({ code, count }))
+    .sort((a, b) => {
+      const orderA = STANDARD_OFF_ORDER.get(a.code.toUpperCase()) ?? 999;
+      const orderB = STANDARD_OFF_ORDER.get(b.code.toUpperCase()) ?? 999;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.code.localeCompare(b.code);
+    });
+
+  const summaryText = breakdown
+    .map((b) => `${formatOffCount(b.count)} ${b.code}`)
+    .join(', ');
+
+  return { totalOffDays, breakdown, summaryText };
+}
+
 export interface DepartmentDailyTotals {
   work: number[];
   lunch: number[];
   dinner: number[];
   weekWorkTotal: number;
+  weekOffTotal: number;
   weekLunchTotal: number;
   weekDinnerTotal: number;
 }
@@ -145,8 +254,10 @@ export function computeDepartmentTotals(
   const work = days.map(() => 0);
   const lunch = days.map((d) => (d.inTargetYear ? dept.extraLunchPerDay : 0));
   const dinner = days.map((d) => (d.inTargetYear ? dept.extraDinnerPerDay : 0));
+  let weekOffTotal = 0;
 
   for (const emp of dept.employees) {
+    weekOffTotal += computeEmployeeWeeklyOffSummary(emp, days).totalOffDays;
     days.forEach((d, idx) => {
       if (!d.inTargetYear) return;
       const entry = emp.days[d.date];
@@ -162,6 +273,7 @@ export function computeDepartmentTotals(
     lunch,
     dinner,
     weekWorkTotal: work.reduce((a, b) => a + b, 0),
+    weekOffTotal,
     weekLunchTotal: lunch.reduce((a, b) => a + b, 0),
     weekDinnerTotal: dinner.reduce((a, b) => a + b, 0),
   };
@@ -174,9 +286,11 @@ export function computeCompanyTotals(
   const work = days.map(() => 0);
   const lunch = days.map(() => 0);
   const dinner = days.map(() => 0);
+  let weekOffTotal = 0;
 
   for (const dept of departments) {
     const dt = computeDepartmentTotals(dept, days);
+    weekOffTotal += dt.weekOffTotal;
     days.forEach((_, idx) => {
       work[idx] += dt.work[idx];
       lunch[idx] += dt.lunch[idx];
@@ -189,22 +303,32 @@ export function computeCompanyTotals(
     lunch,
     dinner,
     weekWorkTotal: work.reduce((a, b) => a + b, 0),
+    weekOffTotal,
     weekLunchTotal: lunch.reduce((a, b) => a + b, 0),
     weekDinnerTotal: dinner.reduce((a, b) => a + b, 0),
   };
 }
 
 /**
- * Trả về class màu pastel phẳng, tối giản theo đúng docs/05-ui-ux-design-spec.md
+ * Trả về class màu pastel phẳng, tối giản theo đúng docs/05-ui-ux-design-spec.md & docs/10
+ * Trong đó Ca đêm C luôn dùng nền vàng nổi bật (yellow-200) tách biệt hoàn toàn với ca B và nhóm nghỉ.
  */
 export function getShiftCellTone(shiftCode: string): string {
   const code = normalizeShiftCode(shiftCode).toUpperCase();
   if (!code) return 'bg-white text-zinc-400';
-  if (code === 'NT') return 'bg-zinc-100 text-zinc-500';
-  if (['NP', 'P', '1/2P', 'NB', 'NBT', 'BL', 'NBL', 'L'].includes(code) || /^NB-/.test(code)) {
-    return 'bg-amber-50 text-amber-800';
+  if (code === 'C') {
+    return 'bg-yellow-200/80 text-yellow-950 font-semibold';
   }
-  if (['OL', 'NỐ', 'NO', 'BH', 'TS', 'CĐ', 'CD'].includes(code)) {
+  if (code === 'NT') return 'bg-zinc-100 text-zinc-600';
+  if (
+    ['NP', 'NBT', 'NBG', 'NL', 'NBL', 'P', '1/2P', 'NB', 'BL', 'L'].includes(code) ||
+    /^NB[-\s]?\d/i.test(code)
+  ) {
+    return 'bg-orange-50 text-orange-800';
+  }
+  if (
+    ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS', 'CĐ', 'CD'].includes(code)
+  ) {
     return 'bg-red-50 text-red-700';
   }
   if (code.startsWith('HC') || code === '1/2HC') {
@@ -213,7 +337,7 @@ export function getShiftCellTone(shiftCode: string): string {
   if (code.startsWith('A') || code === '1/2A') {
     return 'bg-emerald-50/70 text-emerald-800 font-medium';
   }
-  if (code.startsWith('B') || code === 'C') {
+  if (code.startsWith('B')) {
     return 'bg-blue-50/70 text-blue-800 font-medium';
   }
   if (code.startsWith('G')) {
@@ -223,18 +347,23 @@ export function getShiftCellTone(shiftCode: string): string {
 }
 
 export const COMPANY_SHIFT_LEGEND = [
-  { code: 'HC', desc: 'Hành chính' },
-  { code: 'A / A4..A12', desc: 'Ca sáng (3h00-5h30 + 8/8.5h hoặc theo giờ vào ca)' },
-  { code: 'B / B13..B15', desc: 'Ca chiều (11h00-19h30)' },
-  { code: 'AB', desc: 'Ca từ 5h00 - Hết khách' },
-  { code: 'G / G3..G5', desc: 'Ca gãy' },
-  { code: 'C', desc: 'Ca đêm (Bảo trì)' },
-  { code: '1/2HC / 1/2A', desc: 'Đi làm nửa ca (0.5 công)' },
-  { code: 'NT', desc: 'Nghỉ tuần' },
-  { code: 'NP / P / 1/2P', desc: 'Nghỉ phép năm' },
-  { code: 'NB / NB-*', desc: 'Nghỉ bù (theo ngày hoặc số giờ)' },
-  { code: 'BL / NBL', desc: 'Nghỉ bù lễ' },
-  { code: 'OL', desc: 'Nghỉ không lương' },
-  { code: 'NỐ / BH / TS / CĐ', desc: 'Nghỉ ốm / Bảo hiểm / Thai sản / Chế độ' },
-  { code: 'L / CT', desc: 'Nghỉ lễ / Công tác' },
+  { code: 'HC', toneCode: 'HC', desc: 'Hành chính' },
+  { code: 'A / A4..A12', toneCode: 'A', desc: 'Ca sáng (3h00-5h30 + 8/8.5h hoặc theo giờ vào ca)' },
+  { code: 'B / B13..B15', toneCode: 'B', desc: 'Ca chiều (11h00-19h30)' },
+  { code: 'C', toneCode: 'C', desc: 'Ca đêm (màu vàng)' },
+  { code: 'AB', toneCode: 'A', desc: 'Ca từ 5h00 - Hết khách' },
+  { code: 'G / G3..G5', toneCode: 'G', desc: 'Ca gãy' },
+  { code: '1/2HC / 1/2A', toneCode: '1/2HC', desc: 'Đi làm nửa ca (0.5 công)' },
+  { code: 'CT', toneCode: 'CT', desc: 'Đi công tác' },
+  { code: 'NT', toneCode: 'NT', desc: 'Nghỉ tuần' },
+  { code: 'NBT', toneCode: 'NBT', desc: 'Nghỉ bù tuần' },
+  { code: 'NBG', toneCode: 'NBG', desc: 'Nghỉ bù giờ' },
+  { code: 'NP', toneCode: 'NP', desc: 'Nghỉ phép' },
+  { code: 'NL', toneCode: 'NL', desc: 'Nghỉ lễ' },
+  { code: 'NBL', toneCode: 'NBL', desc: 'Nghỉ bù lễ' },
+  { code: 'NỐ', toneCode: 'NỐ', desc: 'Nghỉ ốm' },
+  { code: 'NCỐ', toneCode: 'NCỐ', desc: 'Nghỉ con ốm' },
+  { code: 'NKL', toneCode: 'NKL', desc: 'Nghỉ không lương' },
+  { code: 'NBH', toneCode: 'NBH', desc: 'Nghỉ bảo hiểm' },
+  { code: 'NTS', toneCode: 'NTS', desc: 'Nghỉ thai sản' },
 ];

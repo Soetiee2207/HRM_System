@@ -8,7 +8,13 @@ import {
   getWeekByNumber,
   parseYMD,
 } from '../../utils/week2027.util';
-import { evaluateShift, normalizeShiftCode, ShiftRuleInput } from '../../utils/shiftFormula.util';
+import {
+  evaluateShift,
+  mapLegacyOffCode,
+  normalizeShiftCode,
+  ShiftRuleInput,
+  STANDARD_OFF_CODES,
+} from '../../utils/shiftFormula.util';
 import { Errors } from '../../utils/errors';
 
 const DAY_COLS = ['D', 'E', 'F', 'G', 'H', 'I', 'J'];
@@ -41,6 +47,72 @@ function buildCountIfsFormula(
     formula += `${extraConstant}`;
   }
   return formula;
+}
+
+function buildOffCountIfFormula(rowIdx: number, includeHalfOff: boolean): string {
+  const range = `D${rowIdx}:J${rowIdx}`;
+  const parts = STANDARD_OFF_CODES.map((code) => `COUNTIF(${range},"${code}")`);
+  if (includeHalfOff) {
+    parts.push(`0.5*COUNTIF(${range},"1/2P")`, `0.5*COUNTIF(${range},"HC 1/2P")`);
+  }
+  return parts.join('+');
+}
+
+function buildWorkUnitsFormula(
+  rowIdx: number,
+  fullCodes: string[],
+  halfCodes: string[]
+): string {
+  const range = `D${rowIdx}:J${rowIdx}`;
+  const parts: string[] = [];
+  for (const code of Array.from(new Set(fullCodes.filter(Boolean)))) {
+    parts.push(`COUNTIF(${range},"${code.replace(/"/g, '""')}")`);
+  }
+  for (const code of Array.from(new Set(halfCodes.filter(Boolean)))) {
+    parts.push(`0.5*COUNTIF(${range},"${code.replace(/"/g, '""')}")`);
+  }
+  return parts.length > 0 ? parts.join('+') : '0';
+}
+
+const STANDARD_OFF_ORDER = new Map<string, number>(
+  STANDARD_OFF_CODES.map((c, idx) => [c, idx])
+);
+
+function computeOffSummaryForRow(
+  entries: Array<{ shiftCode: string; isWorking: boolean } | undefined>
+): { totalOffDays: number; summaryText: string } {
+  const counts = new Map<string, number>();
+  let totalOffDays = 0;
+
+  for (const entry of entries) {
+    if (!entry || !entry.shiftCode) continue;
+    const normalized = normalizeShiftCode(entry.shiftCode);
+    const upper = normalized.toUpperCase();
+    if (!entry.isWorking) {
+      if (upper === '1/2P') {
+        totalOffDays += 0.5;
+        counts.set('NP', (counts.get('NP') ?? 0) + 0.5);
+      } else {
+        const displayCode = mapLegacyOffCode(normalized) || normalized;
+        totalOffDays += 1;
+        counts.set(displayCode, (counts.get(displayCode) ?? 0) + 1);
+      }
+    } else if (upper.includes('1/2P')) {
+      totalOffDays += 0.5;
+      counts.set('NP', (counts.get('NP') ?? 0) + 0.5);
+    }
+  }
+
+  const summaryText = Array.from(counts.entries())
+    .sort((a, b) => {
+      const oa = STANDARD_OFF_ORDER.get(a[0].toUpperCase()) ?? 999;
+      const ob = STANDARD_OFF_ORDER.get(b[0].toUpperCase()) ?? 999;
+      return oa !== ob ? oa - ob : a[0].localeCompare(b[0]);
+    })
+    .map(([code, cnt]) => `${Number.isInteger(cnt) ? cnt : cnt.toFixed(1)} ${code}`)
+    .join(', ');
+
+  return { totalOffDays, summaryText };
 }
 
 export async function generateWeeklyExcelBuffer(params: {
@@ -90,7 +162,7 @@ export async function generateWeeklyExcelBuffer(params: {
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
 
-  // Column widths matching company template
+  // Column widths matching company template + Công / Ngày nghỉ / Chi tiết nghỉ
   ws.columns = [
     { key: 'fullName', width: 25 },
     { key: 'department', width: 15 },
@@ -102,25 +174,28 @@ export async function generateWeeklyExcelBuffer(params: {
     { key: 'd5', width: 12 },
     { key: 'd6', width: 12 },
     { key: 'd7', width: 12 },
+    { key: 'workTotal', width: 9 },
+    { key: 'offTotal', width: 10 },
+    { key: 'offDetail', width: 16 },
     { key: 'nb', width: 11 },
     { key: 'np', width: 11 },
     { key: 'note', width: 18 },
     { key: 'spacer', width: 3 },
-    { key: 'leg1', width: 24 },
+    { key: 'leg1', width: 22 },
     { key: 'leg2', width: 8 },
     { key: 'leg3', width: 18 },
     { key: 'leg4', width: 8 },
-    { key: 'leg5', width: 16 },
+    { key: 'leg5', width: 18 },
     { key: 'leg6', width: 8 },
   ];
 
   // Title Block
-  ws.mergeCells('D1:M1');
+  ws.mergeCells('D1:P1');
   ws.getCell('D1').value = 'Công ty cổ phần khu nghỉ dưỡng và sân golf Đầm Vạc';
   ws.getCell('D1').font = { name: 'Arial', size: 11, bold: true };
   ws.getCell('D1').alignment = { horizontal: 'center', vertical: 'middle' };
 
-  ws.mergeCells('D3:M5');
+  ws.mergeCells('D3:P5');
   ws.getCell('D3').value = `LỊCH CHIA CA TỔNG\nTUẦN ${String(week.weekNumber).padStart(2, '0')}. Từ ngày ${formatDMY(week.startDate)} - ${formatDMY(week.endDate)}`;
   ws.getCell('D3').font = { name: 'Arial', size: 13, bold: true };
   ws.getCell('D3').alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
@@ -135,11 +210,17 @@ export async function generateWeeklyExcelBuffer(params: {
   ws.mergeCells('D7:J7');
   ws.getCell('D7').value = 'LỊCH LÀM VIỆC';
   ws.mergeCells('K7:K9');
-  ws.getCell('K7').value = 'Tổng ngày/h NB';
+  ws.getCell('K7').value = 'Công';
   ws.mergeCells('L7:L9');
-  ws.getCell('L7').value = 'Tổng ngày NP';
+  ws.getCell('L7').value = 'Ngày nghỉ';
   ws.mergeCells('M7:M9');
-  ws.getCell('M7').value = 'GHI CHÚ';
+  ws.getCell('M7').value = 'Chi tiết nghỉ';
+  ws.mergeCells('N7:N9');
+  ws.getCell('N7').value = 'Tổng ngày/h NB';
+  ws.mergeCells('O7:O9');
+  ws.getCell('O7').value = 'Tổng ngày NP';
+  ws.mergeCells('P7:P9');
+  ws.getCell('P7').value = 'GHI CHÚ';
 
   week.days.forEach((d, idx) => {
     const col = DAY_COLS[idx];
@@ -155,7 +236,7 @@ export async function generateWeeklyExcelBuffer(params: {
   });
 
   for (let r = 7; r <= 9; r++) {
-    for (let c = 1; c <= 13; c++) {
+    for (let c = 1; c <= 16; c++) {
       const cell = ws.getRow(r).getCell(c);
       cell.font = { name: 'Arial', size: 10, bold: true };
       cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
@@ -164,22 +245,32 @@ export async function generateWeeklyExcelBuffer(params: {
     }
   }
 
-  // Legend block in O9..T16
-  ws.getCell('O9').value = 'KÝ HIỆU:';
-  ws.getCell('O9').font = { name: 'Arial', size: 10, bold: true };
+  // Legend block in R9..W15 (đủ ca đêm C tô vàng + 11 mã nghỉ chuẩn)
+  ws.getCell('R9').value = 'KÝ HIỆU:';
+  ws.getCell('R9').font = { name: 'Arial', size: 10, bold: true };
   const legendRows = [
-    ['Hành chính', 'HC', 'Nghỉ tuần', 'NT', 'Nghỉ thai sản', 'TS'],
-    ['Ca sáng (3h00-5h30 + 8/8.5h)', 'A', 'Nghỉ phép', 'NP', 'Nghỉ bảo hiểm', 'BH'],
-    ['Ca chiều (11h00-19h30)', 'B', 'Nghỉ không lương', 'OL', 'Nghỉ chế độ', 'CĐ'],
-    ['Ca từ 5h00 - Hết khách', 'AB', 'Nghỉ bù', 'NB', 'Nghỉ lễ', 'L'],
-    ['Ca gãy', 'G', 'Nghỉ bù lễ', 'BL', 'Công tác', 'CT'],
+    ['Hành chính', 'HC', 'Nghỉ tuần', 'NT', 'Nghỉ ốm', 'NỐ'],
+    ['Ca sáng', 'A', 'Nghỉ bù tuần', 'NBT', 'Nghỉ con ốm', 'NCỐ'],
+    ['Ca chiều', 'B', 'Nghỉ bù giờ', 'NBG', 'Nghỉ không lương', 'NKL'],
+    ['Ca đêm (màu vàng)', 'C', 'Nghỉ phép', 'NP', 'Nghỉ bảo hiểm', 'NBH'],
+    ['Ca từ 5h - Hết khách', 'AB', 'Nghỉ lễ', 'NL', 'Nghỉ thai sản', 'NTS'],
+    ['Ca gãy', 'G', 'Nghỉ bù lễ', 'NBL', 'Công tác', 'CT'],
   ];
   legendRows.forEach((lr, idx) => {
     const row = ws.getRow(10 + idx);
     lr.forEach((txt, cIdx) => {
-      const cell = row.getCell(15 + cIdx);
+      const cell = row.getCell(18 + cIdx);
       cell.value = txt;
-      cell.font = { name: 'Arial', size: 9, bold: cIdx % 2 === 1 };
+      const isNightCode = cIdx % 2 === 1 && txt === 'C';
+      cell.font = isNightCode
+        ? { name: 'Arial', size: 9, bold: true, color: { argb: 'FF713F12' } }
+        : { name: 'Arial', size: 9, bold: cIdx % 2 === 1 };
+      if (isNightCode) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF08A' } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      } else if (cIdx % 2 === 1) {
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      }
       cell.border = THIN_BORDER;
     });
   });
@@ -197,6 +288,8 @@ export async function generateWeeklyExcelBuffer(params: {
     work: Array(7).fill(0),
     lunch: Array(7).fill(0),
     dinner: Array(7).fill(0),
+    weekWorkUnits: 0,
+    weekOffDays: 0,
   };
 
   for (const dept of departments) {
@@ -231,6 +324,34 @@ export async function generateWeeklyExcelBuffer(params: {
     const workCodes = new Set<string>(
       dept.shiftRules.filter((r) => r.countsAsWork).map((r) => r.shiftCode)
     );
+    const fullWorkCodes = new Set<string>(
+      dept.shiftRules
+        .filter((r) => r.countsAsWork && Number(r.workDaysWeight) >= 1)
+        .map((r) => r.shiftCode)
+    );
+    const halfWorkCodes = new Set<string>(
+      dept.shiftRules
+        .filter((r) => r.countsAsWork && Number(r.workDaysWeight) > 0 && Number(r.workDaysWeight) < 1)
+        .map((r) => r.shiftCode)
+    );
+    let deptHasHalfOff = false;
+    for (const emp of dept.employees) {
+      for (const s of emp.schedules) {
+        if (s.isWorking) {
+          workCodes.add(s.shiftCode);
+          if (Number(s.workUnits) > 0 && Number(s.workUnits) < 1) {
+            halfWorkCodes.add(s.shiftCode);
+            fullWorkCodes.delete(s.shiftCode);
+          } else {
+            fullWorkCodes.add(s.shiftCode);
+          }
+        }
+        if (s.shiftCode.toUpperCase().includes('1/2P')) {
+          deptHasHalfOff = true;
+        }
+      }
+    }
+
     const lunchCodes = new Set<string>(
       dept.shiftRules.filter((r) => r.countsAsLunch).map((r) => r.shiftCode)
     );
@@ -242,6 +363,8 @@ export async function generateWeeklyExcelBuffer(params: {
       work: Array(7).fill(0),
       lunch: Array(7).fill(dept.extraLunchPerDay),
       dinner: Array(7).fill(dept.extraDinnerPerDay),
+      weekWorkUnits: 0,
+      weekOffDays: 0,
     };
     const manualLunchDelta = Array(7).fill(0);
     const manualDinnerDelta = Array(7).fill(0);
@@ -262,12 +385,20 @@ export async function generateWeeklyExcelBuffer(params: {
       row.getCell(3).value = emp.position;
 
       const byDate = new Map(emp.schedules.map((s) => [formatYMD(s.workDate), s]));
+      let empWorkUnits = 0;
+      const empDayEntries: Array<{ shiftCode: string; isWorking: boolean } | undefined> = [];
+      const nightCols: number[] = [];
 
       week.days.forEach((d, dIdx) => {
         const entry = byDate.get(d.date);
         const cell = row.getCell(4 + dIdx);
         if (entry && d.inTargetYear) {
           cell.value = entry.shiftCode;
+          empWorkUnits += Number(entry.workUnits);
+          empDayEntries.push({ shiftCode: entry.shiftCode, isWorking: entry.isWorking });
+          if (normalizeShiftCode(entry.shiftCode).toUpperCase() === 'C') {
+            nightCols.push(4 + dIdx);
+          }
 
           const ruleEval = evaluateShift({
             departmentCode: dept.code,
@@ -319,22 +450,62 @@ export async function generateWeeklyExcelBuffer(params: {
           }
         } else {
           cell.value = '';
+          empDayEntries.push(undefined);
         }
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
       });
 
-      const meta = emp.weeklyMetas[0];
-      row.getCell(11).value = meta?.compOffText || '';
-      row.getCell(12).value = meta?.annualLeaveText || '';
-      row.getCell(13).value = meta?.note || '';
+      const empOffSummary = computeOffSummaryForRow(empDayEntries);
+      deptDailyTotals.weekWorkUnits += empWorkUnits;
+      deptDailyTotals.weekOffDays += empOffSummary.totalOffDays;
 
-      for (let c = 1; c <= 13; c++) {
+      row.getCell(11).value = {
+        formula: buildWorkUnitsFormula(
+          rIdx,
+          Array.from(fullWorkCodes),
+          Array.from(halfWorkCodes)
+        ),
+        result: empWorkUnits,
+      };
+      row.getCell(11).numFmt = '0.0';
+
+      row.getCell(12).value = {
+        formula: buildOffCountIfFormula(rIdx, deptHasHalfOff),
+        result: empOffSummary.totalOffDays,
+      };
+      row.getCell(13).value = empOffSummary.summaryText;
+
+      const meta = emp.weeklyMetas[0];
+      row.getCell(14).value = meta?.compOffText || '';
+      row.getCell(15).value = meta?.annualLeaveText || '';
+      row.getCell(16).value = meta?.note || '';
+
+      for (let c = 1; c <= 16; c++) {
         const cell = row.getCell(c);
-        cell.font = { name: 'Arial', size: 10 };
+        cell.font = { name: 'Arial', size: 10, bold: c === 11 || c === 12 };
         cell.border = THIN_BORDER;
-        if (c >= 4 && c <= 12) {
-          cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (c >= 4 && c <= 15) {
+          cell.alignment = {
+            horizontal: c === 13 ? 'left' : 'center',
+            vertical: 'middle',
+          };
         }
+      }
+
+      // Tô màu vàng nổi bật cho ca đêm C sau vòng format chung
+      for (const colNum of nightCols) {
+        const nightCell = row.getCell(colNum);
+        nightCell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFFEF08A' },
+        };
+        nightCell.font = {
+          name: 'Arial',
+          size: 10,
+          bold: true,
+          color: { argb: 'FF713F12' },
+        };
       }
     });
 
@@ -389,7 +560,22 @@ export async function generateWeeklyExcelBuffer(params: {
         }
       });
 
-      for (let c = 1; c <= 13; c++) {
+      if (cfg.rowIdx === workRowIdx) {
+        row.getCell(11).value = {
+          formula: `SUM(K${empStartRow}:K${empEndRow})`,
+          result: deptDailyTotals.weekWorkUnits,
+        };
+        row.getCell(11).numFmt = '0.0';
+        row.getCell(11).alignment = { horizontal: 'center', vertical: 'middle' };
+
+        row.getCell(12).value = {
+          formula: `SUM(L${empStartRow}:L${empEndRow})`,
+          result: deptDailyTotals.weekOffDays,
+        };
+        row.getCell(12).alignment = { horizontal: 'center', vertical: 'middle' };
+      }
+
+      for (let c = 1; c <= 16; c++) {
         const cell = row.getCell(c);
         cell.font = { name: 'Arial', size: 10, bold: true };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: cfg.fill } };
@@ -402,6 +588,8 @@ export async function generateWeeklyExcelBuffer(params: {
       companyTotals.lunch[dIdx] += deptDailyTotals.lunch[dIdx];
       companyTotals.dinner[dIdx] += deptDailyTotals.dinner[dIdx];
     }
+    companyTotals.weekWorkUnits += deptDailyTotals.weekWorkUnits;
+    companyTotals.weekOffDays += deptDailyTotals.weekOffDays;
 
     currentRow = empEndRow + 1;
   }
@@ -415,6 +603,7 @@ export async function generateWeeklyExcelBuffer(params: {
         rows: deptSummaryRows.map((x) => x.workRow),
         totals: companyTotals.work,
         fill: 'FFE4E4E7',
+        isWorkRow: true,
       },
       {
         rowIdx: currentRow + 1,
@@ -422,6 +611,7 @@ export async function generateWeeklyExcelBuffer(params: {
         rows: deptSummaryRows.map((x) => x.lunchRow),
         totals: companyTotals.lunch,
         fill: 'FFDCFCE7',
+        isWorkRow: false,
       },
       {
         rowIdx: currentRow + 2,
@@ -429,6 +619,7 @@ export async function generateWeeklyExcelBuffer(params: {
         rows: deptSummaryRows.map((x) => x.dinnerRow),
         totals: companyTotals.dinner,
         fill: 'FFDBEAFE',
+        isWorkRow: false,
       },
     ];
 
@@ -443,7 +634,21 @@ export async function generateWeeklyExcelBuffer(params: {
         cell.value = { formula, result: g.totals[dIdx] };
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
       });
-      for (let c = 1; c <= 13; c++) {
+      if (g.isWorkRow) {
+        row.getCell(11).value = {
+          formula: g.rows.map((r) => `K${r}`).join('+'),
+          result: companyTotals.weekWorkUnits,
+        };
+        row.getCell(11).numFmt = '0.0';
+        row.getCell(11).alignment = { horizontal: 'center', vertical: 'middle' };
+
+        row.getCell(12).value = {
+          formula: g.rows.map((r) => `L${r}`).join('+'),
+          result: companyTotals.weekOffDays,
+        };
+        row.getCell(12).alignment = { horizontal: 'center', vertical: 'middle' };
+      }
+      for (let c = 1; c <= 16; c++) {
         const cell = row.getCell(c);
         cell.font = { name: 'Arial', size: 10, bold: true };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: g.fill } };
@@ -642,6 +847,11 @@ export async function importWeeklyExcel(params: {
     note: string;
   }> = [];
 
+  const hasSummaryCols = readCellText(ws.getRow(7).getCell(11)).toLowerCase() === 'công';
+  const nbColIdx = hasSummaryCols ? 14 : 11;
+  const npColIdx = hasSummaryCols ? 15 : 12;
+  const noteColIdx = hasSummaryCols ? 16 : 13;
+
   for (let r = 10; r <= ws.rowCount; r++) {
     const row = ws.getRow(r);
     const fullName = readCellText(row.getCell(1));
@@ -652,7 +862,7 @@ export async function importWeeklyExcel(params: {
 
     const codes: string[] = [];
     for (let c = 4; c <= 10; c++) {
-      codes.push(normalizeShiftCode(readCellText(row.getCell(c))));
+      codes.push(mapLegacyOffCode(normalizeShiftCode(readCellText(row.getCell(c)))));
     }
 
     parsedRows.push({
@@ -660,9 +870,9 @@ export async function importWeeklyExcel(params: {
       departmentCode: bpCode,
       position,
       codes,
-      compOffText: readCellText(row.getCell(11)),
-      annualLeaveText: readCellText(row.getCell(12)),
-      note: readCellText(row.getCell(13)),
+      compOffText: readCellText(row.getCell(nbColIdx)),
+      annualLeaveText: readCellText(row.getCell(npColIdx)),
+      note: readCellText(row.getCell(noteColIdx)),
     });
   }
 

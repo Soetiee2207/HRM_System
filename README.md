@@ -48,6 +48,8 @@ Qua rà soát trực tiếp file mẫu thực tế của công ty (`CA TỔNG TU
 | 06 | [`docs/06-implementation-plan-and-tasks.md`](./docs/06-implementation-plan-and-tasks.md) | **Playbook 6 Phases & Checklist công việc chi tiết** dành cho **Hydrogen** thực thi hoàn thiện dự án. |
 | 07 | [`docs/07-lightweight-free-tier-deployment-plan.md`](./docs/07-lightweight-free-tier-deployment-plan.md) | **Kế hoạch tối ưu nhỏ nhẹ (Phase 7)**: Loại bỏ Docker/VPS, tối ưu Batch SQL chống timeout 10s, Code-splitting < 200KB và cấu hình All-in-One trên **Vercel + Neon/Supabase PostgreSQL**. |
 | 08 | [`docs/08-free-deployment-guide.md`](./docs/08-free-deployment-guide.md) | **Hướng dẫn deploy miễn phí từng bước** lên **Neon.tech PostgreSQL** và **Vercel** (kèm tùy chọn Render/Koyeb). |
+| 09 | [`docs/09-system-audit-and-improvement-plan.md`](./docs/09-system-audit-and-improvement-plan.md) | **Kế hoạch rà soát & cải thiện hệ thống (Đợt 1–3)**: UX điều hướng bàn phím, chốt suất ăn nhà bếp, báo cáo tháng, Audit Log, khóa tuần linh hoạt & khóa quyền sửa ký hiệu nghỉ cho Trưởng bộ phận. |
+| 10 | [`docs/10-customer-leave-codes-and-weekly-off-count-plan.md`](./docs/10-customer-leave-codes-and-weekly-off-count-plan.md) | **Kế hoạch & Task theo yêu cầu khách hàng (Phase 10)**: Chuẩn hóa đúng 11 mã nghỉ (`NT`, `NBT`, `NBG`, `NP`, `NL`, `NBL`, `NỐ`, `NCỐ`, `NKL`, `NBH`, `NTS`), đếm số ngày nghỉ & chi tiết mã nghỉ theo tuần (7 ngày = Công + Nghỉ), và tô màu vàng cho ca đêm `C` trên Web + Excel. |
 
 *(File mẫu thực tế đã được lưu cục bộ tại `docs/samples/CA_TONG_MAU_TUAN_49_2026.xlsx` và được cấu hình trong `.gitignore` để phục vụ seed/kiểm thử an toàn).*
 

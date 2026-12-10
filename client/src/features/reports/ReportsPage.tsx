@@ -171,8 +171,8 @@ export function ReportsPage() {
         <div className="grid grid-cols-2 gap-3 border-b border-zinc-200 bg-zinc-50 px-6 py-3 sm:grid-cols-6 shrink-0">
           <KpiCard label="Nhân sự" value={report.companyTotals.employeeCount} />
           <KpiCard label="Tổng ngày công" value={report.companyTotals.workUnits.toFixed(1)} />
+          <KpiCard label="Tổng ngày nghỉ" value={report.companyTotals.totalOffDays} />
           <KpiCard label="Nghỉ phép (NP)" value={report.companyTotals.annualLeaveDays.toFixed(1)} />
-          <KpiCard label="Nghỉ bù / Lễ" value={report.companyTotals.compOffDays + report.companyTotals.holidayDays} />
           <KpiCard label="Tổng bữa trưa" value={report.companyTotals.lunches} tone="emerald" />
           <KpiCard label="Tổng bữa tối" value={report.companyTotals.dinners} tone="blue" />
         </div>
@@ -209,6 +209,9 @@ export function ReportsPage() {
                   <th className="border-r border-zinc-200 px-2 py-2 text-center">Ốm/CĐ</th>
                   <th className="border-r border-zinc-200 px-2 py-2 text-center">N.Tuần</th>
                   <th className="border-r border-zinc-200 px-2 py-2 text-center">Lễ</th>
+                  <th className="border-r border-zinc-200 bg-zinc-200/60 px-2 py-2 text-center text-zinc-900">
+                    Tổng nghỉ
+                  </th>
                   <th className="border-r border-zinc-200 bg-emerald-50/60 px-2 py-2 text-center text-emerald-900">
                     Bữa trưa
                   </th>
@@ -219,7 +222,7 @@ export function ReportsPage() {
                 {filteredDepartments.map((dept) => (
                   <>
                     <tr key={`h-${dept.departmentId}`} className="border-t-2 border-b border-zinc-200 bg-zinc-50">
-                      <td colSpan={14} className="px-3 py-1.5 text-xs font-semibold text-zinc-950">
+                      <td colSpan={15} className="px-3 py-1.5 text-xs font-semibold text-zinc-950">
                         {dept.code}{' '}
                         <span className="font-normal text-zinc-500">— {dept.name}</span>
                         <Badge tone="neutral" className="ml-2 tabular-nums">
@@ -270,6 +273,9 @@ export function ReportsPage() {
                         <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-zinc-600 tabular-nums">
                           {emp.holidayDays}
                         </td>
+                        <td className="border-r border-zinc-200 bg-zinc-50 px-2 py-1.5 text-center font-medium text-zinc-900 tabular-nums">
+                          {emp.totalOffDays}
+                        </td>
                         <td className="border-r border-zinc-200 bg-emerald-50/30 px-2 py-1.5 text-center font-medium text-emerald-800 tabular-nums">
                           {emp.lunches}
                         </td>
@@ -308,6 +314,9 @@ export function ReportsPage() {
                       </td>
                       <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
                         {dept.totals.holidayDays}
+                      </td>
+                      <td className="border-r border-zinc-200 bg-zinc-100 px-2 py-1.5 text-center text-zinc-950 tabular-nums">
+                        {dept.totals.totalOffDays}
                       </td>
                       <td className="border-r border-zinc-200 bg-emerald-50 px-2 py-1.5 text-center text-emerald-900 tabular-nums">
                         {dept.totals.lunches}

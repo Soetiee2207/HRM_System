@@ -30,7 +30,10 @@ import {
   COMPANY_SHIFT_LEGEND,
   computeCompanyTotals,
   computeDepartmentTotals,
+  computeEmployeeWeeklyOffSummary,
   evaluateShiftClient,
+  getShiftCellTone,
+  OFF_CODE_LABELS,
 } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
 import { ShiftCellEditor } from '@/components/schedule/ShiftCellEditor';
@@ -642,6 +645,12 @@ export function SchedulesPage() {
         </div>
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1">
+            <span className="inline-block rounded bg-yellow-200 px-1 text-[10px] font-semibold text-yellow-950">
+              C
+            </span>
+            Ca đêm
+          </span>
+          <span className="inline-flex items-center gap-1">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Tính bữa trưa
           </span>
           <span className="inline-flex items-center gap-1">
@@ -699,6 +708,9 @@ export function SchedulesPage() {
                 ))}
                 <th className="min-w-[60px] border-r border-zinc-200 bg-zinc-100 px-2 py-2 text-center text-[11px] font-semibold text-zinc-700">
                   Công
+                </th>
+                <th className="min-w-[104px] border-r border-zinc-200 bg-zinc-100 px-2 py-2 text-center text-[11px] font-semibold text-zinc-700">
+                  Nghỉ
                 </th>
                 <th className="min-w-[64px] border-r border-zinc-200 px-1.5 py-2 text-center text-[11px] font-semibold text-zinc-700">
                   NB
@@ -772,8 +784,13 @@ export function SchedulesPage() {
                   <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums">
                     {companyTotals.weekWorkTotal}
                   </td>
+                  <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums">
+                    {Number.isInteger(companyTotals.weekOffTotal)
+                      ? companyTotals.weekOffTotal
+                      : companyTotals.weekOffTotal.toFixed(1)}
+                  </td>
                   <td colSpan={3} className="px-2 py-1.5 text-[11px] font-normal text-zinc-500">
-                    Tổng quân số đi làm
+                    Tổng quân số đi làm &amp; ngày nghỉ
                   </td>
                 </tr>
                 <tr className="border-b border-zinc-200 bg-emerald-50/80 font-semibold text-emerald-900">
@@ -794,7 +811,7 @@ export function SchedulesPage() {
                   <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums">
                     {companyTotals.weekLunchTotal}
                   </td>
-                  <td colSpan={3} className="px-2 py-1.5 text-[11px] font-normal text-emerald-700">
+                  <td colSpan={4} className="px-2 py-1.5 text-[11px] font-normal text-emerald-700">
                     Tổng suất cơm trưa
                   </td>
                 </tr>
@@ -816,7 +833,7 @@ export function SchedulesPage() {
                   <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-xs tabular-nums">
                     {companyTotals.weekDinnerTotal}
                   </td>
-                  <td colSpan={3} className="px-2 py-1.5 text-[11px] font-normal text-blue-700">
+                  <td colSpan={4} className="px-2 py-1.5 text-[11px] font-normal text-blue-700">
                     Tổng suất cơm tối
                   </td>
                 </tr>
@@ -835,8 +852,15 @@ export function SchedulesPage() {
       >
         <div className="divide-y divide-zinc-100 text-xs">
           {COMPANY_SHIFT_LEGEND.map((item) => (
-            <div key={item.code} className="flex items-center justify-between py-2">
-              <span className="font-mono font-semibold text-zinc-950">{item.code}</span>
+            <div key={item.code} className="flex items-center justify-between gap-3 py-2">
+              <span
+                className={cn(
+                  'inline-flex items-center rounded border border-zinc-200 px-2 py-0.5 font-mono text-[11px] font-semibold',
+                  getShiftCellTone(item.toneCode)
+                )}
+              >
+                {item.code}
+              </span>
               <span className="text-zinc-600 text-right">{item.desc}</span>
             </div>
           ))}
@@ -924,7 +948,7 @@ function DepartmentSection({
       {/* Department Header Strip */}
       <tr className="border-t-2 border-b border-zinc-200 bg-zinc-50">
         <td
-          colSpan={15}
+          colSpan={16}
           className="sticky left-0 z-10 bg-zinc-50 px-3 py-1.5"
         >
           <button
@@ -980,6 +1004,11 @@ function DepartmentSection({
         <td className="border-r border-zinc-200 bg-zinc-100/70 px-2 py-1 text-center tabular-nums">
           {totals.weekWorkTotal}
         </td>
+        <td className="border-r border-zinc-200 bg-zinc-100/70 px-2 py-1 text-center tabular-nums">
+          {Number.isInteger(totals.weekOffTotal)
+            ? totals.weekOffTotal
+            : totals.weekOffTotal.toFixed(1)}
+        </td>
         <td colSpan={3} className="bg-zinc-50/40" />
       </tr>
 
@@ -1001,7 +1030,7 @@ function DepartmentSection({
         <td className="border-r border-zinc-200 bg-emerald-50 px-2 py-1 text-center tabular-nums">
           {totals.weekLunchTotal}
         </td>
-        <td colSpan={3} className="bg-emerald-50/20" />
+        <td colSpan={4} className="bg-emerald-50/20" />
       </tr>
 
       <tr className="border-b border-zinc-200 bg-blue-50/40 text-xs font-semibold text-blue-800">
@@ -1022,7 +1051,7 @@ function DepartmentSection({
         <td className="border-r border-zinc-200 bg-blue-50 px-2 py-1 text-center tabular-nums">
           {totals.weekDinnerTotal}
         </td>
-        <td colSpan={3} className="bg-blue-50/20" />
+        <td colSpan={4} className="bg-blue-50/20" />
       </tr>
 
       {/* Employee Rows */}
@@ -1033,6 +1062,18 @@ function DepartmentSection({
             const entry = emp.days[d.date];
             return sum + (entry ? entry.workUnits : 0);
           }, 0);
+
+          const offSummary = computeEmployeeWeeklyOffSummary(emp, days);
+          const offTooltip =
+            offSummary.totalOffDays > 0
+              ? `${offSummary.breakdown
+                  .map((b) => {
+                    const countText = Number.isInteger(b.count) ? b.count : b.count.toFixed(1);
+                    const desc = OFF_CODE_LABELS[b.code.toUpperCase()];
+                    return desc ? `${countText} ngày ${b.code} (${desc})` : `${countText} ngày ${b.code}`;
+                  })
+                  .join(', ')} — Công thực tế: ${empWeekWorkUnits.toFixed(1)}`
+              : `Không có ngày nghỉ trong tuần — Công thực tế: ${empWeekWorkUnits.toFixed(1)}`;
 
           const flatRowIndex = rowStartOffset + idx;
 
@@ -1087,6 +1128,29 @@ function DepartmentSection({
 
               <td className="border-r border-zinc-200 bg-zinc-50/70 px-2 py-1 text-center text-xs font-medium text-zinc-900 tabular-nums">
                 {empWeekWorkUnits.toFixed(1)}
+              </td>
+
+              <td
+                title={offTooltip}
+                className="border-r border-zinc-200 bg-zinc-50/40 px-1.5 py-0.5 text-center tabular-nums"
+              >
+                {offSummary.totalOffDays > 0 ? (
+                  <div className="flex flex-col items-center leading-tight">
+                    <span className="text-xs font-semibold text-zinc-900">
+                      {Number.isInteger(offSummary.totalOffDays)
+                        ? offSummary.totalOffDays
+                        : offSummary.totalOffDays.toFixed(1)}
+                    </span>
+                    <span
+                      className="max-w-[98px] truncate text-[10px] text-zinc-500"
+                      title={offTooltip}
+                    >
+                      {offSummary.summaryText}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-xs text-zinc-400">0</span>
+                )}
               </td>
 
               <td className="border-r border-zinc-200 p-0">

@@ -227,6 +227,7 @@ export interface MonthlyReportEmployeeRow {
   sickLeaveDays: number;
   weeklyOffDays: number;
   holidayDays: number;
+  totalOffDays: number;
   lunches: number;
   dinners: number;
 }
@@ -240,6 +241,7 @@ export interface MonthlyReportTotals {
   sickLeaveDays: number;
   weeklyOffDays: number;
   holidayDays: number;
+  totalOffDays: number;
   lunches: number;
   dinners: number;
 }
