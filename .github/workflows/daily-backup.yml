@@ -1,0 +1,52 @@
+name: Daily HRM Database Backup
+
+on:
+  schedule:
+    # 16:00 UTC = 23:00 giờ Việt Nam (UTC+7) hằng ngày
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+    inputs:
+      year:
+        description: 'Năm dữ liệu cần sao lưu'
+        required: false
+        default: '2027'
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npm --workspace server run prisma:generate
+
+      - name: Run database backup
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          YEAR="${{ github.event.inputs.year || '2027' }}"
+          npm run db:backup -- --year="$YEAR" --out=backups --upload-gdrive=true
+
+      - name: Upload backup artifact (30 days retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hrm-backup-${{ github.run_number }}
+          path: backups/
+          retention-days: 30

@@ -13,7 +13,9 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
     "prisma:seed": "tsx prisma/seed.ts",
-    "prisma:sync-leave-codes": "tsx prisma/sync-leave-codes.ts"
+    "prisma:sync-leave-codes": "tsx prisma/sync-leave-codes.ts",
+    "db:backup": "tsx src/scripts/backup-cli.ts",
+    "db:restore": "tsx src/scripts/restore-cli.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

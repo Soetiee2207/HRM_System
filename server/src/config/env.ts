@@ -21,6 +21,12 @@ const envSchema = z.object({
   SERVE_STATIC: z.string().optional(),
   VERCEL_URL: z.string().optional(),
   VERCEL_PROJECT_PRODUCTION_URL: z.string().optional(),
+  BACKUP_CRON_SECRET: z.string().optional(),
+  GDRIVE_FOLDER_ID: z.string().optional(),
+  GDRIVE_CLIENT_ID: z.string().optional(),
+  GDRIVE_CLIENT_SECRET: z.string().optional(),
+  GDRIVE_REFRESH_TOKEN: z.string().optional(),
+  GDRIVE_SERVICE_ACCOUNT_JSON: z.string().optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

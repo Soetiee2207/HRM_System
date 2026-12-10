@@ -15,6 +15,9 @@
     "db:push": "npm --workspace server run prisma:push",
     "db:migrate:deploy": "npm --workspace server run prisma:migrate:deploy",
     "db:seed": "npm --workspace server run prisma:seed",
-    "db:sync-leave-codes": "npm --workspace server run prisma:sync-leave-codes"
+    "db:sync-leave-codes": "npm --workspace server run prisma:sync-leave-codes",
+    "db:backup": "tsx server/src/scripts/backup-cli.ts",
+    "db:restore": "tsx server/src/scripts/restore-cli.ts",
+    "gdrive:auth": "tsx server/src/scripts/gdrive-auth.ts"
   }
 }

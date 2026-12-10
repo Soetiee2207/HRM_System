@@ -92,3 +92,19 @@ Nếu muốn chuyển sang **Render** hoặc **Koyeb** Free Tier (1 process Node
 - **Start Command**: `node server/dist/index.js`
 - **Environment Variables**: `SERVE_STATIC=true`, `NODE_ENV=production`, `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`.
 - Có thể gắn thêm [UptimeRobot](https://uptimerobot.com) miễn phí ping 5 phút/lần vào `https://<domain>/api/v1/health?db=1` để giữ server không ngủ đông.
+
+---
+
+## Sao Lưu Tự Động Hằng Ngày (23:00 VN — GitHub Actions)
+
+Hệ thống đã tích hợp sẵn workflow [`.github/workflows/daily-backup.yml`](../.github/workflows/daily-backup.yml) tự động chạy lúc `23:00` giờ Việt Nam (`16:00 UTC`) hằng ngày:
+1. Vào **GitHub Repository → Settings → Secrets and variables → Actions**, thêm các Repository Secrets:
+   - `DATABASE_URL` *(chuỗi Pooled Neon)*
+   - `DIRECT_URL` *(chuỗi Direct Neon — ưu tiên dùng cho CLI backup)*
+   - *(Tùy chọn lưu thêm lên Google Drive cá nhân — OAuth2 giống Bot Bảo dưỡng)*: `GDRIVE_FOLDER_ID`, `GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, `GDRIVE_REFRESH_TOKEN` (lấy nhanh bằng lệnh `npm run gdrive:auth`).
+   - *(Hoặc nếu dùng Google Workspace Shared Drive)*: `GDRIVE_FOLDER_ID` và `GDRIVE_SERVICE_ACCOUNT_JSON`.
+2. Mỗi đêm workflow sẽ xuất file nén `.json.gz` kèm `.sha256`, lưu làm **GitHub Artifact trong 30 ngày** (và upload lên Google Drive nếu đã cấu hình).
+3. Chạy thủ công trên máy IT khi cần:
+   - Tạo bản sao lưu: `npm run db:backup -- --year=2027`
+   - Kiểm tra trước khi khôi phục: `npm run db:restore -- --file=backups/HRM_BACKUP_2027_xxxx.json.gz --dry-run`
+   - Khôi phục dữ liệu: `npm run db:restore -- --file=backups/HRM_BACKUP_2027_xxxx.json.gz --mode=MERGE_UPSERT`

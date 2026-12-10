@@ -22,6 +22,9 @@ server/.env
 docs/samples/*.xlsx
 docs/samples/*.xls
 
+# Local database backups
+backups/
+
 # Logs & OS files
 *.log
 npm-debug.log*

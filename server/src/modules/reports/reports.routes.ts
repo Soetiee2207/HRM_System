@@ -7,6 +7,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { formatYMD, parseYMD } from '../../utils/week2027.util';
 import { normalizeShiftCode } from '../../utils/shiftFormula.util';
+import { createBackupSnapshot, serializeBackupPayload } from '../backup/backup.service';
 
 const router = Router();
 router.use(authenticate);
@@ -418,49 +419,19 @@ router.get(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
-    const startDate = parseYMD(`${year - 1}-12-28`);
-    const endDate = parseYMD(`${year + 1}-01-03`);
-
-    const [departments, shiftRules, employees, schedules, weeklyMetas, weekLocks] =
-      await Promise.all([
-        prisma.department.findMany({ orderBy: { sortOrder: 'asc' } }),
-        prisma.departmentShiftRule.findMany({ orderBy: { sortOrder: 'asc' } }),
-        prisma.employee.findMany({ orderBy: [{ departmentId: 'asc' }, { sortOrder: 'asc' }] }),
-        prisma.dailySchedule.findMany({
-          where: { workDate: { gte: startDate, lte: endDate } },
-        }),
-        prisma.weeklyEmployeeMeta.findMany({ where: { year } }),
-        prisma.weekDepartmentLock.findMany({ where: { year } }),
-      ]);
-
-    const payload = {
-      exportedAt: new Date().toISOString(),
+    const payload = await createBackupSnapshot({
       year,
-      counts: {
-        departments: departments.length,
-        shiftRules: shiftRules.length,
-        employees: employees.length,
-        schedules: schedules.length,
-        weeklyMetas: weeklyMetas.length,
-        weekLocks: weekLocks.length,
-      },
-      data: {
-        departments,
-        shiftRules,
-        employees,
-        schedules,
-        weeklyMetas,
-        weekLocks,
-      },
-    };
-
-    const json = JSON.stringify(payload, null, 2);
+      includeUsers: false,
+      includeAuditLogs: true,
+    });
+    const buffer = serializeBackupPayload(payload, 'json');
+    res.setHeader('X-Backup-Checksum', payload.checksum);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="HRM_BACKUP_${year}_${new Date().toISOString().slice(0, 10)}.json"`
     );
-    res.send(json);
+    res.send(buffer);
   })
 );
 

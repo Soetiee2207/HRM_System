@@ -6,6 +6,7 @@ import { http, getApiErrorMessage } from '@/api/http';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, MonthlyReportResponse } from '@/types';
 import { Badge, Button, Input, Select } from '@/components/ui/primitives';
+import { BackupRestoreModal } from '@/components/backup/BackupRestoreModal';
 
 export function ReportsPage() {
   const { user } = useAuth();
@@ -15,7 +16,7 @@ export function ReportsPage() {
   const [departmentId, setDepartmentId] = useState<string>('');
   const [search, setSearch] = useState<string>('');
   const [exporting, setExporting] = useState(false);
-  const [backingUp, setBackingUp] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
 
   const { data: allDepartments = [] } = useQuery<Department[]>({
     queryKey: ['departments-list'],
@@ -80,28 +81,6 @@ export function ReportsPage() {
     }
   };
 
-  const handleDownloadBackup = async () => {
-    setBackingUp(true);
-    try {
-      const res = await http.get('/reports/backup', {
-        params: { year: 2027 },
-        responseType: 'blob',
-      });
-      const blob = new Blob([res.data], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `HRM_BACKUP_2027_${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      toast.success('Đã tải bản sao lưu toàn bộ dữ liệu năm 2027.');
-    } catch (err) {
-      toast.error(getApiErrorMessage(err));
-    } finally {
-      setBackingUp(false);
-    }
-  };
-
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-6 py-3 shrink-0">
@@ -153,9 +132,9 @@ export function ReportsPage() {
           </div>
 
           {isAdmin && (
-            <Button variant="outline" size="sm" disabled={backingUp} onClick={handleDownloadBackup}>
+            <Button variant="outline" size="sm" onClick={() => setBackupModalOpen(true)}>
               <DatabaseBackup className="h-3.5 w-3.5" />
-              <span>{backingUp ? 'Đang sao lưu...' : 'Backup 2027'}</span>
+              <span>Sao lưu &amp; Khôi phục</span>
             </Button>
           )}
 
@@ -332,6 +311,13 @@ export function ReportsPage() {
           </div>
         )}
       </div>
+
+      {isAdmin && (
+        <BackupRestoreModal
+          open={backupModalOpen}
+          onClose={() => setBackupModalOpen(false)}
+        />
+      )}
     </div>
   );
 }
