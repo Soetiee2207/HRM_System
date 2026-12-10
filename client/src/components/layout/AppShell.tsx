@@ -61,26 +61,26 @@ export function AppShell() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-white text-zinc-950 print:h-auto print:w-auto print:overflow-visible">
-      {/* Minimalist Zinc Sidebar */}
+      {/* Vibrant Emerald Resort Sidebar */}
       <aside
         className={cn(
-          'flex h-full flex-col border-r border-zinc-200 bg-zinc-50 transition-[width] duration-150 shrink-0 print:hidden',
+          'flex h-full flex-col border-r border-emerald-900 bg-gradient-to-b from-emerald-950 via-emerald-900 to-teal-950 text-emerald-50 transition-[width] duration-150 shrink-0 print:hidden',
           collapsed ? 'w-14' : 'w-56'
         )}
       >
-        <div className="flex h-12 items-center justify-between border-b border-zinc-200 px-3">
+        <div className="flex h-12 items-center justify-between border-b border-emerald-800/80 px-3">
           {!collapsed && (
             <div className="min-w-0">
-              <div className="truncate text-xs font-semibold tracking-tight text-zinc-950">
+              <div className="truncate text-xs font-bold tracking-wide text-white">
                 ĐẦM VẠC HRM
               </div>
-              <div className="truncate text-[11px] text-zinc-500">Lịch chia ca 2027</div>
+              <div className="truncate text-[11px] text-emerald-300">Lịch chia ca 2027</div>
             </div>
           )}
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
-            className="rounded p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-950 cursor-pointer"
+            className="rounded p-1.5 text-emerald-200 hover:bg-emerald-800/70 hover:text-white cursor-pointer"
             title={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
           >
             {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
@@ -99,8 +99,8 @@ export function AppShell() {
                   cn(
                     'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
                     isActive
-                      ? 'bg-zinc-950 text-zinc-50'
-                      : 'text-zinc-700 hover:bg-zinc-200/60 hover:text-zinc-950',
+                      ? 'bg-emerald-500 text-white shadow-sm'
+                      : 'text-emerald-100/85 hover:bg-emerald-800/60 hover:text-white',
                     collapsed && 'justify-center px-0'
                   )
                 }
@@ -112,16 +112,16 @@ export function AppShell() {
           })}
         </nav>
 
-        <div className="border-t border-zinc-200 p-2.5">
+        <div className="border-t border-emerald-800/80 p-2.5">
           {!collapsed && user && (
-            <div className="mb-2 rounded-md border border-zinc-200 bg-white px-2.5 py-2">
-              <div className="truncate text-xs font-medium text-zinc-950">{user.fullName}</div>
-              <div className="truncate text-[11px] text-zinc-500">{user.email}</div>
+            <div className="mb-2 rounded-md border border-emerald-800/80 bg-emerald-900/50 px-2.5 py-2">
+              <div className="truncate text-xs font-medium text-white">{user.fullName}</div>
+              <div className="truncate text-[11px] text-emerald-200/80">{user.email}</div>
               <div className="mt-1.5">
                 {isAdmin ? (
-                  <Badge tone="dark">Admin toàn hệ thống</Badge>
+                  <Badge tone="warning">Admin toàn hệ thống</Badge>
                 ) : (
-                  <Badge tone="neutral">{user.department?.code ?? 'Bộ phận'}</Badge>
+                  <Badge tone="info">{user.department?.code ?? 'Bộ phận'}</Badge>
                 )}
               </div>
             </div>
@@ -131,7 +131,10 @@ export function AppShell() {
             <Button
               variant="ghost"
               size={collapsed ? 'icon' : 'sm'}
-              className={cn(!collapsed && 'flex-1 justify-start text-zinc-600')}
+              className={cn(
+                'text-emerald-100 hover:bg-emerald-800/70 hover:text-white',
+                !collapsed && 'flex-1 justify-start'
+              )}
               onClick={() => setPwdOpen(true)}
               title="Đổi mật khẩu"
             >
@@ -141,7 +144,7 @@ export function AppShell() {
             <Button
               variant="ghost"
               size={collapsed ? 'icon' : 'sm'}
-              className={cn(!collapsed && 'text-zinc-600 hover:text-red-700')}
+              className="text-emerald-100 hover:bg-rose-600/80 hover:text-white"
               onClick={handleLogout}
               title="Đăng xuất"
             >

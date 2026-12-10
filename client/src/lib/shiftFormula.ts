@@ -317,33 +317,36 @@ export function getShiftCellTone(shiftCode: string): string {
   const code = normalizeShiftCode(shiftCode).toUpperCase();
   if (!code) return 'bg-white text-zinc-400';
   if (code === 'C') {
-    return 'bg-yellow-200/80 text-yellow-950 font-semibold';
+    return 'bg-yellow-300 text-yellow-950 font-bold ring-1 ring-inset ring-yellow-400/70';
   }
-  if (code === 'NT') return 'bg-zinc-100 text-zinc-600';
+  if (code === 'NT') return 'bg-slate-200/75 text-slate-700 font-medium';
   if (
     ['NP', 'NBT', 'NBG', 'NL', 'NBL', 'P', '1/2P', 'NB', 'BL', 'L'].includes(code) ||
     /^NB[-\s]?\d/i.test(code)
   ) {
-    return 'bg-orange-50 text-orange-800';
+    return 'bg-orange-100/90 text-orange-900 font-medium';
   }
   if (
     ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS', 'CĐ', 'CD'].includes(code)
   ) {
-    return 'bg-red-50 text-red-700';
+    return 'bg-rose-100/90 text-rose-800 font-medium';
+  }
+  if (code === 'CT') {
+    return 'bg-cyan-100/85 text-cyan-900 font-medium';
   }
   if (code.startsWith('HC') || code === '1/2HC') {
-    return 'bg-white text-zinc-950 font-medium';
+    return 'bg-white text-slate-900 font-medium';
   }
   if (code.startsWith('A') || code === '1/2A') {
-    return 'bg-emerald-50/70 text-emerald-800 font-medium';
+    return 'bg-emerald-100/90 text-emerald-900 font-medium';
   }
   if (code.startsWith('B')) {
-    return 'bg-blue-50/70 text-blue-800 font-medium';
+    return 'bg-sky-100/90 text-sky-900 font-medium';
   }
   if (code.startsWith('G')) {
-    return 'bg-slate-50 text-slate-700 font-medium';
+    return 'bg-violet-100/85 text-violet-900 font-medium';
   }
-  return 'bg-white text-zinc-900';
+  return 'bg-white text-slate-900';
 }
 
 export const COMPANY_SHIFT_LEGEND = [

@@ -627,25 +627,31 @@ export function SchedulesPage() {
         </div>
       </header>
 
-      {/* Subtle status strip */}
-      <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-4 py-1.5 text-[11px] text-zinc-500 shrink-0 print:hidden">
+      {/* Subtle colorful status strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 bg-gradient-to-r from-emerald-50/70 via-teal-50/40 to-sky-50/60 px-4 py-1.5 text-[11px] text-slate-600 shrink-0 print:hidden">
         <div>
-          Hiển thị <strong className="text-zinc-900 tabular-nums">{totalEmployees}</strong> nhân sự ·{' '}
-          <strong className="text-zinc-900 tabular-nums">{departments.length}</strong> bộ phận
+          Hiển thị <strong className="text-emerald-900 tabular-nums">{totalEmployees}</strong> nhân sự ·{' '}
+          <strong className="text-emerald-900 tabular-nums">{departments.length}</strong> bộ phận
           {scheduleData?.serverToday && (
-            <span className="ml-2 text-zinc-400 tabular-nums">
+            <span className="ml-2 text-slate-500 tabular-nums">
               (Ngày hệ thống: {scheduleData.serverToday})
             </span>
           )}
           {viewMode === 'detailed' && canEdit && (
-            <span className="ml-2 hidden xl:inline text-zinc-400">
+            <span className="ml-2 hidden xl:inline text-slate-400">
               · Gõ trực tiếp mã ca, Enter/Tab chuyển ô, Delete xóa ô
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1">
-            <span className="inline-block rounded bg-yellow-200 px-1 text-[10px] font-semibold text-yellow-950">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
+            <span className="inline-block h-2 w-2 rounded-xs bg-emerald-400" /> Ca sáng A
+          </span>
+          <span className="inline-flex items-center gap-1 font-medium text-sky-800">
+            <span className="inline-block h-2 w-2 rounded-xs bg-sky-400" /> Ca chiều B
+          </span>
+          <span className="inline-flex items-center gap-1 font-medium text-yellow-950">
+            <span className="inline-block rounded bg-yellow-300 px-1 text-[10px] font-bold text-yellow-950">
               C
             </span>
             Ca đêm
@@ -654,7 +660,7 @@ export function SchedulesPage() {
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Tính bữa trưa
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> Tính bữa tối
+            <span className="h-1.5 w-1.5 rounded-full bg-sky-500" /> Tính bữa tối
           </span>
         </div>
       </div>
@@ -677,18 +683,18 @@ export function SchedulesPage() {
       ) : (
         <div className="flex-1 overflow-auto">
           <table className="w-full border-collapse text-[13px]">
-            <thead className="sticky top-0 z-20 bg-zinc-100">
-              <tr className="border-b border-zinc-200">
-                <th className="sticky left-0 z-30 w-10 border-r border-zinc-200 bg-zinc-100 px-2 py-2 text-center text-[11px] font-semibold text-zinc-600">
+            <thead className="sticky top-0 z-20 bg-gradient-to-r from-emerald-50 via-teal-50/70 to-sky-50">
+              <tr className="border-b border-emerald-200/80">
+                <th className="sticky left-0 z-30 w-10 border-r border-zinc-200 bg-emerald-50 px-2 py-2 text-center text-[11px] font-semibold text-emerald-900">
                   #
                 </th>
-                <th className="sticky left-10 z-30 min-w-[185px] border-r border-zinc-200 bg-zinc-100 px-2.5 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-700">
+                <th className="sticky left-10 z-30 min-w-[185px] border-r border-zinc-200 bg-emerald-50 px-2.5 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-emerald-950">
                   Họ và tên
                 </th>
-                <th className="min-w-[110px] border-r border-zinc-200 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-700">
+                <th className="min-w-[110px] border-r border-zinc-200 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-700">
                   Bộ phận
                 </th>
-                <th className="min-w-[165px] border-r border-zinc-200 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-700">
+                <th className="min-w-[165px] border-r border-zinc-200 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-700">
                   Chức vụ
                 </th>
                 {days.map((d) => (
@@ -697,19 +703,21 @@ export function SchedulesPage() {
                     className={cn(
                       'min-w-[88px] border-r border-zinc-200 px-1.5 py-1.5 text-center',
                       !d.inTargetYear && 'bg-zinc-100/70 text-zinc-400',
-                      d.dayOfWeek === 7 && d.inTargetYear && 'bg-zinc-200/50'
+                      d.dayOfWeek === 7 && d.inTargetYear && 'bg-rose-100/70 text-rose-900'
                     )}
                   >
-                    <div className="text-[11px] font-semibold text-zinc-800">{d.dayLabel}</div>
-                    <div className="text-[11px] font-normal text-zinc-500 tabular-nums">
+                    <div className={cn('text-[11px] font-semibold', d.dayOfWeek === 7 && d.inTargetYear ? 'text-rose-800' : 'text-slate-800')}>
+                      {d.dayLabel}
+                    </div>
+                    <div className="text-[11px] font-normal text-slate-500 tabular-nums">
                       {d.shortDate}
                     </div>
                   </th>
                 ))}
-                <th className="min-w-[60px] border-r border-zinc-200 bg-zinc-100 px-2 py-2 text-center text-[11px] font-semibold text-zinc-700">
+                <th className="min-w-[60px] border-r border-zinc-200 bg-emerald-100/75 px-2 py-2 text-center text-[11px] font-semibold text-emerald-950">
                   Công
                 </th>
-                <th className="min-w-[104px] border-r border-zinc-200 bg-zinc-100 px-2 py-2 text-center text-[11px] font-semibold text-zinc-700">
+                <th className="min-w-[104px] border-r border-zinc-200 bg-orange-100/75 px-2 py-2 text-center text-[11px] font-semibold text-orange-950">
                   Nghỉ
                 </th>
                 <th className="min-w-[64px] border-r border-zinc-200 px-1.5 py-2 text-center text-[11px] font-semibold text-zinc-700">
@@ -946,10 +954,10 @@ function DepartmentSection({
   return (
     <>
       {/* Department Header Strip */}
-      <tr className="border-t-2 border-b border-zinc-200 bg-zinc-50">
+      <tr className="border-t-2 border-b border-emerald-200/80 bg-gradient-to-r from-teal-50/90 via-emerald-50/40 to-white">
         <td
           colSpan={16}
-          className="sticky left-0 z-10 bg-zinc-50 px-3 py-1.5"
+          className="sticky left-0 z-10 border-l-4 border-l-emerald-500 bg-gradient-to-r from-teal-50/90 via-emerald-50/40 to-white px-3 py-1.5"
         >
           <button
             type="button"
@@ -1126,23 +1134,23 @@ function DepartmentSection({
                 </td>
               ))}
 
-              <td className="border-r border-zinc-200 bg-zinc-50/70 px-2 py-1 text-center text-xs font-medium text-zinc-900 tabular-nums">
+              <td className="border-r border-zinc-200 bg-emerald-50/50 px-2 py-1 text-center text-xs font-semibold text-emerald-900 tabular-nums">
                 {empWeekWorkUnits.toFixed(1)}
               </td>
 
               <td
                 title={offTooltip}
-                className="border-r border-zinc-200 bg-zinc-50/40 px-1.5 py-0.5 text-center tabular-nums"
+                className="border-r border-zinc-200 bg-orange-50/45 px-1.5 py-0.5 text-center tabular-nums"
               >
                 {offSummary.totalOffDays > 0 ? (
                   <div className="flex flex-col items-center leading-tight">
-                    <span className="text-xs font-semibold text-zinc-900">
+                    <span className="text-xs font-bold text-orange-700">
                       {Number.isInteger(offSummary.totalOffDays)
                         ? offSummary.totalOffDays
                         : offSummary.totalOffDays.toFixed(1)}
                     </span>
                     <span
-                      className="max-w-[98px] truncate text-[10px] text-zinc-500"
+                      className="max-w-[98px] truncate text-[10px] text-orange-800/80"
                       title={offTooltip}
                     >
                       {offSummary.summaryText}

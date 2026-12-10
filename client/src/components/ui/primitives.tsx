@@ -10,10 +10,10 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = 'primary', size = 'md', type = 'button', ...props }, ref) => {
     const variants: Record<string, string> = {
-      primary: 'bg-zinc-950 text-zinc-50 hover:bg-zinc-800 border border-zinc-950',
-      outline: 'bg-white text-zinc-900 hover:bg-zinc-50 border border-zinc-200',
-      ghost: 'bg-transparent text-zinc-700 hover:bg-zinc-100 border border-transparent',
-      danger: 'bg-red-600 text-white hover:bg-red-700 border border-red-600',
+      primary: 'bg-emerald-600 text-white hover:bg-emerald-700 border border-emerald-600 shadow-xs',
+      outline: 'bg-white text-slate-800 hover:bg-emerald-50/70 hover:border-emerald-300 hover:text-emerald-900 border border-zinc-200',
+      ghost: 'bg-transparent text-slate-700 hover:bg-emerald-50/70 hover:text-emerald-900 border border-transparent',
+      danger: 'bg-rose-600 text-white hover:bg-rose-700 border border-rose-600 shadow-xs',
     };
     const sizes: Record<string, string> = {
       sm: 'h-8 px-2.5 text-xs',
@@ -42,7 +42,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
     <input
       ref={ref}
       className={cn(
-        'flex h-9 w-full rounded-md border border-zinc-200 bg-white px-3 py-1 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-zinc-950 focus:outline-none disabled:cursor-not-allowed disabled:bg-zinc-50 disabled:text-zinc-500',
+        'flex h-9 w-full rounded-md border border-zinc-200 bg-white px-3 py-1 text-sm text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none disabled:cursor-not-allowed disabled:bg-zinc-50 disabled:text-zinc-500',
         className
       )}
       {...props}
@@ -56,7 +56,7 @@ export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttrib
     <select
       ref={ref}
       className={cn(
-        'flex h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:cursor-not-allowed disabled:bg-zinc-50 disabled:text-zinc-500',
+        'flex h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-sm text-zinc-950 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none disabled:cursor-not-allowed disabled:bg-zinc-50 disabled:text-zinc-500',
         className
       )}
       {...props}
@@ -81,12 +81,12 @@ export function Badge({
   className?: string;
 }) {
   const tones: Record<string, string> = {
-    neutral: 'bg-zinc-100 text-zinc-700 border-zinc-200',
-    success: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    warning: 'bg-amber-50 text-amber-800 border-amber-200',
-    danger: 'bg-red-50 text-red-700 border-red-200',
-    info: 'bg-blue-50 text-blue-700 border-blue-200',
-    dark: 'bg-zinc-950 text-zinc-50 border-zinc-950',
+    neutral: 'bg-slate-100 text-slate-700 border-slate-200',
+    success: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    warning: 'bg-amber-100 text-amber-900 border-amber-300',
+    danger: 'bg-rose-100 text-rose-800 border-rose-300',
+    info: 'bg-sky-100 text-sky-800 border-sky-300',
+    dark: 'bg-emerald-600 text-white border-emerald-600',
   };
   return (
     <span

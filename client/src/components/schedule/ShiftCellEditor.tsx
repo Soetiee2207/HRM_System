@@ -255,10 +255,10 @@ export function ShiftCellEditor({
               : 'Đã khóa chỉnh sửa'
         }
         className={cn(
-          'relative flex h-full min-h-[34px] w-full items-center justify-center px-1 text-[12px] leading-tight transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-zinc-950',
+          'relative flex h-full min-h-[34px] w-full items-center justify-center px-1 text-[12px] leading-tight transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-600',
           getShiftCellTone(entry?.shiftCode ?? ''),
           canEdit
-            ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-zinc-400'
+            ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-emerald-500'
             : 'cursor-default opacity-85'
         )}
       >
@@ -342,13 +342,13 @@ export function ShiftCellEditor({
                 placeholder={
                   isAdmin ? 'Nhập mã ca bất kỳ (HC, A, B...)' : 'Lọc nhanh mã ca / nghỉ bên dưới...'
                 }
-                className="h-7 flex-1 rounded border border-zinc-300 px-2 text-xs text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                className="h-7 flex-1 rounded border border-zinc-300 px-2 text-xs text-zinc-950 focus:border-emerald-600 focus:outline-none"
               />
               {isAdmin && (
                 <button
                   type="button"
                   onClick={() => commit(draft, getOverridePayload())}
-                  className="h-7 rounded bg-zinc-950 px-2 text-[11px] font-medium text-white hover:bg-zinc-800 cursor-pointer"
+                  className="h-7 rounded bg-emerald-600 px-2 text-[11px] font-medium text-white hover:bg-emerald-700 cursor-pointer"
                 >
                   Lưu
                 </button>

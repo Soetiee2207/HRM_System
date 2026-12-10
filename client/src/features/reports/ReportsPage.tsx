@@ -168,11 +168,11 @@ export function ReportsPage() {
 
       {/* KPI Strip */}
       {report && (
-        <div className="grid grid-cols-2 gap-3 border-b border-zinc-200 bg-zinc-50 px-6 py-3 sm:grid-cols-6 shrink-0">
-          <KpiCard label="Nhân sự" value={report.companyTotals.employeeCount} />
-          <KpiCard label="Tổng ngày công" value={report.companyTotals.workUnits.toFixed(1)} />
-          <KpiCard label="Tổng ngày nghỉ" value={report.companyTotals.totalOffDays} />
-          <KpiCard label="Nghỉ phép (NP)" value={report.companyTotals.annualLeaveDays.toFixed(1)} />
+        <div className="grid grid-cols-2 gap-3 border-b border-emerald-100 bg-gradient-to-r from-emerald-50/60 via-teal-50/40 to-sky-50/60 px-6 py-3 sm:grid-cols-6 shrink-0">
+          <KpiCard label="Nhân sự" value={report.companyTotals.employeeCount} tone="violet" />
+          <KpiCard label="Tổng ngày công" value={report.companyTotals.workUnits.toFixed(1)} tone="emerald" />
+          <KpiCard label="Tổng ngày nghỉ" value={report.companyTotals.totalOffDays} tone="orange" />
+          <KpiCard label="Nghỉ phép (NP)" value={report.companyTotals.annualLeaveDays.toFixed(1)} tone="amber" />
           <KpiCard label="Tổng bữa trưa" value={report.companyTotals.lunches} tone="emerald" />
           <KpiCard label="Tổng bữa tối" value={report.companyTotals.dinners} tone="blue" />
         </div>
@@ -191,7 +191,7 @@ export function ReportsPage() {
         ) : (
           <div className="rounded-lg border border-zinc-200 bg-white overflow-x-auto">
             <table className="w-full border-collapse text-[13px]">
-              <thead className="sticky top-0 z-10 border-b border-zinc-200 bg-zinc-100 text-[11px] font-semibold uppercase tracking-wide text-zinc-700">
+              <thead className="sticky top-0 z-10 border-b border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50/60 to-sky-50 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
                 <tr>
                   <th className="w-10 border-r border-zinc-200 px-2 py-2 text-center">STT</th>
                   <th className="border-r border-zinc-200 px-2.5 py-2 text-left">Mã NV</th>
@@ -343,19 +343,25 @@ function KpiCard({
 }: {
   label: string;
   value: string | number;
-  tone?: 'neutral' | 'emerald' | 'blue';
+  tone?: 'neutral' | 'emerald' | 'blue' | 'orange' | 'amber' | 'violet';
 }) {
   const cls =
     tone === 'emerald'
-      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+      ? 'border-emerald-200 bg-emerald-50/90 text-emerald-950'
       : tone === 'blue'
-        ? 'border-blue-200 bg-blue-50/70 text-blue-950'
-        : 'border-zinc-200 bg-white text-zinc-950';
+        ? 'border-sky-200 bg-sky-50/90 text-sky-950'
+        : tone === 'orange'
+          ? 'border-orange-200 bg-orange-50/90 text-orange-950'
+          : tone === 'amber'
+            ? 'border-amber-200 bg-amber-50/90 text-amber-950'
+            : tone === 'violet'
+              ? 'border-violet-200 bg-violet-50/90 text-violet-950'
+              : 'border-zinc-200 bg-white text-zinc-950';
 
   return (
-    <div className={`rounded-md border px-3 py-2 ${cls}`}>
-      <div className="text-[11px] text-zinc-500">{label}</div>
-      <div className="mt-0.5 text-base font-semibold tabular-nums">{value}</div>
+    <div className={`rounded-lg border px-3 py-2 shadow-2xs ${cls}`}>
+      <div className="text-[11px] font-medium opacity-75">{label}</div>
+      <div className="mt-0.5 text-base font-bold tabular-nums">{value}</div>
     </div>
   );
 }

@@ -90,9 +90,9 @@ export function KitchenSummaryView({
         </h2>
       </div>
 
-      <div className="rounded-lg border border-zinc-200 bg-white overflow-x-auto print:rounded-none print:border-zinc-400">
+      <div className="rounded-lg border border-emerald-200/80 bg-white overflow-x-auto print:rounded-none print:border-zinc-400">
         <table className="w-full border-collapse text-[13px] print:text-[11px]">
-          <thead className="border-b border-zinc-200 bg-zinc-100 text-[11px] font-semibold uppercase tracking-wide text-zinc-700">
+          <thead className="border-b border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50/60 to-sky-50 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
             <tr>
               <th className="w-10 border-r border-zinc-200 px-2 py-2 text-center">STT</th>
               <th className="min-w-[110px] border-r border-zinc-200 px-2.5 py-2 text-left">Bộ phận</th>
