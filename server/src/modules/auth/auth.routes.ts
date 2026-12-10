@@ -8,6 +8,12 @@ import { authenticate } from '../../middlewares/auth.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { getActiveWeekNumber, getTodayVN } from '../../utils/week2027.util';
+import {
+  assertLoginAllowed,
+  clearLoginFailures,
+  getClientIp,
+  recordLoginFailure,
+} from '../../middlewares/rateLimit.middleware';
 
 const router = Router();
 
@@ -27,6 +33,9 @@ router.post(
   asyncHandler(async (req, res) => {
     const { email, password } = loginSchema.parse(req.body);
     const normalizedEmail = email.trim().toLowerCase();
+    const clientIp = getClientIp(req);
+
+    assertLoginAllowed(clientIp, normalizedEmail);
 
     const user = await prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -38,13 +47,17 @@ router.post(
     });
 
     if (!user || !user.isActive) {
+      recordLoginFailure(clientIp, normalizedEmail);
       throw Errors.unauthorized('Email hoặc mật khẩu không chính xác.');
     }
 
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) {
+      recordLoginFailure(clientIp, normalizedEmail);
       throw Errors.unauthorized('Email hoặc mật khẩu không chính xác.');
     }
+
+    clearLoginFailures(clientIp, normalizedEmail);
 
     await prisma.user.update({
       where: { id: user.id },
@@ -58,6 +71,13 @@ router.post(
     );
 
     const serverToday = getTodayVN();
+    const defaultAdminPwd = process.env.SEED_ADMIN_PASSWORD || 'Admin@2027';
+    const defaultDeptPwd = process.env.SEED_DEPT_PASSWORD || 'Dept@2027';
+    const isDefaultPassword =
+      password === defaultAdminPwd ||
+      password === defaultDeptPwd ||
+      password === 'Admin@2027' ||
+      password === 'Dept@2027';
 
     res.json({
       success: true,
@@ -65,6 +85,7 @@ router.post(
         accessToken,
         serverToday,
         activeWeekNumber: getActiveWeekNumber(serverToday, 2027),
+        isDefaultPassword,
         user: {
           id: user.id,
           email: user.email,

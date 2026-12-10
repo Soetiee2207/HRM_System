@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, KeyRound, Power, Trash2 } from 'lucide-react';
+import { Plus, KeyRound, Power, Trash2, Pencil } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import type { Department, Role, SystemUser } from '@/types';
@@ -9,6 +9,7 @@ import { Badge, Button, Input, Label, Modal, Select } from '@/components/ui/prim
 export function UsersPage() {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<SystemUser | null>(null);
   const [resetTarget, setResetTarget] = useState<SystemUser | null>(null);
   const [newPassword, setNewPassword] = useState('');
 
@@ -18,6 +19,13 @@ export function UsersPage() {
     fullName: '',
     role: 'DEPARTMENT_MANAGER' as Role,
     departmentId: '',
+  });
+
+  const [editForm, setEditForm] = useState({
+    fullName: '',
+    role: 'DEPARTMENT_MANAGER' as Role,
+    departmentId: '',
+    isActive: true,
   });
 
   const { data: departments = [] } = useQuery<Department[]>({
@@ -47,6 +55,24 @@ export function UsersPage() {
       toast.success('Đã tạo tài khoản đăng nhập mới.');
       setCreateOpen(false);
       setForm({ email: '', password: '', fullName: '', role: 'DEPARTMENT_MANAGER', departmentId: '' });
+      queryClient.invalidateQueries({ queryKey: ['system-users'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async () => {
+      if (!editTarget) return;
+      await http.patch(`/users/${editTarget.id}`, {
+        fullName: editForm.fullName,
+        role: editForm.role,
+        departmentId: editForm.role === 'ADMIN' ? null : editForm.departmentId || null,
+        isActive: editForm.isActive,
+      });
+    },
+    onSuccess: () => {
+      toast.success('Đã cập nhật thông tin tài khoản.');
+      setEditTarget(null);
       queryClient.invalidateQueries({ queryKey: ['system-users'] });
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
@@ -150,6 +176,22 @@ export function UsersPage() {
                     </td>
                     <td className="px-3 py-2.5 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => {
+                            setEditTarget(u);
+                            setEditForm({
+                              fullName: u.fullName,
+                              role: u.role,
+                              departmentId: u.departmentId ?? '',
+                              isActive: u.isActive,
+                            });
+                          }}
+                          title="Sửa tài khoản"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
                         <Button
                           variant="outline"
                           size="sm"
@@ -270,6 +312,76 @@ export function UsersPage() {
             </Button>
             <Button type="submit" disabled={createMutation.isPending}>
               {createMutation.isPending ? 'Đang tạo...' : 'Tạo tài khoản'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit Account Modal */}
+      <Modal
+        open={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={`Sửa tài khoản — ${editTarget?.email ?? ''}`}
+        description="Cập nhật tên hiển thị, vai trò hoặc chuyển bộ phận phụ trách."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <div>
+            <Label>Họ và tên hiển thị *</Label>
+            <Input
+              required
+              value={editForm.fullName}
+              onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Vai trò</Label>
+              <Select
+                value={editForm.role}
+                onChange={(e) => setEditForm({ ...editForm, role: e.target.value as Role })}
+              >
+                <option value="DEPARTMENT_MANAGER">Quản lý Bộ phận</option>
+                <option value="ADMIN">Admin toàn hệ thống</option>
+              </Select>
+            </div>
+            {editForm.role === 'DEPARTMENT_MANAGER' && (
+              <div>
+                <Label>Bộ phận phụ trách *</Label>
+                <Select
+                  required
+                  value={editForm.departmentId}
+                  onChange={(e) => setEditForm({ ...editForm, departmentId: e.target.value })}
+                >
+                  <option value="">-- Chọn bộ phận --</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+          </div>
+          <label className="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={editForm.isActive}
+              onChange={(e) => setEditForm({ ...editForm, isActive: e.target.checked })}
+            />
+            <span>Cho phép tài khoản đăng nhập (Đang hoạt động)</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setEditTarget(null)}>
+              Hủy
+            </Button>
+            <Button type="submit" disabled={updateMutation.isPending}>
+              {updateMutation.isPending ? 'Đang lưu...' : 'Lưu thay đổi'}
             </Button>
           </div>
         </form>

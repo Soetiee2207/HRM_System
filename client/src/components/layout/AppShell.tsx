@@ -17,10 +17,11 @@ import { cn } from '@/lib/utils';
 import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
 
 export function AppShell() {
-  const { user, logout } = useAuth();
+  const { user, logout, isDefaultPassword, clearDefaultPasswordNotice } = useAuth();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
+  const [dismissedBanner, setDismissedBanner] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [savingPwd, setSavingPwd] = useState(false);
@@ -45,6 +46,7 @@ export function AppShell() {
     try {
       await http.patch('/auth/change-password', { currentPassword, newPassword });
       toast.success('Đã đổi mật khẩu thành công.');
+      clearDefaultPasswordNotice();
       setPwdOpen(false);
       setCurrentPassword('');
       setNewPassword('');
@@ -150,6 +152,29 @@ export function AppShell() {
 
       {/* Main Content Workspace */}
       <main className="flex flex-1 flex-col min-w-0 overflow-hidden bg-white">
+        {isDefaultPassword && !dismissedBanner && (
+          <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900 shrink-0">
+            <span>
+              Tài khoản của bạn đang dùng <strong>mật khẩu mặc định</strong>. Vui lòng đổi mật khẩu mới để đảm bảo an toàn dữ liệu nội bộ.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPwdOpen(true)}
+                className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                Đổi mật khẩu ngay
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedBanner(true)}
+                className="text-[11px] text-amber-700 hover:underline cursor-pointer"
+              >
+                Để sau
+              </button>
+            </div>
+          </div>
+        )}
         <Outlet />
       </main>
 

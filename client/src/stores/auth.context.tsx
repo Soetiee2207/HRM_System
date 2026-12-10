@@ -6,10 +6,12 @@ interface AuthContextValue {
   user: AuthUser | null;
   serverToday: string | null;
   activeWeekNumber: number;
+  isDefaultPassword: boolean;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshMe: () => Promise<void>;
+  clearDefaultPasswordNotice: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -18,6 +20,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [serverToday, setServerToday] = useState<string | null>(null);
   const [activeWeekNumber, setActiveWeekNumber] = useState<number>(1);
+  const [isDefaultPassword, setIsDefaultPassword] = useState<boolean>(
+    () => sessionStorage.getItem('hrm_default_pwd_warn') === '1'
+  );
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const refreshMe = useCallback(async () => {
@@ -35,6 +40,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setActiveWeekNumber(d.activeWeekNumber ?? 1);
     } catch {
       localStorage.removeItem('hrm_access_token');
+      sessionStorage.removeItem('hrm_default_pwd_warn');
       setUser(null);
     } finally {
       setIsLoading(false);
@@ -49,6 +55,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const res = await http.post('/auth/login', { email, password });
     const d = res.data.data;
     localStorage.setItem('hrm_access_token', d.accessToken);
+    const defaultPwd = Boolean(d.isDefaultPassword);
+    setIsDefaultPassword(defaultPwd);
+    if (defaultPwd) {
+      sessionStorage.setItem('hrm_default_pwd_warn', '1');
+    } else {
+      sessionStorage.removeItem('hrm_default_pwd_warn');
+    }
     setUser(d.user);
     setServerToday(d.serverToday);
     setActiveWeekNumber(d.activeWeekNumber ?? 1);
@@ -61,8 +74,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // ignore network error on logout
     } finally {
       localStorage.removeItem('hrm_access_token');
+      sessionStorage.removeItem('hrm_default_pwd_warn');
+      setIsDefaultPassword(false);
       setUser(null);
     }
+  };
+
+  const clearDefaultPasswordNotice = () => {
+    sessionStorage.removeItem('hrm_default_pwd_warn');
+    setIsDefaultPassword(false);
   };
 
   return (
@@ -71,10 +91,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         serverToday,
         activeWeekNumber,
+        isDefaultPassword,
         isLoading,
         login,
         logout,
         refreshMe,
+        clearDefaultPasswordNotice,
       }}
     >
       {children}

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronLeft,
@@ -11,6 +12,7 @@ import {
   BookOpen,
   Copy,
   Sparkles,
+  Trash2,
   Search,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -37,9 +39,8 @@ export function SchedulesPage() {
   const { user, activeWeekNumber } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [weekNumber, setWeekNumber] = useState<number>(activeWeekNumber || 1);
-  const [selectedDeptId, setSelectedDeptId] = useState<string>('');
   const [search, setSearch] = useState<string>('');
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
   const [legendOpen, setLegendOpen] = useState(false);
@@ -58,6 +59,34 @@ export function SchedulesPage() {
     },
     staleTime: 5 * 60 * 1000,
   });
+
+  const urlWeekParam = Number(searchParams.get('week'));
+  const weekNumber =
+    Number.isInteger(urlWeekParam) && urlWeekParam >= 1 && urlWeekParam <= 53
+      ? urlWeekParam
+      : weeksData?.activeWeekNumber || activeWeekNumber || 1;
+  const selectedDeptId = isAdmin ? searchParams.get('dept') || '' : '';
+
+  const setWeekNumber = (next: number | ((prev: number) => number)) => {
+    const resolved = typeof next === 'function' ? next(weekNumber) : next;
+    const clamped = Math.min(53, Math.max(1, resolved));
+    const params = new URLSearchParams(searchParams);
+    params.set('week', String(clamped));
+    setSearchParams(params, { replace: true });
+  };
+
+  const setSelectedDeptId = (deptId: string) => {
+    const params = new URLSearchParams(searchParams);
+    if (deptId) {
+      params.set('dept', deptId);
+    } else {
+      params.delete('dept');
+    }
+    if (!params.get('week')) {
+      params.set('week', String(weekNumber));
+    }
+    setSearchParams(params, { replace: true });
+  };
 
   const { data: allDepartments } = useQuery<Department[]>({
     queryKey: ['departments-list'],
@@ -159,14 +188,47 @@ export function SchedulesPage() {
         ...vars,
       });
     },
-    onError: (err) => {
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: weeklyQueryKey });
+      const previous = queryClient.getQueryData<WeeklyScheduleResponse>(weeklyQueryKey);
+      if (previous) {
+        queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, {
+          ...previous,
+          departments: previous.departments.map((dept) => ({
+            ...dept,
+            employees: dept.employees.map((emp) =>
+              emp.id === vars.employeeId
+                ? {
+                    ...emp,
+                    weeklyMeta: {
+                      compOffText:
+                        vars.compOffText !== undefined
+                          ? vars.compOffText
+                          : emp.weeklyMeta.compOffText,
+                      annualLeaveText:
+                        vars.annualLeaveText !== undefined
+                          ? vars.annualLeaveText
+                          : emp.weeklyMeta.annualLeaveText,
+                      note: vars.note !== undefined ? vars.note : emp.weeklyMeta.note,
+                    },
+                  }
+                : emp
+            ),
+          })),
+        });
+      }
+      return { previous };
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous) {
+        queryClient.setQueryData(weeklyQueryKey, ctx.previous);
+      }
       toast.error(getApiErrorMessage(err));
-      queryClient.invalidateQueries({ queryKey: weeklyQueryKey });
     },
   });
 
   const bulkMutation = useMutation({
-    mutationFn: async (mode: 'COPY_PREVIOUS_WEEK' | 'FILL_DEFAULT_HC') => {
+    mutationFn: async (mode: 'COPY_PREVIOUS_WEEK' | 'FILL_DEFAULT_HC' | 'CLEAR_WEEK') => {
       const res = await http.post('/schedules/bulk-fill', {
         year: 2027,
         weekNumber,
@@ -176,8 +238,12 @@ export function SchedulesPage() {
       });
       return res.data.data;
     },
-    onSuccess: (data) => {
-      toast.success(`Đã cập nhật ${data.affected} ô lịch làm việc.`);
+    onSuccess: (data, mode) => {
+      if (mode === 'CLEAR_WEEK') {
+        toast.success(`Đã xóa trắng ${data.affected} ô lịch trong tuần.`);
+      } else {
+        toast.success(`Đã cập nhật ${data.affected} ô lịch làm việc.`);
+      }
       queryClient.invalidateQueries({ queryKey: weeklyQueryKey });
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
@@ -347,6 +413,30 @@ export function SchedulesPage() {
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>Điền chuẩn HC</span>
               </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-zinc-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                disabled={bulkMutation.isPending}
+                onClick={() => {
+                  const scopeLabel = selectedDeptId
+                    ? allDepartments?.find((d) => d.id === selectedDeptId)?.code ?? 'bộ phận đang chọn'
+                    : isAdmin
+                      ? 'TẤT CẢ các bộ phận'
+                      : user?.department?.code ?? 'bộ phận của bạn';
+                  if (
+                    window.confirm(
+                      `Xác nhận xóa trắng toàn bộ ô ca trong Tuần ${String(weekNumber).padStart(2, '0')} của ${scopeLabel}?`
+                    )
+                  ) {
+                    bulkMutation.mutate('CLEAR_WEEK');
+                  }
+                }}
+                title="Xóa trắng toàn bộ ô lịch của tuần đang hiển thị"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Xóa tuần</span>
+              </Button>
             </>
           )}
 
@@ -446,6 +536,7 @@ export function SchedulesPage() {
                 <DepartmentSection
                   key={dept.id}
                   dept={dept}
+                  weekNumber={weekNumber}
                   days={days}
                   canEdit={canEdit}
                   collapsed={Boolean(collapsedDepts[dept.id])}
@@ -577,6 +668,7 @@ export function SchedulesPage() {
 
 function DepartmentSection({
   dept,
+  weekNumber,
   days,
   canEdit,
   collapsed,
@@ -585,6 +677,7 @@ function DepartmentSection({
   onSaveMeta,
 }: {
   dept: WeeklyDepartmentGroup;
+  weekNumber: number;
   days: WeeklyScheduleResponse['week']['days'];
   canEdit: boolean;
   collapsed: boolean;
@@ -745,6 +838,7 @@ function DepartmentSection({
 
               <td className="border-r border-zinc-200 p-0">
                 <input
+                  key={`${emp.id}-${weekNumber}-nb-${emp.weeklyMeta.compOffText}`}
                   defaultValue={emp.weeklyMeta.compOffText}
                   disabled={!canEdit}
                   onBlur={(e) => {
@@ -758,6 +852,7 @@ function DepartmentSection({
 
               <td className="border-r border-zinc-200 p-0">
                 <input
+                  key={`${emp.id}-${weekNumber}-np-${emp.weeklyMeta.annualLeaveText}`}
                   defaultValue={emp.weeklyMeta.annualLeaveText}
                   disabled={!canEdit}
                   onBlur={(e) => {
@@ -771,6 +866,7 @@ function DepartmentSection({
 
               <td className="p-0">
                 <input
+                  key={`${emp.id}-${weekNumber}-note-${emp.weeklyMeta.note}`}
                   defaultValue={emp.weeklyMeta.note}
                   disabled={!canEdit}
                   onBlur={(e) => {

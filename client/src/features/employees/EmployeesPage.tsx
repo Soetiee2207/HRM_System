@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Search } from 'lucide-react';
+import { Plus, Pencil, Search, Trash2, UserX } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, Employee, EmployeeStatus, EmploymentType, Gender } from '@/types';
-import { Badge, Button, Input, Label, Select, SlideOver } from '@/components/ui/primitives';
+import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
 
 const STATUS_LABELS: Record<EmployeeStatus, { label: string; tone: 'success' | 'warning' | 'neutral' | 'danger' }> = {
   ACTIVE: { label: 'Đang làm việc', tone: 'success' },
@@ -51,6 +51,7 @@ export function EmployeesPage() {
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Employee | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
 
   const { data: departments = [] } = useQuery<Department[]>({
@@ -119,6 +120,21 @@ export function EmployeesPage() {
       toast.success(editing ? 'Đã cập nhật hồ sơ nhân sự.' : 'Đã thêm nhân sự mới.');
       setDrawerOpen(false);
       setEditing(null);
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async ({ id, hard }: { id: string; hard: boolean }) => {
+      await http.delete(`/employees/${id}`, { params: hard ? { hard: 'true' } : undefined });
+    },
+    onSuccess: (_data, vars) => {
+      toast.success(
+        vars.hard ? 'Đã xóa vĩnh viễn hồ sơ nhân sự.' : 'Đã chuyển nhân sự sang trạng thái Đã nghỉ việc.'
+      );
+      setDeleteTarget(null);
       queryClient.invalidateQueries({ queryKey: ['employees'] });
       queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
     },
@@ -270,6 +286,13 @@ export function EmployeesPage() {
                       <td className="px-3 py-2 text-xs text-zinc-600 tabular-nums">
                         <div>{emp.phone || '—'}</div>
                         {emp.email && <div className="text-[11px] text-zinc-400">{emp.email}</div>}
+                        {emp.user && (
+                          <div className="mt-0.5">
+                            <Badge tone={emp.user.isActive ? 'info' : 'neutral'}>
+                              TK: {emp.user.email}
+                            </Badge>
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-center text-[11px]">
                         <span className={emp.includeInLunch ? 'text-emerald-700' : 'text-zinc-400'}>
@@ -285,10 +308,21 @@ export function EmployeesPage() {
                       </td>
                       {isAdmin && (
                         <td className="px-3 py-2 text-right">
-                          <Button variant="ghost" size="sm" onClick={() => openEdit(emp)}>
-                            <Pencil className="h-3.5 w-3.5" />
-                            <span>Sửa</span>
-                          </Button>
+                          <div className="inline-flex items-center gap-1">
+                            <Button variant="ghost" size="sm" onClick={() => openEdit(emp)}>
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Sửa</span>
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="text-zinc-500 hover:text-red-600"
+                              onClick={() => setDeleteTarget(emp)}
+                              title="Cho nghỉ việc / Xóa hồ sơ"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -534,6 +568,61 @@ export function EmployeesPage() {
           </div>
         </form>
       </SlideOver>
+
+      {/* Confirm Resign / Delete Employee Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={`Xử lý nghỉ việc / Xóa — ${deleteTarget?.fullName ?? ''}`}
+        description="Khuyên dùng 'Chuyển Đã nghỉ việc' để bảo toàn dữ liệu lịch sử công & suất ăn của nhân sự này."
+      >
+        <div className="space-y-4 text-xs text-zinc-600">
+          <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
+            <div>
+              <strong>Mã NV:</strong> {deleteTarget?.employeeCode} · <strong>Bộ phận:</strong>{' '}
+              {deleteTarget?.department.code}
+            </div>
+            <div className="mt-1">
+              <strong>Chức vụ:</strong> {deleteTarget?.position}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+              Hủy
+            </Button>
+            {deleteTarget?.status !== 'RESIGNED' && (
+              <Button
+                variant="outline"
+                disabled={deleteMutation.isPending}
+                onClick={() =>
+                  deleteTarget && deleteMutation.mutate({ id: deleteTarget.id, hard: false })
+                }
+              >
+                <UserX className="h-3.5 w-3.5" />
+                <span>Chuyển Đã nghỉ việc</span>
+              </Button>
+            )}
+            <Button
+              variant="danger"
+              disabled={deleteMutation.isPending}
+              onClick={() => {
+                if (
+                  deleteTarget &&
+                  window.confirm(
+                    `Xóa VĨNH VIỄN ${deleteTarget.fullName} sẽ xóa toàn bộ lịch làm việc của nhân sự này. Tiếp tục?`
+                  )
+                ) {
+                  deleteMutation.mutate({ id: deleteTarget.id, hard: true });
+                }
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Xóa vĩnh viễn</span>
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

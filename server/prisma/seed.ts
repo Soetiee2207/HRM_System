@@ -36,8 +36,10 @@ function getCellText(cell: ExcelJS.Cell): string {
 async function seed() {
   console.log('Bắt đầu khởi tạo dữ liệu HRM Đầm Vạc (2027)...');
 
-  const adminPasswordHash = await bcrypt.hash('Admin@2027', 10);
-  const managerPasswordHash = await bcrypt.hash('Dept@2027', 10);
+  const seedAdminPassword = process.env.SEED_ADMIN_PASSWORD || 'Admin@2027';
+  const seedDeptPassword = process.env.SEED_DEPT_PASSWORD || 'Dept@2027';
+  const adminPasswordHash = await bcrypt.hash(seedAdminPassword, 10);
+  const managerPasswordHash = await bcrypt.hash(seedDeptPassword, 10);
 
   // 1. Tạo Admin mặc định
   const adminUser = await prisma.user.upsert({
