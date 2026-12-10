@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireAdmin, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
@@ -17,7 +17,12 @@ import {
   isPastWeek,
   parseYMD,
 } from '../../utils/week2027.util';
-import { evaluateShift, ShiftRuleInput } from '../../utils/shiftFormula.util';
+import {
+  evaluateShift,
+  normalizeShiftCode,
+  ShiftRuleInput,
+} from '../../utils/shiftFormula.util';
+import { resolveDepartmentWeekLock } from '../../utils/weekLock.util';
 
 const router = Router();
 router.use(authenticate);
@@ -52,6 +57,63 @@ const bulkFillSchema = z.object({
   mode: z.enum(['COPY_PREVIOUS_WEEK', 'FILL_DEFAULT_HC', 'CLEAR_WEEK']),
   overwriteExisting: z.boolean().optional().default(false),
 });
+
+const rowFillSchema = z.object({
+  employeeId: z.string().uuid(),
+  year: z.coerce.number().int().default(2027),
+  weekNumber: z.coerce.number().int().min(1).max(53),
+  mode: z.enum(['COPY_PREVIOUS_WEEK', 'FILL_SHIFT_PATTERN', 'CLEAR_ROW']),
+  workShiftCode: z.string().max(40).optional().default('HC'),
+  offDayOfWeek: z.coerce.number().int().min(1).max(7).optional().default(7),
+});
+
+const weekLockUpdateSchema = z.object({
+  year: z.coerce.number().int().default(2027),
+  weekNumber: z.coerce.number().int().min(1).max(53),
+  departmentId: z.string().uuid().optional().nullable(), // null/omitted = áp dụng tất cả bộ phận
+  status: z.enum(['LOCKED', 'UNLOCKED', 'AUTO']),
+  reason: z.string().max(255).nullable().optional(),
+});
+
+async function assertDeptWeekEditable(params: {
+  userRole: 'ADMIN' | 'DEPARTMENT_MANAGER';
+  departmentId: string;
+  week: { year: number; weekNumber: number; startDate: string; endDate: string };
+  todayYMD: string;
+}) {
+  if (params.userRole === 'ADMIN') return;
+  const lockRecord = await prisma.weekDepartmentLock.findUnique({
+    where: {
+      uq_year_week_dept_lock: {
+        year: params.week.year,
+        weekNumber: params.week.weekNumber,
+        departmentId: params.departmentId,
+      },
+    },
+  });
+  const resolved = resolveDepartmentWeekLock({
+    week: params.week,
+    todayYMD: params.todayYMD,
+    role: params.userRole,
+    lockRecord,
+  });
+
+  if (!resolved.canEdit) {
+    const msg =
+      resolved.lockMode === 'MANUAL_LOCKED'
+        ? `Tuần ${params.week.weekNumber} của bộ phận đã được Admin chốt sổ.${resolved.lockReason ? ` (${resolved.lockReason})` : ''}`
+        : `Tuần ${params.week.weekNumber} (${params.week.startDate} - ${params.week.endDate}) đã kết thúc. Chỉ Admin mới có quyền chỉnh sửa.`;
+    throw Errors.weekLocked(msg);
+  }
+}
+
+function findMatchingDeptRule<T extends { shiftCode: string }>(
+  rules: T[],
+  rawShiftCode: string
+): T | undefined {
+  const normalizedUpper = normalizeShiftCode(rawShiftCode).toUpperCase();
+  return rules.find((r) => normalizeShiftCode(r.shiftCode).toUpperCase() === normalizedUpper);
+}
 
 router.get(
   '/weeks',
@@ -91,115 +153,140 @@ router.get(
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    const departments = await prisma.department.findMany({
-      where: {
-        isActive: true,
-        ...(scopedDeptId ? { id: scopedDeptId } : {}),
-      },
-      include: {
-        shiftRules: {
-          orderBy: [{ sortOrder: 'asc' }, { shiftCode: 'asc' }],
+    const [departments, locks] = await Promise.all([
+      prisma.department.findMany({
+        where: {
+          isActive: true,
+          ...(scopedDeptId ? { id: scopedDeptId } : {}),
         },
-        employees: {
-          where: {
-            status: 'ACTIVE',
-            ...(search
-              ? {
-                  OR: [
-                    { fullName: { contains: search, mode: 'insensitive' } },
-                    { employeeCode: { contains: search, mode: 'insensitive' } },
-                    { position: { contains: search, mode: 'insensitive' } },
-                    { teamName: { contains: search, mode: 'insensitive' } },
-                  ],
-                }
-              : {}),
+        include: {
+          shiftRules: {
+            orderBy: [{ sortOrder: 'asc' }, { shiftCode: 'asc' }],
           },
-          include: {
-            schedules: {
-              where: {
-                workDate: {
-                  gte: parseYMD(week.startDate),
-                  lte: parseYMD(week.endDate),
+          employees: {
+            where: {
+              status: 'ACTIVE',
+              ...(search
+                ? {
+                    OR: [
+                      { fullName: { contains: search, mode: 'insensitive' } },
+                      { employeeCode: { contains: search, mode: 'insensitive' } },
+                      { position: { contains: search, mode: 'insensitive' } },
+                      { teamName: { contains: search, mode: 'insensitive' } },
+                    ],
+                  }
+                : {}),
+            },
+            include: {
+              schedules: {
+                where: {
+                  workDate: {
+                    gte: parseYMD(week.startDate),
+                    lte: parseYMD(week.endDate),
+                  },
                 },
               },
+              weeklyMetas: {
+                where: { year, weekNumber: week.weekNumber },
+                take: 1,
+              },
             },
-            weeklyMetas: {
-              where: { year, weekNumber: week.weekNumber },
-              take: 1,
-            },
+            orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
           },
-          orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
         },
-      },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      }),
+      prisma.weekDepartmentLock.findMany({
+        where: {
+          year,
+          weekNumber: week.weekNumber,
+          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+        },
+      }),
+    ]);
+
+    const lockByDeptId = new Map(locks.map((l) => [l.departmentId, l]));
+    const pastWeek = isPastWeek(week, today);
+
+    const payloadDepartments = departments.map((dept) => {
+      const lockState = resolveDepartmentWeekLock({
+        week,
+        todayYMD: today,
+        role: req.user!.role,
+        lockRecord: lockByDeptId.get(dept.id),
+      });
+
+      return {
+        id: dept.id,
+        code: dept.code,
+        name: dept.name,
+        extraLunchPerDay: dept.extraLunchPerDay,
+        extraDinnerPerDay: dept.extraDinnerPerDay,
+        sortOrder: dept.sortOrder,
+        lockMode: lockState.lockMode,
+        isLockedForManager: lockState.isLockedForManager,
+        canEdit: lockState.canEdit,
+        lockReason: lockState.lockReason,
+        shiftRules: dept.shiftRules.map((r) => ({
+          id: r.id,
+          shiftCode: r.shiftCode,
+          category: r.category,
+          countsAsWork: r.countsAsWork,
+          workDaysWeight: Number(r.workDaysWeight),
+          countsAsLunch: r.countsAsLunch,
+          countsAsDinner: r.countsAsDinner,
+          description: r.description,
+        })),
+        employees: dept.employees.map((emp) => {
+          const daysMap: Record<
+            string,
+            {
+              shiftCode: string;
+              isWorking: boolean;
+              workUnits: number;
+              hasLunch: boolean;
+              hasDinner: boolean;
+              isManualMealOverride: boolean;
+              cellNote: string | null;
+            }
+          > = {};
+
+          for (const s of emp.schedules) {
+            const ymd = formatYMD(s.workDate);
+            daysMap[ymd] = {
+              shiftCode: s.shiftCode,
+              isWorking: s.isWorking,
+              workUnits: Number(s.workUnits),
+              hasLunch: s.hasLunch,
+              hasDinner: s.hasDinner,
+              isManualMealOverride: s.isManualMealOverride,
+              cellNote: s.cellNote,
+            };
+          }
+
+          const meta = emp.weeklyMetas[0];
+
+          return {
+            id: emp.id,
+            employeeCode: emp.employeeCode,
+            fullName: emp.fullName,
+            teamName: emp.teamName,
+            position: emp.position,
+            includeInLunch: emp.includeInLunch,
+            includeInDinner: emp.includeInDinner,
+            days: daysMap,
+            weeklyMeta: {
+              compOffText: meta?.compOffText ?? '',
+              annualLeaveText: meta?.annualLeaveText ?? '',
+              note: meta?.note ?? '',
+            },
+          };
+        }),
+      };
     });
 
-    const pastWeek = isPastWeek(week, today);
-    const canEdit = req.user!.role === 'ADMIN' || !pastWeek;
-
-    const payloadDepartments = departments.map((dept) => ({
-      id: dept.id,
-      code: dept.code,
-      name: dept.name,
-      extraLunchPerDay: dept.extraLunchPerDay,
-      extraDinnerPerDay: dept.extraDinnerPerDay,
-      sortOrder: dept.sortOrder,
-      shiftRules: dept.shiftRules.map((r) => ({
-        id: r.id,
-        shiftCode: r.shiftCode,
-        category: r.category,
-        countsAsWork: r.countsAsWork,
-        workDaysWeight: Number(r.workDaysWeight),
-        countsAsLunch: r.countsAsLunch,
-        countsAsDinner: r.countsAsDinner,
-        description: r.description,
-      })),
-      employees: dept.employees.map((emp) => {
-        const daysMap: Record<
-          string,
-          {
-            shiftCode: string;
-            isWorking: boolean;
-            workUnits: number;
-            hasLunch: boolean;
-            hasDinner: boolean;
-            isManualMealOverride: boolean;
-            cellNote: string | null;
-          }
-        > = {};
-
-        for (const s of emp.schedules) {
-          const ymd = formatYMD(s.workDate);
-          daysMap[ymd] = {
-            shiftCode: s.shiftCode,
-            isWorking: s.isWorking,
-            workUnits: Number(s.workUnits),
-            hasLunch: s.hasLunch,
-            hasDinner: s.hasDinner,
-            isManualMealOverride: s.isManualMealOverride,
-            cellNote: s.cellNote,
-          };
-        }
-
-        const meta = emp.weeklyMetas[0];
-
-        return {
-          id: emp.id,
-          employeeCode: emp.employeeCode,
-          fullName: emp.fullName,
-          teamName: emp.teamName,
-          position: emp.position,
-          includeInLunch: emp.includeInLunch,
-          includeInDinner: emp.includeInDinner,
-          days: daysMap,
-          weeklyMeta: {
-            compOffText: meta?.compOffText ?? '',
-            annualLeaveText: meta?.annualLeaveText ?? '',
-            note: meta?.note ?? '',
-          },
-        };
-      }),
-    }));
+    const canEditAny =
+      req.user!.role === 'ADMIN' || payloadDepartments.some((d) => d.canEdit);
 
     res.json({
       success: true,
@@ -208,10 +295,171 @@ router.get(
         week: {
           ...week,
           isPastWeek: pastWeek,
-          canEdit,
+          canEdit: canEditAny,
         },
         departments: payloadDepartments,
       },
+    });
+  })
+);
+
+router.get(
+  '/week-locks',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const year = Number(req.query.year) || 2027;
+    const today = getTodayVN();
+    const weekNumber = req.query.week ? Number(req.query.week) : getActiveWeekNumber(today, year);
+    const week = getWeekByNumber(weekNumber, year);
+    if (!week) throw Errors.validation('Tuần không hợp lệ.');
+
+    const [departments, locks] = await Promise.all([
+      prisma.department.findMany({
+        where: { isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      }),
+      prisma.weekDepartmentLock.findMany({
+        where: { year, weekNumber },
+        include: { updatedBy: { select: { id: true, fullName: true, email: true } } },
+      }),
+    ]);
+
+    const lockByDept = new Map(locks.map((l) => [l.departmentId, l]));
+
+    res.json({
+      success: true,
+      data: {
+        year,
+        weekNumber,
+        isPastWeek: isPastWeek(week, today),
+        departments: departments.map((d) => {
+          const rec = lockByDept.get(d.id);
+          const resolved = resolveDepartmentWeekLock({
+            week,
+            todayYMD: today,
+            role: 'DEPARTMENT_MANAGER',
+            lockRecord: rec,
+          });
+          return {
+            departmentId: d.id,
+            departmentCode: d.code,
+            departmentName: d.name,
+            overrideStatus: rec?.status ?? 'AUTO',
+            effectiveLockMode: resolved.lockMode,
+            isLockedForManager: resolved.isLockedForManager,
+            reason: rec?.reason ?? null,
+            updatedAt: rec?.updatedAt ?? null,
+            updatedBy: rec?.updatedBy ?? null,
+          };
+        }),
+      },
+    });
+  })
+);
+
+router.put(
+  '/week-lock',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = weekLockUpdateSchema.parse(req.body);
+    const week = getWeekByNumber(body.weekNumber, body.year);
+    if (!week) throw Errors.validation('Tuần không hợp lệ.');
+
+    let targetDeptIds: string[] = [];
+    if (body.departmentId) {
+      targetDeptIds = [body.departmentId];
+    } else {
+      const activeDepts = await prisma.department.findMany({
+        where: { isActive: true },
+        select: { id: true },
+      });
+      targetDeptIds = activeDepts.map((d) => d.id);
+    }
+
+    if (body.status === 'AUTO') {
+      await prisma.weekDepartmentLock.deleteMany({
+        where: {
+          year: body.year,
+          weekNumber: body.weekNumber,
+          departmentId: { in: targetDeptIds },
+        },
+      });
+    } else {
+      const lockStatus = body.status;
+      const reason = body.reason?.trim() || null;
+      await prisma.$transaction(
+        targetDeptIds.map((deptId) =>
+          prisma.weekDepartmentLock.upsert({
+            where: {
+              uq_year_week_dept_lock: {
+                year: body.year,
+                weekNumber: body.weekNumber,
+                departmentId: deptId,
+              },
+            },
+            update: {
+              status: lockStatus,
+              reason,
+              updatedById: req.user!.id,
+            },
+            create: {
+              year: body.year,
+              weekNumber: body.weekNumber,
+              departmentId: deptId,
+              status: lockStatus,
+              reason,
+              updatedById: req.user!.id,
+            },
+          })
+        )
+      );
+    }
+
+    res.json({ success: true, data: { updatedDepartments: targetDeptIds.length, status: body.status } });
+  })
+);
+
+router.get(
+  '/audit-logs',
+  asyncHandler(async (req, res) => {
+    const year = Number(req.query.year) || 2027;
+    const weekNumber = req.query.week ? Number(req.query.week) : undefined;
+    const requestedDeptId =
+      typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
+    const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
+    const employeeId = typeof req.query.employeeId === 'string' ? req.query.employeeId : undefined;
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+
+    const logs = await prisma.scheduleAuditLog.findMany({
+      where: {
+        year,
+        ...(weekNumber ? { weekNumber } : {}),
+        ...(employeeId ? { employeeId } : {}),
+        ...(scopedDeptId ? { employee: { departmentId: scopedDeptId } } : {}),
+      },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            fullName: true,
+            department: { select: { id: true, code: true } },
+          },
+        },
+        changedBy: {
+          select: { id: true, fullName: true, email: true, role: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+
+    res.json({
+      success: true,
+      data: logs.map((l) => ({
+        ...l,
+        workDate: l.workDate ? formatYMD(l.workDate) : null,
+      })),
     });
   })
 );
@@ -240,24 +488,72 @@ router.put(
     // 1. Kiểm tra phân quyền bộ phận
     resolveScopedDepartmentId(req, employee.departmentId);
 
-    // 2. Kiểm tra khóa tuần quá khứ (chỉ Admin được sửa tuần đã qua)
-    if (req.user!.role !== 'ADMIN' && isPastWeek(week, today)) {
-      throw Errors.weekLocked(
-        `Tuần ${week.weekNumber} (${week.startDate} - ${week.endDate}) đã kết thúc. Chỉ Admin mới có quyền chỉnh sửa.`
-      );
-    }
+    // 2. Kiểm tra khóa tuần (theo ngày hoặc khóa thủ công của Admin)
+    await assertDeptWeekEditable({
+      userRole: req.user!.role,
+      departmentId: employee.departmentId,
+      week,
+      todayYMD: today,
+    });
 
     const workDateObj = parseYMD(body.workDate);
     const trimmedCode = body.shiftCode.trim();
+    const isAdmin = req.user!.role === 'ADMIN';
+
+    // 3. Nếu không phải Admin: cấm ghi đè suất ăn ngoại lệ & cấm nhập ký hiệu ngoài danh mục chuẩn của bộ phận
+    if (!isAdmin && body.manualMealOverride) {
+      throw Errors.forbiddenRole('Chỉ Admin mới có quyền tùy chỉnh suất ăn ngoại lệ.');
+    }
+
+    const existing = await prisma.dailySchedule.findUnique({
+      where: {
+        uq_employee_work_date: {
+          employeeId: employee.id,
+          workDate: workDateObj,
+        },
+      },
+    });
+
+    const pastWeekEdit = isPastWeek(week, today);
 
     if (!trimmedCode) {
-      await prisma.dailySchedule.deleteMany({
-        where: { employeeId: employee.id, workDate: workDateObj },
-      });
+      if (existing) {
+        await prisma.$transaction([
+          prisma.dailySchedule.delete({ where: { id: existing.id } }),
+          prisma.scheduleAuditLog.create({
+            data: {
+              employeeId: employee.id,
+              workDate: workDateObj,
+              year: week.year,
+              weekNumber: week.weekNumber,
+              action: 'CELL_DELETE',
+              oldShiftCode: existing.shiftCode,
+              newShiftCode: null,
+              oldHasLunch: existing.hasLunch,
+              newHasLunch: false,
+              oldHasDinner: existing.hasDinner,
+              newHasDinner: false,
+              isPastWeekEdit: pastWeekEdit,
+              changedById: req.user!.id,
+            },
+          }),
+        ]);
+      }
       return res.json({
         success: true,
         data: { deleted: true, employeeId: employee.id, workDate: body.workDate },
       });
+    }
+
+    let canonicalRawCode = trimmedCode;
+    if (!isAdmin) {
+      const matchedRule = findMatchingDeptRule(employee.department.shiftRules, trimmedCode);
+      if (!matchedRule) {
+        throw Errors.validation(
+          `Ký hiệu "${trimmedCode}" không nằm trong danh mục ca/nghỉ chuẩn của ${employee.department.code}. Tài khoản bộ phận chỉ được chọn từ danh sách có sẵn.`
+        );
+      }
+      canonicalRawCode = matchedRule.shiftCode;
     }
 
     const deptRules: ShiftRuleInput[] = employee.department.shiftRules.map((r) => ({
@@ -272,16 +568,17 @@ router.put(
 
     const evaluated = evaluateShift({
       departmentCode: employee.department.code,
-      rawShiftCode: trimmedCode,
+      rawShiftCode: canonicalRawCode,
       departmentRules: deptRules,
       includeInLunch: employee.includeInLunch,
       includeInDinner: employee.includeInDinner,
-      manualMealOverride: body.manualMealOverride
-        ? {
-            hasLunch: Boolean(body.manualMealOverride.hasLunch),
-            hasDinner: Boolean(body.manualMealOverride.hasDinner),
-          }
-        : null,
+      manualMealOverride:
+        isAdmin && body.manualMealOverride
+          ? {
+              hasLunch: Boolean(body.manualMealOverride.hasLunch),
+              hasDinner: Boolean(body.manualMealOverride.hasDinner),
+            }
+          : null,
     });
 
     const saved = await prisma.dailySchedule.upsert({
@@ -297,7 +594,7 @@ router.put(
         workUnits: evaluated.workUnits,
         hasLunch: evaluated.hasLunch,
         hasDinner: evaluated.hasDinner,
-        isManualMealOverride: Boolean(body.manualMealOverride),
+        isManualMealOverride: Boolean(isAdmin && body.manualMealOverride),
         cellNote: body.cellNote !== undefined ? body.cellNote?.trim() || null : undefined,
         updatedById: req.user!.id,
       },
@@ -309,11 +606,37 @@ router.put(
         workUnits: evaluated.workUnits,
         hasLunch: evaluated.hasLunch,
         hasDinner: evaluated.hasDinner,
-        isManualMealOverride: Boolean(body.manualMealOverride),
+        isManualMealOverride: Boolean(isAdmin && body.manualMealOverride),
         cellNote: body.cellNote?.trim() || null,
         updatedById: req.user!.id,
       },
     });
+
+    const changed =
+      !existing ||
+      existing.shiftCode !== saved.shiftCode ||
+      existing.hasLunch !== saved.hasLunch ||
+      existing.hasDinner !== saved.hasDinner;
+
+    if (changed) {
+      await prisma.scheduleAuditLog.create({
+        data: {
+          employeeId: employee.id,
+          workDate: workDateObj,
+          year: week.year,
+          weekNumber: week.weekNumber,
+          action: 'CELL_UPDATE',
+          oldShiftCode: existing?.shiftCode ?? null,
+          newShiftCode: saved.shiftCode,
+          oldHasLunch: existing?.hasLunch ?? null,
+          newHasLunch: saved.hasLunch,
+          oldHasDinner: existing?.hasDinner ?? null,
+          newHasDinner: saved.hasDinner,
+          isPastWeekEdit: pastWeekEdit,
+          changedById: req.user!.id,
+        },
+      });
+    }
 
     res.json({
       success: true,
@@ -347,9 +670,12 @@ router.put(
     const week = getWeekByNumber(body.weekNumber, body.year);
     if (!week) throw Errors.validation('Tuần không hợp lệ.');
 
-    if (req.user!.role !== 'ADMIN' && isPastWeek(week, today)) {
-      throw Errors.weekLocked();
-    }
+    await assertDeptWeekEditable({
+      userRole: req.user!.role,
+      departmentId: employee.departmentId,
+      week,
+      todayYMD: today,
+    });
 
     const saved = await prisma.weeklyEmployeeMeta.upsert({
       where: {
@@ -387,11 +713,16 @@ router.post(
     const week = getWeekByNumber(body.weekNumber, body.year);
     if (!week) throw Errors.validation('Tuần không hợp lệ.');
 
-    if (req.user!.role !== 'ADMIN' && isPastWeek(week, today)) {
-      throw Errors.weekLocked();
-    }
-
     const scopedDeptId = resolveScopedDepartmentId(req, body.departmentId);
+
+    if (req.user!.role !== 'ADMIN' && scopedDeptId) {
+      await assertDeptWeekEditable({
+        userRole: req.user!.role,
+        departmentId: scopedDeptId,
+        week,
+        todayYMD: today,
+      });
+    }
 
     const employees = await prisma.employee.findMany({
       where: {
@@ -410,6 +741,7 @@ router.post(
     const employeeIds = employees.map((e) => e.id);
     const startDateObj = parseYMD(week.startDate);
     const endDateObj = parseYMD(week.endDate);
+    const pastWeekEdit = isPastWeek(week, today);
 
     if (body.mode === 'CLEAR_WEEK') {
       const deleted = await prisma.dailySchedule.deleteMany({
@@ -418,10 +750,23 @@ router.post(
           workDate: { gte: startDateObj, lte: endDateObj },
         },
       });
+      if (deleted.count > 0) {
+        const auditData = employees.map((emp) => ({
+          employeeId: emp.id,
+          year: body.year,
+          weekNumber: body.weekNumber,
+          action: 'BULK_FILL' as const,
+          isPastWeekEdit: pastWeekEdit,
+          summary: `Xóa trắng lịch Tuần ${body.weekNumber}`,
+          changedById: req.user!.id,
+        }));
+        for (const chunk of chunkArray(auditData, 500)) {
+          await prisma.scheduleAuditLog.createMany({ data: chunk });
+        }
+      }
       return res.json({ success: true, data: { affected: deleted.count } });
     }
 
-    // Load existing entries if overwriteExisting === false
     const existingKeys = new Set<string>();
     if (!body.overwriteExisting) {
       const existing = await prisma.dailySchedule.findMany({
@@ -436,8 +781,7 @@ router.post(
       }
     }
 
-    // Previous week map if COPY_PREVIOUS_WEEK
-    const prevWeekMap = new Map<string, string>(); // key: `${empId}_${dayOfWeek}` -> shiftCode
+    const prevWeekMap = new Map<string, string>();
     if (body.mode === 'COPY_PREVIOUS_WEEK') {
       const prevWeek = getWeekByNumber(body.weekNumber - 1, body.year);
       if (!prevWeek) {
@@ -459,6 +803,8 @@ router.post(
     }
 
     const rowsToCreate: Prisma.DailyScheduleCreateManyInput[] = [];
+    const touchedEmpIds = new Set<string>();
+
     for (const emp of employees) {
       const deptRules: ShiftRuleInput[] = emp.department.shiftRules.map((r) => ({
         shiftCode: r.shiftCode,
@@ -492,6 +838,7 @@ router.post(
           includeInDinner: emp.includeInDinner,
         });
 
+        touchedEmpIds.add(emp.id);
         rowsToCreate.push({
           employeeId: emp.id,
           workDate: parseYMD(day.date),
@@ -522,8 +869,181 @@ router.post(
             skipDuplicates: true,
           });
         }
+
+        const label =
+          body.mode === 'COPY_PREVIOUS_WEEK' ? 'Copy tuần trước' : 'Điền chuẩn HC/NT';
+        const auditData = Array.from(touchedEmpIds).map((empId) => ({
+          employeeId: empId,
+          year: body.year,
+          weekNumber: body.weekNumber,
+          action: 'BULK_FILL' as const,
+          isPastWeekEdit: pastWeekEdit,
+          summary: `${label} (Tuần ${body.weekNumber})`,
+          changedById: req.user!.id,
+        }));
+        for (const chunk of chunkArray(auditData, 500)) {
+          await tx.scheduleAuditLog.createMany({ data: chunk });
+        }
       });
     }
+
+    res.json({ success: true, data: { affected: rowsToCreate.length } });
+  })
+);
+
+router.post(
+  '/row-fill',
+  asyncHandler(async (req, res) => {
+    const body = rowFillSchema.parse(req.body);
+    const today = getTodayVN();
+
+    const week = getWeekByNumber(body.weekNumber, body.year);
+    if (!week) throw Errors.validation('Tuần không hợp lệ.');
+
+    const employee = await prisma.employee.findUnique({
+      where: { id: body.employeeId },
+      include: { department: { include: { shiftRules: true } } },
+    });
+    if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
+
+    resolveScopedDepartmentId(req, employee.departmentId);
+
+    await assertDeptWeekEditable({
+      userRole: req.user!.role,
+      departmentId: employee.departmentId,
+      week,
+      todayYMD: today,
+    });
+
+    const isAdmin = req.user!.role === 'ADMIN';
+    let canonicalWorkCode = body.workShiftCode || 'HC';
+
+    if (!isAdmin && body.mode === 'FILL_SHIFT_PATTERN') {
+      const matched = findMatchingDeptRule(employee.department.shiftRules, canonicalWorkCode);
+      if (!matched) {
+        throw Errors.validation(
+          `Ký hiệu "${canonicalWorkCode}" không thuộc danh mục ca chuẩn của ${employee.department.code}.`
+        );
+      }
+      canonicalWorkCode = matched.shiftCode;
+    }
+
+    const startDateObj = parseYMD(week.startDate);
+    const endDateObj = parseYMD(week.endDate);
+    const pastWeekEdit = isPastWeek(week, today);
+
+    if (body.mode === 'CLEAR_ROW') {
+      const deleted = await prisma.$transaction(async (tx) => {
+        const del = await tx.dailySchedule.deleteMany({
+          where: {
+            employeeId: employee.id,
+            workDate: { gte: startDateObj, lte: endDateObj },
+          },
+        });
+        if (del.count > 0) {
+          await tx.scheduleAuditLog.create({
+            data: {
+              employeeId: employee.id,
+              year: body.year,
+              weekNumber: body.weekNumber,
+              action: 'ROW_FILL',
+              isPastWeekEdit: pastWeekEdit,
+              summary: `Xóa lịch Tuần ${body.weekNumber} của nhân sự`,
+              changedById: req.user!.id,
+            },
+          });
+        }
+        return del;
+      });
+      return res.json({ success: true, data: { affected: deleted.count } });
+    }
+
+    const prevMap = new Map<number, string>();
+    if (body.mode === 'COPY_PREVIOUS_WEEK') {
+      const prevWeek = getWeekByNumber(body.weekNumber - 1, body.year);
+      if (!prevWeek) throw Errors.validation('Không có tuần liền trước để sao chép.');
+      const prevRows = await prisma.dailySchedule.findMany({
+        where: {
+          employeeId: employee.id,
+          workDate: { gte: parseYMD(prevWeek.startDate), lte: parseYMD(prevWeek.endDate) },
+        },
+      });
+      for (const r of prevRows) {
+        const ymd = formatYMD(r.workDate);
+        const dayObj = prevWeek.days.find((d) => d.date === ymd);
+        if (dayObj) prevMap.set(dayObj.dayOfWeek, r.shiftCode);
+      }
+    }
+
+    const deptRules: ShiftRuleInput[] = employee.department.shiftRules.map((r) => ({
+      shiftCode: r.shiftCode,
+      category: r.category,
+      countsAsWork: r.countsAsWork,
+      workDaysWeight: Number(r.workDaysWeight),
+      countsAsLunch: r.countsAsLunch,
+      countsAsDinner: r.countsAsDinner,
+      description: r.description,
+    }));
+
+    const rowsToCreate: Prisma.DailyScheduleCreateManyInput[] = [];
+    for (const day of week.days) {
+      if (!day.inTargetYear) continue;
+      const targetCode =
+        body.mode === 'COPY_PREVIOUS_WEEK'
+          ? prevMap.get(day.dayOfWeek) ?? ''
+          : day.dayOfWeek === body.offDayOfWeek
+            ? 'NT'
+            : canonicalWorkCode;
+
+      if (!targetCode) continue;
+
+      const ev = evaluateShift({
+        departmentCode: employee.department.code,
+        rawShiftCode: targetCode,
+        departmentRules: deptRules,
+        includeInLunch: employee.includeInLunch,
+        includeInDinner: employee.includeInDinner,
+      });
+
+      rowsToCreate.push({
+        employeeId: employee.id,
+        workDate: parseYMD(day.date),
+        shiftCode: ev.normalizedCode,
+        isWorking: ev.isWorking,
+        workUnits: ev.workUnits,
+        hasLunch: ev.hasLunch,
+        hasDinner: ev.hasDinner,
+        isManualMealOverride: false,
+        updatedById: req.user!.id,
+      });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.dailySchedule.deleteMany({
+        where: {
+          employeeId: employee.id,
+          workDate: { gte: startDateObj, lte: endDateObj },
+        },
+      });
+      if (rowsToCreate.length > 0) {
+        await tx.dailySchedule.createMany({ data: rowsToCreate, skipDuplicates: true });
+        await tx.scheduleAuditLog.create({
+          data: {
+            employeeId: employee.id,
+            year: body.year,
+            weekNumber: body.weekNumber,
+            action: 'ROW_FILL',
+            newShiftCode: body.mode === 'FILL_SHIFT_PATTERN' ? canonicalWorkCode : null,
+            isPastWeekEdit: pastWeekEdit,
+            summary:
+              body.mode === 'COPY_PREVIOUS_WEEK'
+                ? `Copy tuần trước cho nhân sự (Tuần ${body.weekNumber})`
+                : `Điền nhanh ca ${canonicalWorkCode} / CN NT (Tuần ${body.weekNumber})`,
+            changedById: req.user!.id,
+          },
+        });
+      }
+    });
 
     res.json({ success: true, data: { affected: rowsToCreate.length } });
   })

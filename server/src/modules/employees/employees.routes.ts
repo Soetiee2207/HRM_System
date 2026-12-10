@@ -104,6 +104,28 @@ router.get(
   })
 );
 
+const reorderSchema = z.object({
+  departmentId: z.string().uuid(),
+  orderedEmployeeIds: z.array(z.string().uuid()).min(1),
+});
+
+router.patch(
+  '/reorder',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = reorderSchema.parse(req.body);
+    await prisma.$transaction(
+      body.orderedEmployeeIds.map((empId, idx) =>
+        prisma.employee.updateMany({
+          where: { id: empId, departmentId: body.departmentId },
+          data: { sortOrder: idx + 1 },
+        })
+      )
+    );
+    res.json({ success: true, data: { updated: body.orderedEmployeeIds.length } });
+  })
+);
+
 router.get(
   '/:id',
   asyncHandler(async (req, res) => {

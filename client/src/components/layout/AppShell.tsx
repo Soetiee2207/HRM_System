@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   CalendarDays,
+  BarChart3,
   Building2,
   Users,
   ShieldCheck,
@@ -30,6 +31,7 @@ export function AppShell() {
 
   const navItems = [
     { to: '/schedules', label: 'Lịch chia ca tuần', icon: CalendarDays, visible: true },
+    { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: true },
     { to: '/departments', label: 'Bộ phận & Công thức', icon: Building2, visible: isAdmin },
     { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: true },
     { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, visible: isAdmin },
@@ -58,11 +60,11 @@ export function AppShell() {
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-white text-zinc-950">
+    <div className="flex h-screen w-screen overflow-hidden bg-white text-zinc-950 print:h-auto print:w-auto print:overflow-visible">
       {/* Minimalist Zinc Sidebar */}
       <aside
         className={cn(
-          'flex h-full flex-col border-r border-zinc-200 bg-zinc-50 transition-[width] duration-150 shrink-0',
+          'flex h-full flex-col border-r border-zinc-200 bg-zinc-50 transition-[width] duration-150 shrink-0 print:hidden',
           collapsed ? 'w-14' : 'w-56'
         )}
       >
@@ -151,9 +153,9 @@ export function AppShell() {
       </aside>
 
       {/* Main Content Workspace */}
-      <main className="flex flex-1 flex-col min-w-0 overflow-hidden bg-white">
+      <main className="flex flex-1 flex-col min-w-0 overflow-hidden bg-white print:overflow-visible">
         {isDefaultPassword && !dismissedBanner && (
-          <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900 shrink-0">
+          <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900 shrink-0 print:hidden">
             <span>
               Tài khoản của bạn đang dùng <strong>mật khẩu mặc định</strong>. Vui lòng đổi mật khẩu mới để đảm bảo an toàn dữ liệu nội bộ.
             </span>

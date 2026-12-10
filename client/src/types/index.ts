@@ -154,6 +154,8 @@ export interface WeeklyEmployeeRow {
   };
 }
 
+export type EffectiveLockMode = 'OPEN' | 'AUTO_PAST' | 'MANUAL_LOCKED' | 'MANUAL_UNLOCKED';
+
 export interface WeeklyDepartmentGroup {
   id: string;
   code: string;
@@ -161,8 +163,104 @@ export interface WeeklyDepartmentGroup {
   extraLunchPerDay: number;
   extraDinnerPerDay: number;
   sortOrder: number;
+  lockMode: EffectiveLockMode;
+  isLockedForManager: boolean;
+  canEdit: boolean;
+  lockReason: string | null;
   shiftRules: ShiftRule[];
   employees: WeeklyEmployeeRow[];
+}
+
+export interface ScheduleAuditLogItem {
+  id: string;
+  employeeId: string;
+  workDate: string | null;
+  year: number;
+  weekNumber: number;
+  action: 'CELL_UPDATE' | 'CELL_DELETE' | 'ROW_FILL' | 'BULK_FILL' | 'EXCEL_IMPORT';
+  oldShiftCode: string | null;
+  newShiftCode: string | null;
+  oldHasLunch: boolean | null;
+  newHasLunch: boolean | null;
+  oldHasDinner: boolean | null;
+  newHasDinner: boolean | null;
+  isPastWeekEdit: boolean;
+  summary: string | null;
+  createdAt: string;
+  employee: {
+    id: string;
+    employeeCode: string;
+    fullName: string;
+    department: { id: string; code: string };
+  };
+  changedBy: {
+    id: string;
+    fullName: string;
+    email: string;
+    role: Role;
+  } | null;
+}
+
+export interface WeekLockDepartmentItem {
+  departmentId: string;
+  departmentCode: string;
+  departmentName: string;
+  overrideStatus: 'AUTO' | 'LOCKED' | 'UNLOCKED';
+  effectiveLockMode: EffectiveLockMode;
+  isLockedForManager: boolean;
+  reason: string | null;
+  updatedAt: string | null;
+  updatedBy: { id: string; fullName: string; email: string } | null;
+}
+
+export interface MonthlyReportEmployeeRow {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  position: string;
+  scheduledDays: number;
+  workingDays: number;
+  workUnits: number;
+  annualLeaveDays: number;
+  compOffDays: number;
+  unpaidLeaveDays: number;
+  sickLeaveDays: number;
+  weeklyOffDays: number;
+  holidayDays: number;
+  lunches: number;
+  dinners: number;
+}
+
+export interface MonthlyReportTotals {
+  workingDays: number;
+  workUnits: number;
+  annualLeaveDays: number;
+  compOffDays: number;
+  unpaidLeaveDays: number;
+  sickLeaveDays: number;
+  weeklyOffDays: number;
+  holidayDays: number;
+  lunches: number;
+  dinners: number;
+}
+
+export interface MonthlyReportResponse {
+  year: number;
+  month: number;
+  startDate: string;
+  endDate: string;
+  daysInMonth: number;
+  departments: Array<{
+    departmentId: string;
+    code: string;
+    name: string;
+    employeeCount: number;
+    extraLunches: number;
+    extraDinners: number;
+    totals: MonthlyReportTotals;
+    employees: MonthlyReportEmployeeRow[];
+  }>;
+  companyTotals: MonthlyReportTotals & { employeeCount: number };
 }
 
 export interface WeeklyScheduleResponse {

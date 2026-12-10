@@ -45,6 +45,19 @@ enum ShiftCategory {
   BUSINESS_TRIP
 }
 
+enum WeekLockStatus {
+  LOCKED
+  UNLOCKED
+}
+
+enum AuditAction {
+  CELL_UPDATE
+  CELL_DELETE
+  ROW_FILL
+  BULK_FILL
+  EXCEL_IMPORT
+}
+
 model Department {
   id                String   @id @default(uuid()) @db.Uuid
   code              String   @unique @db.VarChar(40)
@@ -60,6 +73,7 @@ model Department {
   employees  Employee[]
   managers   User[]
   shiftRules DepartmentShiftRule[]
+  weekLocks  WeekDepartmentLock[]
 
   @@index([sortOrder])
   @@map("departments")
@@ -99,9 +113,11 @@ model User {
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
-  department     Department?     @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  employee       Employee?       @relation(fields: [employeeId], references: [id], onDelete: SetNull)
-  updatedEntries DailySchedule[] @relation("ScheduleUpdatedBy")
+  department     Department?          @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  employee       Employee?            @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  updatedEntries DailySchedule[]      @relation("ScheduleUpdatedBy")
+  auditLogs      ScheduleAuditLog[]   @relation("AuditChangedBy")
+  weekLocks      WeekDepartmentLock[] @relation("WeekLockUpdatedBy")
 
   @@index([departmentId])
   @@map("users")
@@ -137,6 +153,7 @@ model Employee {
   user        User?
   schedules   DailySchedule[]
   weeklyMetas WeeklyEmployeeMeta[]
+  auditLogs   ScheduleAuditLog[]
 
   @@index([departmentId, sortOrder])
   @@index([status])
@@ -182,4 +199,48 @@ model WeeklyEmployeeMeta {
   @@unique([employeeId, year, weekNumber], name: "uq_employee_year_week")
   @@index([year, weekNumber])
   @@map("weekly_employee_metas")
+}
+
+model ScheduleAuditLog {
+  id             String      @id @default(uuid()) @db.Uuid
+  employeeId     String      @map("employee_id") @db.Uuid
+  workDate       DateTime?   @map("work_date") @db.Date
+  year           Int         @default(2027)
+  weekNumber     Int         @map("week_number")
+  action         AuditAction @default(CELL_UPDATE)
+  oldShiftCode   String?     @map("old_shift_code") @db.VarChar(40)
+  newShiftCode   String?     @map("new_shift_code") @db.VarChar(40)
+  oldHasLunch    Boolean?    @map("old_has_lunch")
+  newHasLunch    Boolean?    @map("new_has_lunch")
+  oldHasDinner   Boolean?    @map("old_has_dinner")
+  newHasDinner   Boolean?    @map("new_has_dinner")
+  isPastWeekEdit Boolean     @default(false) @map("is_past_week_edit")
+  summary        String?     @db.VarChar(255)
+  changedById    String?     @map("changed_by_id") @db.Uuid
+  createdAt      DateTime    @default(now()) @map("created_at")
+
+  employee  Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  changedBy User?    @relation("AuditChangedBy", fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([employeeId, createdAt])
+  @@index([year, weekNumber, createdAt])
+  @@map("schedule_audit_logs")
+}
+
+model WeekDepartmentLock {
+  id           String         @id @default(uuid()) @db.Uuid
+  year         Int            @default(2027)
+  weekNumber   Int            @map("week_number")
+  departmentId String         @map("department_id") @db.Uuid
+  status       WeekLockStatus @default(LOCKED)
+  reason       String?        @db.VarChar(255)
+  updatedById  String?        @map("updated_by_id") @db.Uuid
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  updatedBy  User?      @relation("WeekLockUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([year, weekNumber, departmentId], name: "uq_year_week_dept_lock")
+  @@index([year, weekNumber])
+  @@map("week_department_locks")
 }

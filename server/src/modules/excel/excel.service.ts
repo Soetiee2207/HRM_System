@@ -29,13 +29,18 @@ function buildCountIfsFormula(
 ): string {
   const uniqueCodes = Array.from(new Set(codes.filter(Boolean)));
   if (uniqueCodes.length === 0) {
-    return extraConstant > 0 ? `${extraConstant}` : '0';
+    return String(extraConstant);
   }
   const parts = uniqueCodes.map(
     (code) => `COUNTIFS(${colLetter}${startRow}:${colLetter}${endRow},"${code.replace(/"/g, '""')}")`
   );
-  if (extraConstant > 0) parts.push(String(extraConstant));
-  return parts.join('+');
+  let formula = parts.join('+');
+  if (extraConstant > 0) {
+    formula += `+${extraConstant}`;
+  } else if (extraConstant < 0) {
+    formula += `${extraConstant}`;
+  }
+  return formula;
 }
 
 export async function generateWeeklyExcelBuffer(params: {
@@ -180,7 +185,14 @@ export async function generateWeeklyExcelBuffer(params: {
   });
 
   let currentRow = 10;
-  const deptSummaryRows: Array<{ workRow: number; lunchRow: number; dinnerRow: number }> = [];
+  const deptSummaryRows: Array<{
+    code: string;
+    name: string;
+    empCount: number;
+    workRow: number;
+    lunchRow: number;
+    dinnerRow: number;
+  }> = [];
   const companyTotals = {
     work: Array(7).fill(0),
     lunch: Array(7).fill(0),
@@ -196,7 +208,24 @@ export async function generateWeeklyExcelBuffer(params: {
     const empStartRow = currentRow + 3;
     const empEndRow = empStartRow + dept.employees.length - 1;
 
-    deptSummaryRows.push({ workRow: workRowIdx, lunchRow: lunchRowIdx, dinnerRow: dinnerRowIdx });
+    deptSummaryRows.push({
+      code: dept.code,
+      name: dept.name,
+      empCount: dept.employees.length,
+      workRow: workRowIdx,
+      lunchRow: lunchRowIdx,
+      dinnerRow: dinnerRowIdx,
+    });
+
+    const deptRules: ShiftRuleInput[] = dept.shiftRules.map((r) => ({
+      shiftCode: r.shiftCode,
+      category: r.category,
+      countsAsWork: r.countsAsWork,
+      workDaysWeight: Number(r.workDaysWeight),
+      countsAsLunch: r.countsAsLunch,
+      countsAsDinner: r.countsAsDinner,
+      description: r.description,
+    }));
 
     // Collect codes actually counting as work / lunch / dinner in this dept
     const workCodes = new Set<string>(
@@ -214,8 +243,15 @@ export async function generateWeeklyExcelBuffer(params: {
       lunch: Array(7).fill(dept.extraLunchPerDay),
       dinner: Array(7).fill(dept.extraDinnerPerDay),
     };
+    const manualLunchDelta = Array(7).fill(0);
+    const manualDinnerDelta = Array(7).fill(0);
+    const lunchOverrideNotes: string[][] = Array.from({ length: 7 }, () => []);
+    const dinnerOverrideNotes: string[][] = Array.from({ length: 7 }, () => []);
 
-    // Write employee rows first so we know all codes used
+    const firstExcludedLunch = dept.employees.length > 1 && !dept.employees[0].includeInLunch;
+    const lunchStartRow = firstExcludedLunch ? empStartRow + 1 : empStartRow;
+
+    // Write employee rows first so we know all codes used and manual overrides
     dept.employees.forEach((emp, eIdx) => {
       const rIdx = empStartRow + eIdx;
       const row = ws.getRow(rIdx);
@@ -232,17 +268,54 @@ export async function generateWeeklyExcelBuffer(params: {
         const cell = row.getCell(4 + dIdx);
         if (entry && d.inTargetYear) {
           cell.value = entry.shiftCode;
+
+          const ruleEval = evaluateShift({
+            departmentCode: dept.code,
+            rawShiftCode: entry.shiftCode,
+            departmentRules: deptRules,
+            includeInLunch: firstExcludedLunch && eIdx === 0 ? false : true,
+            includeInDinner: true,
+          });
+
           if (entry.isWorking) {
             deptDailyTotals.work[dIdx] += 1;
             workCodes.add(entry.shiftCode);
           }
           if (entry.hasLunch) {
             deptDailyTotals.lunch[dIdx] += 1;
-            lunchCodes.add(entry.shiftCode);
+            if (!entry.isManualMealOverride && !(firstExcludedLunch && eIdx === 0)) {
+              lunchCodes.add(entry.shiftCode);
+            }
           }
           if (entry.hasDinner) {
             deptDailyTotals.dinner[dIdx] += 1;
-            dinnerCodes.add(entry.shiftCode);
+            if (!entry.isManualMealOverride) {
+              dinnerCodes.add(entry.shiftCode);
+            }
+          }
+
+          // Đối chiếu chênh lệch giữa công thức COUNTIFS mã ca và thực tế đã ghi đè thủ công / cờ NV
+          const expectedByCountIfsLunch =
+            !(firstExcludedLunch && eIdx === 0) && lunchCodes.has(entry.shiftCode)
+              ? true
+              : ruleEval.hasLunch;
+          const expectedByCountIfsDinner = dinnerCodes.has(entry.shiftCode)
+            ? true
+            : ruleEval.hasDinner;
+
+          if (entry.hasLunch !== expectedByCountIfsLunch) {
+            const diff = entry.hasLunch ? 1 : -1;
+            manualLunchDelta[dIdx] += diff;
+            lunchOverrideNotes[dIdx].push(`${emp.fullName} (${diff > 0 ? '+1' : '-1'})`);
+          }
+          if (entry.hasDinner !== expectedByCountIfsDinner) {
+            const diff = entry.hasDinner ? 1 : -1;
+            manualDinnerDelta[dIdx] += diff;
+            dinnerOverrideNotes[dIdx].push(`${emp.fullName} (${diff > 0 ? '+1' : '-1'})`);
+          }
+
+          if (entry.isManualMealOverride) {
+            cell.note = `Chỉnh tay suất ăn: Trưa (${entry.hasLunch ? 'Có' : 'Không'}), Tối (${entry.hasDinner ? 'Có' : 'Không'})`;
           }
         } else {
           cell.value = '';
@@ -265,10 +338,6 @@ export async function generateWeeklyExcelBuffer(params: {
       }
     });
 
-    // Check if first employee is excluded from lunch (e.g., BP.HCNS TBP)
-    const firstExcludedLunch = dept.employees.length > 1 && !dept.employees[0].includeInLunch;
-    const lunchStartRow = firstExcludedLunch ? empStartRow + 1 : empStartRow;
-
     // Style & fill 3 department summary rows
     const summaryConfigs = [
       {
@@ -277,8 +346,9 @@ export async function generateWeeklyExcelBuffer(params: {
         fill: 'FFF4F4F5',
         codes: Array.from(workCodes),
         startR: empStartRow,
-        extra: 0,
+        extras: Array(7).fill(0),
         totals: deptDailyTotals.work,
+        notes: Array(7).fill([] as string[]),
       },
       {
         rowIdx: lunchRowIdx,
@@ -286,8 +356,9 @@ export async function generateWeeklyExcelBuffer(params: {
         fill: 'FFF0FDF4',
         codes: Array.from(lunchCodes),
         startR: lunchStartRow,
-        extra: dept.extraLunchPerDay,
+        extras: manualLunchDelta.map((delta) => dept.extraLunchPerDay + delta),
         totals: deptDailyTotals.lunch,
+        notes: lunchOverrideNotes,
       },
       {
         rowIdx: dinnerRowIdx,
@@ -295,8 +366,9 @@ export async function generateWeeklyExcelBuffer(params: {
         fill: 'FFEFF6FF',
         codes: Array.from(dinnerCodes),
         startR: empStartRow,
-        extra: dept.extraDinnerPerDay,
+        extras: manualDinnerDelta.map((delta) => dept.extraDinnerPerDay + delta),
         totals: deptDailyTotals.dinner,
+        notes: dinnerOverrideNotes,
       },
     ];
 
@@ -308,10 +380,13 @@ export async function generateWeeklyExcelBuffer(params: {
       row.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
 
       DAY_COLS.forEach((col, dIdx) => {
-        const formula = buildCountIfsFormula(col, cfg.startR, empEndRow, cfg.codes, cfg.extra);
+        const formula = buildCountIfsFormula(col, cfg.startR, empEndRow, cfg.codes, cfg.extras[dIdx]);
         const cell = row.getCell(4 + dIdx);
         cell.value = { formula, result: cfg.totals[dIdx] };
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (cfg.notes[dIdx]?.length > 0) {
+          cell.note = `Điều chỉnh ngoại lệ: ${cfg.notes[dIdx].join(', ')}`;
+        }
       });
 
       for (let c = 1; c <= 13; c++) {
@@ -374,6 +449,141 @@ export async function generateWeeklyExcelBuffer(params: {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: g.fill } };
         cell.border = THIN_BORDER;
       }
+    }
+  }
+
+  // Sheet 2: Báo bếp & Quân số gọn (tham chiếu công thức sống từ Sheet 1)
+  if (deptSummaryRows.length > 0) {
+    const ks = wb.addWorksheet('Báo bếp & Quân số', {
+      pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+    });
+    ks.columns = [
+      { key: 'stt', width: 6 },
+      { key: 'dept', width: 16 },
+      { key: 'name', width: 28 },
+      { key: 'metric', width: 14 },
+      { key: 'd1', width: 11 },
+      { key: 'd2', width: 11 },
+      { key: 'd3', width: 11 },
+      { key: 'd4', width: 11 },
+      { key: 'd5', width: 11 },
+      { key: 'd6', width: 11 },
+      { key: 'd7', width: 11 },
+      { key: 'total', width: 12 },
+    ];
+
+    ks.mergeCells('A1:L1');
+    ks.getCell('A1').value = `BÁO BẾP & QUÂN SỐ ĐI LÀM — TUẦN ${String(week.weekNumber).padStart(2, '0')} (${formatDMY(week.startDate)} - ${formatDMY(week.endDate)})`;
+    ks.getCell('A1').font = { name: 'Arial', size: 12, bold: true };
+    ks.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+    ks.getRow(1).height = 24;
+
+    const headerLabels = [
+      'STT',
+      'BỘ PHẬN',
+      'TÊN BỘ PHẬN',
+      'CHỈ TIÊU',
+      ...week.days.map((d) => `${d.dayLabel}\n${d.shortDate}`),
+      'TỔNG TUẦN',
+    ];
+    const hRow = ks.getRow(3);
+    hRow.height = 28;
+    headerLabels.forEach((lbl, idx) => {
+      const c = hRow.getCell(idx + 1);
+      c.value = lbl;
+      c.font = { name: 'Arial', size: 10, bold: true };
+      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F4F5' } };
+      c.border = THIN_BORDER;
+    });
+
+    const quotedSheet = `'${sheetName.replace(/'/g, "''")}'`;
+    let rCursor = 4;
+    const workSummaryRefs: number[] = [];
+    const lunchSummaryRefs: number[] = [];
+    const dinnerSummaryRefs: number[] = [];
+
+    deptSummaryRows.forEach((ds, idx) => {
+      const startR = rCursor;
+      const metricDefs = [
+        { label: 'Đi làm', sourceRow: ds.workRow, fill: 'FFFFFFFF', refs: workSummaryRefs },
+        { label: 'Bữa trưa', sourceRow: ds.lunchRow, fill: 'FFF0FDF4', refs: lunchSummaryRefs },
+        { label: 'Bữa tối', sourceRow: ds.dinnerRow, fill: 'FFEFF6FF', refs: dinnerSummaryRefs },
+      ];
+
+      metricDefs.forEach((m) => {
+        const row = ks.getRow(rCursor);
+        row.height = 19;
+        row.getCell(1).value = idx + 1;
+        row.getCell(2).value = ds.code;
+        row.getCell(3).value = `${ds.name} (${ds.empCount} NV)`;
+        row.getCell(4).value = m.label;
+
+        DAY_COLS.forEach((col, dIdx) => {
+          const c = row.getCell(5 + dIdx);
+          c.value = { formula: `${quotedSheet}!${col}${m.sourceRow}` };
+          c.alignment = { horizontal: 'center', vertical: 'middle' };
+        });
+
+        const totalCell = row.getCell(12);
+        totalCell.value = { formula: `SUM(E${rCursor}:K${rCursor})` };
+        totalCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+        for (let colNum = 1; colNum <= 12; colNum++) {
+          const cell = row.getCell(colNum);
+          cell.font = { name: 'Arial', size: 10, bold: colNum === 12 };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: m.fill } };
+          cell.border = THIN_BORDER;
+          if (colNum === 1) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        }
+
+        m.refs.push(rCursor);
+        rCursor++;
+      });
+
+      ks.mergeCells(`A${startR}:A${startR + 2}`);
+      ks.mergeCells(`B${startR}:B${startR + 2}`);
+      ks.mergeCells(`C${startR}:C${startR + 2}`);
+      ks.getCell(`A${startR}`).alignment = { horizontal: 'center', vertical: 'middle' };
+      ks.getCell(`B${startR}`).alignment = { horizontal: 'left', vertical: 'middle' };
+      ks.getCell(`C${startR}`).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+    });
+
+    if (deptSummaryRows.length > 1) {
+      const grandDefs = [
+        { label: 'TỔNG ĐI LÀM TOÀN CÔNG TY', refs: workSummaryRefs, fill: 'FFE4E4E7', totals: companyTotals.work },
+        { label: 'TỔNG BỮA TRƯA TOÀN CÔNG TY', refs: lunchSummaryRefs, fill: 'FFDCFCE7', totals: companyTotals.lunch },
+        { label: 'TỔNG BỮA TỐI TOÀN CÔNG TY', refs: dinnerSummaryRefs, fill: 'FFDBEAFE', totals: companyTotals.dinner },
+      ];
+      grandDefs.forEach((g) => {
+        ks.mergeCells(`A${rCursor}:D${rCursor}`);
+        const row = ks.getRow(rCursor);
+        row.height = 21;
+        row.getCell(1).value = g.label;
+        const summaryCols = ['E', 'F', 'G', 'H', 'I', 'J', 'K'];
+        summaryCols.forEach((col, dIdx) => {
+          const cell = row.getCell(5 + dIdx);
+          cell.value = {
+            formula: g.refs.map((r) => `${col}${r}`).join('+'),
+            result: g.totals[dIdx],
+          };
+          cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        });
+        const totalCell = row.getCell(12);
+        totalCell.value = {
+          formula: `SUM(E${rCursor}:K${rCursor})`,
+          result: g.totals.reduce((a, b) => a + b, 0),
+        };
+        totalCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+        for (let colNum = 1; colNum <= 12; colNum++) {
+          const cell = row.getCell(colNum);
+          cell.font = { name: 'Arial', size: 10, bold: true };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: g.fill } };
+          cell.border = THIN_BORDER;
+        }
+        rCursor++;
+      });
     }
   }
 
@@ -648,6 +858,21 @@ export async function importWeeklyExcel(params: {
           data: chunk,
           skipDuplicates: true,
         });
+      }
+    }
+
+    if (importedScheduleEmpIds.size > 0) {
+      const auditData = Array.from(importedScheduleEmpIds).map((empId) => ({
+        employeeId: empId,
+        year: params.year,
+        weekNumber: params.weekNumber,
+        action: 'EXCEL_IMPORT' as const,
+        isPastWeekEdit: false,
+        summary: `Import Excel Tuần ${params.weekNumber}/${params.year}`,
+        changedById: params.userId,
+      }));
+      for (const chunk of chunkArray(auditData, 500)) {
+        await tx.scheduleAuditLog.createMany({ data: chunk });
       }
     }
   });

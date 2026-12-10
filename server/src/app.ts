@@ -15,6 +15,7 @@ import { departmentsRouter } from './modules/departments/departments.routes';
 import { employeesRouter } from './modules/employees/employees.routes';
 import { schedulesRouter } from './modules/schedules/schedules.routes';
 import { excelRouter } from './modules/excel/excel.routes';
+import { reportsRouter } from './modules/reports/reports.routes';
 
 export function createApp() {
   const app = express();
@@ -64,6 +65,7 @@ export function createApp() {
   app.use('/api/v1/employees', employeesRouter);
   app.use('/api/v1/schedules', schedulesRouter);
   app.use('/api/v1/excel', excelRouter);
+  app.use('/api/v1/reports', reportsRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({

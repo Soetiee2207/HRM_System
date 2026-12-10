@@ -9,6 +9,9 @@ import { LoginPage } from '@/features/auth/LoginPage';
 const SchedulesPage = lazy(() =>
   import('@/features/schedules/SchedulesPage').then((m) => ({ default: m.SchedulesPage }))
 );
+const ReportsPage = lazy(() =>
+  import('@/features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage }))
+);
 const DepartmentsPage = lazy(() =>
   import('@/features/departments/DepartmentsPage').then((m) => ({ default: m.DepartmentsPage }))
 );
@@ -75,6 +78,7 @@ export function App() {
               >
                 <Route index element={<Navigate to="/schedules" replace />} />
                 <Route path="schedules" element={<SchedulesPage />} />
+                <Route path="reports" element={<ReportsPage />} />
                 <Route path="employees" element={<EmployeesPage />} />
                 <Route
                   path="departments"

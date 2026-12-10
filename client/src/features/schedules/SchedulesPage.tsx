@@ -14,6 +14,8 @@ import {
   Sparkles,
   Trash2,
   Search,
+  History,
+  ShieldAlert,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
@@ -32,7 +34,11 @@ import {
 } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
 import { ShiftCellEditor } from '@/components/schedule/ShiftCellEditor';
+import { QuickRowMenu } from '@/components/schedule/QuickRowMenu';
+import { KitchenSummaryView } from '@/components/schedule/KitchenSummaryView';
 import { ExcelImportModal } from '@/components/schedule/ExcelImportModal';
+import { AuditLogDrawer } from '@/components/schedule/AuditLogDrawer';
+import { WeekLockModal } from '@/components/schedule/WeekLockModal';
 import { cn } from '@/lib/utils';
 
 export function SchedulesPage() {
@@ -45,6 +51,8 @@ export function SchedulesPage() {
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
   const [legendOpen, setLegendOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [lockModalOpen, setLockModalOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const { data: weeksData } = useQuery<{
@@ -66,6 +74,20 @@ export function SchedulesPage() {
       ? urlWeekParam
       : weeksData?.activeWeekNumber || activeWeekNumber || 1;
   const selectedDeptId = isAdmin ? searchParams.get('dept') || '' : '';
+  const viewMode = searchParams.get('view') === 'kitchen' ? 'kitchen' : 'detailed';
+
+  const setViewMode = (mode: 'detailed' | 'kitchen') => {
+    const params = new URLSearchParams(searchParams);
+    if (mode === 'kitchen') {
+      params.set('view', 'kitchen');
+    } else {
+      params.delete('view');
+    }
+    if (!params.get('week')) {
+      params.set('week', String(weekNumber));
+    }
+    setSearchParams(params, { replace: true });
+  };
 
   const setWeekNumber = (next: number | ((prev: number) => number)) => {
     const resolved = typeof next === 'function' ? next(weekNumber) : next;
@@ -227,6 +249,77 @@ export function SchedulesPage() {
     },
   });
 
+  const rowFillMutation = useMutation({
+    mutationFn: async (vars: {
+      departmentId: string;
+      employeeId: string;
+      mode: 'COPY_PREVIOUS_WEEK' | 'FILL_SHIFT_PATTERN' | 'CLEAR_ROW';
+      workShiftCode?: string;
+    }) => {
+      const res = await http.post('/schedules/row-fill', {
+        employeeId: vars.employeeId,
+        year: 2027,
+        weekNumber,
+        mode: vars.mode,
+        workShiftCode: vars.workShiftCode,
+      });
+      return res.data.data;
+    },
+    onMutate: async (vars) => {
+      if (vars.mode === 'COPY_PREVIOUS_WEEK') return undefined;
+      await queryClient.cancelQueries({ queryKey: weeklyQueryKey });
+      const previous = queryClient.getQueryData<WeeklyScheduleResponse>(weeklyQueryKey);
+      if (previous) {
+        const weekDays = previous.week.days;
+        queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, {
+          ...previous,
+          departments: previous.departments.map((dept) => {
+            if (dept.id !== vars.departmentId) return dept;
+            return {
+              ...dept,
+              employees: dept.employees.map((emp) => {
+                if (emp.id !== vars.employeeId) return emp;
+                if (vars.mode === 'CLEAR_ROW') {
+                  return { ...emp, days: {} };
+                }
+                const nextDays = { ...emp.days };
+                for (const d of weekDays) {
+                  if (!d.inTargetYear) continue;
+                  const code = d.dayOfWeek === 7 ? 'NT' : vars.workShiftCode || 'HC';
+                  nextDays[d.date] = evaluateShiftClient({
+                    departmentCode: dept.code,
+                    rawShiftCode: code,
+                    shiftRules: dept.shiftRules,
+                    includeInLunch: emp.includeInLunch,
+                    includeInDinner: emp.includeInDinner,
+                  });
+                }
+                return { ...emp, days: nextDays };
+              }),
+            };
+          }),
+        });
+      }
+      return { previous };
+    },
+    onSuccess: (_data, vars) => {
+      if (vars.mode === 'COPY_PREVIOUS_WEEK') {
+        toast.success('Đã sao chép lịch tuần trước cho nhân sự.');
+        queryClient.invalidateQueries({ queryKey: weeklyQueryKey });
+      } else if (vars.mode === 'CLEAR_ROW') {
+        toast.success('Đã xóa lịch tuần của nhân sự.');
+      } else {
+        toast.success(`Đã điền nhanh ca ${vars.workShiftCode || 'HC'} cả tuần.`);
+      }
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous) {
+        queryClient.setQueryData(weeklyQueryKey, ctx.previous);
+      }
+      toast.error(getApiErrorMessage(err));
+    },
+  });
+
   const bulkMutation = useMutation({
     mutationFn: async (mode: 'COPY_PREVIOUS_WEEK' | 'FILL_DEFAULT_HC' | 'CLEAR_WEEK') => {
       const res = await http.post('/schedules/bulk-fill', {
@@ -292,10 +385,42 @@ export function SchedulesPage() {
     [departments]
   );
 
+  // Tính chỉ số dòng phẳng cho điều hướng bàn phím chuẩn Excel giữa tất cả các hàng đang mở
+  const { deptRowOffsets, totalVisibleRows } = useMemo(() => {
+    const offsets: Record<string, number> = {};
+    let cursor = 0;
+    for (const dept of departments) {
+      offsets[dept.id] = cursor;
+      if (!collapsedDepts[dept.id]) {
+        cursor += dept.employees.length;
+      }
+    }
+    return { deptRowOffsets: offsets, totalVisibleRows: cursor };
+  }, [departments, collapsedDepts]);
+
+  const handleNavigateCell = (fromRow: number, fromCol: number, dRow: number, dCol: number) => {
+    let nextRow = fromRow + dRow;
+    let nextCol = fromCol + dCol;
+
+    if (nextCol >= 7) {
+      nextCol = 0;
+      nextRow += 1;
+    } else if (nextCol < 0) {
+      nextCol = 6;
+      nextRow -= 1;
+    }
+
+    if (nextRow < 0 || nextRow >= totalVisibleRows) return;
+    const el = document.querySelector<HTMLButtonElement>(
+      `[data-cell-coord="${nextRow}-${nextCol}"]`
+    );
+    el?.focus();
+  };
+
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
+    <div className="flex h-full flex-col overflow-hidden bg-white print:overflow-visible print:h-auto">
       {/* Top Toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2.5 shrink-0">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2.5 shrink-0 print:hidden">
         <div className="flex flex-wrap items-center gap-2">
           {/* Week Navigator */}
           <div className="flex items-center rounded-md border border-zinc-200 bg-white">
@@ -340,10 +465,15 @@ export function SchedulesPage() {
           </Button>
 
           {/* Lock status badge */}
-          {isPastWeek && !isAdmin && (
+          {!canEdit && !isAdmin && (
             <Badge tone="warning" className="gap-1 py-1">
               <Lock className="h-3 w-3" />
               <span>Tuần đã khóa sổ (Chỉ xem)</span>
+            </Badge>
+          )}
+          {isPastWeek && canEdit && !isAdmin && (
+            <Badge tone="info" className="py-1">
+              Admin đang mở khóa tạm thời
             </Badge>
           )}
           {isPastWeek && isAdmin && (
@@ -386,12 +516,52 @@ export function SchedulesPage() {
 
         {/* Action buttons */}
         <div className="flex flex-wrap items-center gap-1.5">
+          {/* View Mode Switcher */}
+          <div className="inline-flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('detailed')}
+              className={cn(
+                'rounded px-2 py-1 font-medium transition-colors cursor-pointer',
+                viewMode === 'detailed'
+                  ? 'bg-white text-zinc-950 shadow-xs'
+                  : 'text-zinc-600 hover:text-zinc-950'
+              )}
+            >
+              Chi tiết ca
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('kitchen')}
+              className={cn(
+                'rounded px-2 py-1 font-medium transition-colors cursor-pointer',
+                viewMode === 'kitchen'
+                  ? 'bg-white text-zinc-950 shadow-xs'
+                  : 'text-zinc-600 hover:text-zinc-950'
+              )}
+            >
+              Báo bếp &amp; Quân số
+            </button>
+          </div>
+
           <Button variant="ghost" size="sm" onClick={() => setLegendOpen(true)}>
             <BookOpen className="h-3.5 w-3.5" />
             <span>Ký hiệu</span>
           </Button>
 
-          {canEdit && (
+          <Button variant="ghost" size="sm" onClick={() => setAuditOpen(true)}>
+            <History className="h-3.5 w-3.5" />
+            <span>Lịch sử sửa</span>
+          </Button>
+
+          {isAdmin && (
+            <Button variant="outline" size="sm" onClick={() => setLockModalOpen(true)}>
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span>Chốt / Mở tuần</span>
+            </Button>
+          )}
+
+          {canEdit && viewMode === 'detailed' && (
             <>
               <Button
                 variant="outline"
@@ -455,13 +625,18 @@ export function SchedulesPage() {
       </header>
 
       {/* Subtle status strip */}
-      <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-4 py-1.5 text-[11px] text-zinc-500 shrink-0">
+      <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-4 py-1.5 text-[11px] text-zinc-500 shrink-0 print:hidden">
         <div>
           Hiển thị <strong className="text-zinc-900 tabular-nums">{totalEmployees}</strong> nhân sự ·{' '}
           <strong className="text-zinc-900 tabular-nums">{departments.length}</strong> bộ phận
           {scheduleData?.serverToday && (
             <span className="ml-2 text-zinc-400 tabular-nums">
               (Ngày hệ thống: {scheduleData.serverToday})
+            </span>
+          )}
+          {viewMode === 'detailed' && canEdit && (
+            <span className="ml-2 hidden xl:inline text-zinc-400">
+              · Gõ trực tiếp mã ca, Enter/Tab chuyển ô, Delete xóa ô
             </span>
           )}
         </div>
@@ -475,17 +650,23 @@ export function SchedulesPage() {
         </div>
       </div>
 
-      {/* Main Excel-like Schedule Table */}
-      <div className="flex-1 overflow-auto">
-        {isLoading ? (
-          <div className="flex h-64 items-center justify-center text-xs text-zinc-500">
-            Đang tải bảng lịch tuần {weekNumber}/2027...
-          </div>
-        ) : departments.length === 0 ? (
-          <div className="flex h-64 items-center justify-center text-xs text-zinc-500">
-            Không có dữ liệu bộ phận hoặc nhân sự phù hợp.
-          </div>
-        ) : (
+      {/* Main Content Area: Detailed Grid OR Compact Kitchen/Headcount View */}
+      {isLoading ? (
+        <div className="flex h-64 items-center justify-center text-xs text-zinc-500">
+          Đang tải bảng lịch tuần {weekNumber}/2027...
+        </div>
+      ) : departments.length === 0 ? (
+        <div className="flex h-64 items-center justify-center text-xs text-zinc-500">
+          Không có dữ liệu bộ phận hoặc nhân sự phù hợp.
+        </div>
+      ) : viewMode === 'kitchen' && scheduleData ? (
+        <KitchenSummaryView
+          week={scheduleData.week}
+          departments={departments}
+          days={days}
+        />
+      ) : (
+        <div className="flex-1 overflow-auto">
           <table className="w-full border-collapse text-[13px]">
             <thead className="sticky top-0 z-20 bg-zinc-100">
               <tr className="border-b border-zinc-200">
@@ -536,13 +717,16 @@ export function SchedulesPage() {
                 <DepartmentSection
                   key={dept.id}
                   dept={dept}
+                  isAdmin={isAdmin}
                   weekNumber={weekNumber}
+                  rowStartOffset={deptRowOffsets[dept.id] ?? 0}
                   days={days}
-                  canEdit={canEdit}
+                  canEdit={isAdmin ? true : dept.canEdit}
                   collapsed={Boolean(collapsedDepts[dept.id])}
                   onToggleCollapse={() =>
                     setCollapsedDepts((prev) => ({ ...prev, [dept.id]: !prev[dept.id] }))
                   }
+                  onNavigateCell={handleNavigateCell}
                   onSaveCell={(employeeId, workDate, payload) =>
                     cellMutation.mutate({
                       departmentId: dept.id,
@@ -554,6 +738,14 @@ export function SchedulesPage() {
                   }
                   onSaveMeta={(employeeId, patch) =>
                     metaMutation.mutate({ employeeId, ...patch })
+                  }
+                  onRowFill={(employeeId, mode, workShiftCode) =>
+                    rowFillMutation.mutate({
+                      departmentId: dept.id,
+                      employeeId,
+                      mode,
+                      workShiftCode,
+                    })
                   }
                 />
               ))}
@@ -631,8 +823,8 @@ export function SchedulesPage() {
               </tfoot>
             )}
           </table>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Legend Modal */}
       <Modal
@@ -662,26 +854,54 @@ export function SchedulesPage() {
           onSuccess={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
         />
       )}
+
+      {/* Audit Log Drawer */}
+      <AuditLogDrawer
+        open={auditOpen}
+        onClose={() => setAuditOpen(false)}
+        year={2027}
+        weekNumber={weekNumber}
+        departmentId={selectedDeptId || undefined}
+      />
+
+      {/* Admin Week Lock Override Modal */}
+      {isAdmin && (
+        <WeekLockModal
+          open={lockModalOpen}
+          onClose={() => setLockModalOpen(false)}
+          year={2027}
+          weekNumber={weekNumber}
+          weekLabel={scheduleData?.week.label ?? `Tuần ${weekNumber}/2027`}
+          onUpdated={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
+        />
+      )}
     </div>
   );
 }
 
 function DepartmentSection({
   dept,
+  isAdmin,
   weekNumber,
+  rowStartOffset,
   days,
   canEdit,
   collapsed,
   onToggleCollapse,
+  onNavigateCell,
   onSaveCell,
   onSaveMeta,
+  onRowFill,
 }: {
   dept: WeeklyDepartmentGroup;
+  isAdmin: boolean;
   weekNumber: number;
+  rowStartOffset: number;
   days: WeeklyScheduleResponse['week']['days'];
   canEdit: boolean;
   collapsed: boolean;
   onToggleCollapse: () => void;
+  onNavigateCell: (fromRow: number, fromCol: number, dRow: number, dCol: number) => void;
   onSaveCell: (
     employeeId: string,
     workDate: string,
@@ -690,6 +910,11 @@ function DepartmentSection({
   onSaveMeta: (
     employeeId: string,
     patch: { compOffText?: string; annualLeaveText?: string; note?: string }
+  ) => void;
+  onRowFill: (
+    employeeId: string,
+    mode: 'COPY_PREVIOUS_WEEK' | 'FILL_SHIFT_PATTERN' | 'CLEAR_ROW',
+    workShiftCode?: string
   ) => void;
 }) {
   const totals = useMemo(() => computeDepartmentTotals(dept, days), [dept, days]);
@@ -720,6 +945,16 @@ function DepartmentSection({
             {dept.extraDinnerPerDay > 0 && (
               <Badge tone="info" className="tabular-nums">
                 +{dept.extraDinnerPerDay} suất tối/ngày
+              </Badge>
+            )}
+            {dept.lockMode === 'MANUAL_LOCKED' && (
+              <Badge tone="danger">
+                Admin đã chốt sổ{dept.lockReason ? ` (${dept.lockReason})` : ''}
+              </Badge>
+            )}
+            {dept.lockMode === 'MANUAL_UNLOCKED' && (
+              <Badge tone="info">
+                Đang mở khóa bởi Admin{dept.lockReason ? ` (${dept.lockReason})` : ''}
               </Badge>
             )}
           </button>
@@ -799,16 +1034,30 @@ function DepartmentSection({
             return sum + (entry ? entry.workUnits : 0);
           }, 0);
 
+          const flatRowIndex = rowStartOffset + idx;
+
           return (
             <tr
               key={emp.id}
-              className="border-b border-zinc-200 hover:bg-zinc-50/60"
+              className="group/row border-b border-zinc-200 hover:bg-zinc-50/60"
             >
               <td className="sticky left-0 z-10 border-r border-zinc-200 bg-white px-2 py-1 text-center text-[11px] text-zinc-500 tabular-nums">
                 {idx + 1}
               </td>
               <td className="sticky left-10 z-10 border-r border-zinc-200 bg-white px-2.5 py-1 text-[13px] font-medium text-zinc-950 whitespace-nowrap">
-                {emp.fullName}
+                <div className="flex items-center justify-between gap-1">
+                  <span>{emp.fullName}</span>
+                  {canEdit && (
+                    <QuickRowMenu
+                      employeeName={emp.fullName}
+                      shiftRules={dept.shiftRules}
+                      weekNumber={weekNumber}
+                      onFillPattern={(code) => onRowFill(emp.id, 'FILL_SHIFT_PATTERN', code)}
+                      onCopyPrevWeek={() => onRowFill(emp.id, 'COPY_PREVIOUS_WEEK')}
+                      onClearRow={() => onRowFill(emp.id, 'CLEAR_ROW')}
+                    />
+                  )}
+                </div>
               </td>
               <td className="border-r border-zinc-200 px-2 py-1 text-xs text-zinc-600 whitespace-nowrap">
                 {dept.code}
@@ -817,7 +1066,7 @@ function DepartmentSection({
                 {emp.position}
               </td>
 
-              {days.map((d) => (
+              {days.map((d, dIdx) => (
                 <td
                   key={d.date}
                   className="border-r border-zinc-200 p-0 align-middle"
@@ -825,8 +1074,12 @@ function DepartmentSection({
                   <ShiftCellEditor
                     entry={emp.days[d.date]}
                     shiftRules={dept.shiftRules}
+                    isAdmin={isAdmin}
                     canEdit={canEdit}
                     inTargetYear={d.inTargetYear}
+                    rowIndex={flatRowIndex}
+                    colIndex={dIdx}
+                    onNavigate={(dr, dc) => onNavigateCell(flatRowIndex, dIdx, dr, dc)}
                     onSave={(payload) => onSaveCell(emp.id, d.date, payload)}
                   />
                 </td>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Search, Trash2, UserX } from 'lucide-react';
+import { Plus, Pencil, Search, Trash2, UserX, ArrowUp, ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import { useAuth } from '@/stores/auth.context';
@@ -141,6 +141,32 @@ export function EmployeesPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
+  const reorderMutation = useMutation({
+    mutationFn: async (orderedEmployeeIds: string[]) => {
+      await http.patch('/employees/reorder', {
+        departmentId: deptFilter,
+        orderedEmployeeIds,
+      });
+    },
+    onSuccess: () => {
+      toast.success('Đã cập nhật thứ tự hiển thị nhân sự.');
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const canReorder = Boolean(isAdmin && deptFilter && !statusFilter && !search.trim());
+
+  const moveEmployee = (idx: number, delta: -1 | 1) => {
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= employees.length) return;
+    const ids = employees.map((e) => e.id);
+    const [moved] = ids.splice(idx, 1);
+    ids.splice(targetIdx, 0, moved);
+    reorderMutation.mutate(ids);
+  };
+
   const openCreate = () => {
     setEditing(null);
     setForm({
@@ -266,7 +292,7 @@ export function EmployeesPage() {
                   </td>
                 </tr>
               ) : (
-                employees.map((emp) => {
+                employees.map((emp, idx) => {
                   const st = STATUS_LABELS[emp.status];
                   return (
                     <tr key={emp.id} className="hover:bg-zinc-50/70">
@@ -309,6 +335,28 @@ export function EmployeesPage() {
                       {isAdmin && (
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
+                            {canReorder && (
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={idx === 0 || reorderMutation.isPending}
+                                  onClick={() => moveEmployee(idx, -1)}
+                                  title="Đẩy lên trên"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={idx === employees.length - 1 || reorderMutation.isPending}
+                                  onClick={() => moveEmployee(idx, 1)}
+                                  title="Đẩy xuống dưới"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </Button>
+                              </>
+                            )}
                             <Button variant="ghost" size="sm" onClick={() => openEdit(emp)}>
                               <Pencil className="h-3.5 w-3.5" />
                               <span>Sửa</span>

@@ -1,0 +1,446 @@
+import { Router } from 'express';
+import ExcelJS from 'exceljs';
+import { prisma } from '../../config/db';
+import { authenticate } from '../../middlewares/auth.middleware';
+import { requireAdmin, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { asyncHandler } from '../../utils/asyncHandler';
+import { Errors } from '../../utils/errors';
+import { formatYMD, parseYMD } from '../../utils/week2027.util';
+import { normalizeShiftCode } from '../../utils/shiftFormula.util';
+
+const router = Router();
+router.use(authenticate);
+
+function pad2(n: number) {
+  return String(n).padStart(2, '0');
+}
+
+function classifyOffMetrics(rawCode: string) {
+  const code = normalizeShiftCode(rawCode).toUpperCase();
+  let annualLeave = 0;
+  let compOff = 0;
+  let unpaidLeave = 0;
+  let sickLeave = 0;
+  let weeklyOff = 0;
+  let holiday = 0;
+
+  if (code === 'NP' || code === 'P') annualLeave = 1;
+  else if (code === '1/2P' || code.includes('1/2P')) annualLeave = 0.5;
+  else if (['NB', 'NBT', 'BL', 'NBL'].includes(code) || /^NB[-\s]?\d+(\.\d+)?$/i.test(code)) compOff = 1;
+  else if (code === 'OL') unpaidLeave = 1;
+  else if (['NỐ', 'NO', 'BH', 'TS', 'CĐ', 'CD'].includes(code)) sickLeave = 1;
+  else if (code === 'NT') weeklyOff = 1;
+  else if (code === 'L') holiday = 1;
+
+  return { annualLeave, compOff, unpaidLeave, sickLeave, weeklyOff, holiday };
+}
+
+async function computeMonthlyReport(params: {
+  year: number;
+  month: number;
+  departmentId?: string;
+}) {
+  if (params.month < 1 || params.month > 12) {
+    throw Errors.validation('Tháng phải nằm trong khoảng 1..12.');
+  }
+
+  const daysInMonth = new Date(Date.UTC(params.year, params.month, 0)).getUTCDate();
+  const startStr = `${params.year}-${pad2(params.month)}-01`;
+  const endStr = `${params.year}-${pad2(params.month)}-${pad2(daysInMonth)}`;
+
+  const departments = await prisma.department.findMany({
+    where: {
+      isActive: true,
+      ...(params.departmentId ? { id: params.departmentId } : {}),
+    },
+    include: {
+      employees: {
+        where: { status: 'ACTIVE' },
+        include: {
+          schedules: {
+            where: {
+              workDate: {
+                gte: parseYMD(startStr),
+                lte: parseYMD(endStr),
+              },
+            },
+          },
+        },
+        orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
+      },
+    },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+  });
+
+  const deptSummaries = departments.map((dept) => {
+    const activeDatesInDept = new Set<string>();
+
+    const empRows = dept.employees.map((emp) => {
+      let workUnits = 0;
+      let workingDays = 0;
+      let annualLeaveDays = 0;
+      let compOffDays = 0;
+      let unpaidLeaveDays = 0;
+      let sickLeaveDays = 0;
+      let weeklyOffDays = 0;
+      let holidayDays = 0;
+      let lunches = 0;
+      let dinners = 0;
+
+      for (const s of emp.schedules) {
+        activeDatesInDept.add(formatYMD(s.workDate));
+        workUnits += Number(s.workUnits);
+        if (s.isWorking) workingDays += 1;
+        if (s.hasLunch) lunches += 1;
+        if (s.hasDinner) dinners += 1;
+
+        const m = classifyOffMetrics(s.shiftCode);
+        annualLeaveDays += m.annualLeave;
+        compOffDays += m.compOff;
+        unpaidLeaveDays += m.unpaidLeave;
+        sickLeaveDays += m.sickLeave;
+        weeklyOffDays += m.weeklyOff;
+        holidayDays += m.holiday;
+      }
+
+      return {
+        employeeId: emp.id,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        position: emp.position,
+        scheduledDays: emp.schedules.length,
+        workingDays,
+        workUnits,
+        annualLeaveDays,
+        compOffDays,
+        unpaidLeaveDays,
+        sickLeaveDays,
+        weeklyOffDays,
+        holidayDays,
+        lunches,
+        dinners,
+      };
+    });
+
+    const extraLunches = dept.extraLunchPerDay * activeDatesInDept.size;
+    const extraDinners = dept.extraDinnerPerDay * activeDatesInDept.size;
+
+    const totals = empRows.reduce(
+      (acc, r) => ({
+        workingDays: acc.workingDays + r.workingDays,
+        workUnits: acc.workUnits + r.workUnits,
+        annualLeaveDays: acc.annualLeaveDays + r.annualLeaveDays,
+        compOffDays: acc.compOffDays + r.compOffDays,
+        unpaidLeaveDays: acc.unpaidLeaveDays + r.unpaidLeaveDays,
+        sickLeaveDays: acc.sickLeaveDays + r.sickLeaveDays,
+        weeklyOffDays: acc.weeklyOffDays + r.weeklyOffDays,
+        holidayDays: acc.holidayDays + r.holidayDays,
+        lunches: acc.lunches + r.lunches,
+        dinners: acc.dinners + r.dinners,
+      }),
+      {
+        workingDays: 0,
+        workUnits: 0,
+        annualLeaveDays: 0,
+        compOffDays: 0,
+        unpaidLeaveDays: 0,
+        sickLeaveDays: 0,
+        weeklyOffDays: 0,
+        holidayDays: 0,
+        lunches: extraLunches,
+        dinners: extraDinners,
+      }
+    );
+
+    return {
+      departmentId: dept.id,
+      code: dept.code,
+      name: dept.name,
+      employeeCount: dept.employees.length,
+      extraLunches,
+      extraDinners,
+      totals,
+      employees: empRows,
+    };
+  });
+
+  const companyTotals = deptSummaries.reduce(
+    (acc, d) => ({
+      employeeCount: acc.employeeCount + d.employeeCount,
+      workingDays: acc.workingDays + d.totals.workingDays,
+      workUnits: acc.workUnits + d.totals.workUnits,
+      annualLeaveDays: acc.annualLeaveDays + d.totals.annualLeaveDays,
+      compOffDays: acc.compOffDays + d.totals.compOffDays,
+      unpaidLeaveDays: acc.unpaidLeaveDays + d.totals.unpaidLeaveDays,
+      sickLeaveDays: acc.sickLeaveDays + d.totals.sickLeaveDays,
+      weeklyOffDays: acc.weeklyOffDays + d.totals.weeklyOffDays,
+      holidayDays: acc.holidayDays + d.totals.holidayDays,
+      lunches: acc.lunches + d.totals.lunches,
+      dinners: acc.dinners + d.totals.dinners,
+    }),
+    {
+      employeeCount: 0,
+      workingDays: 0,
+      workUnits: 0,
+      annualLeaveDays: 0,
+      compOffDays: 0,
+      unpaidLeaveDays: 0,
+      sickLeaveDays: 0,
+      weeklyOffDays: 0,
+      holidayDays: 0,
+      lunches: 0,
+      dinners: 0,
+    }
+  );
+
+  return {
+    year: params.year,
+    month: params.month,
+    startDate: startStr,
+    endDate: endStr,
+    daysInMonth,
+    departments: deptSummaries,
+    companyTotals,
+  };
+}
+
+router.get(
+  '/monthly',
+  asyncHandler(async (req, res) => {
+    const year = Number(req.query.year) || 2027;
+    const month = Number(req.query.month) || 1;
+    const requestedDeptId =
+      typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
+    const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
+
+    const report = await computeMonthlyReport({ year, month, departmentId: scopedDeptId });
+    res.json({ success: true, data: report });
+  })
+);
+
+router.get(
+  '/monthly/export',
+  asyncHandler(async (req, res) => {
+    const year = Number(req.query.year) || 2027;
+    const month = Number(req.query.month) || 1;
+    const requestedDeptId =
+      typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
+    const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
+
+    const report = await computeMonthlyReport({ year, month, departmentId: scopedDeptId });
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(`Tháng ${pad2(month)}.${year}`, {
+      pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+    });
+
+    ws.columns = [
+      { width: 6 },
+      { width: 11 },
+      { width: 25 },
+      { width: 15 },
+      { width: 24 },
+      { width: 11 },
+      { width: 11 },
+      { width: 10 },
+      { width: 10 },
+      { width: 10 },
+      { width: 10 },
+      { width: 10 },
+      { width: 10 },
+      { width: 11 },
+      { width: 11 },
+    ];
+
+    const border: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFD4D4D8' } },
+      left: { style: 'thin', color: { argb: 'FFD4D4D8' } },
+      bottom: { style: 'thin', color: { argb: 'FFD4D4D8' } },
+      right: { style: 'thin', color: { argb: 'FFD4D4D8' } },
+    };
+
+    ws.mergeCells('A1:O1');
+    ws.getCell('A1').value = `BẢNG TỔNG HỢP CÔNG & SUẤT ĂN THÁNG ${pad2(month)}/${year}`;
+    ws.getCell('A1').font = { name: 'Arial', size: 13, bold: true };
+    ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const headers = [
+      'STT',
+      'MÃ NV',
+      'HỌ VÀ TÊN',
+      'BỘ PHẬN',
+      'CHỨC VỤ',
+      'CÔNG (NGÀY)',
+      'SỐ CA',
+      'PHÉP (NP)',
+      'NGHỈ BÙ',
+      'K.LƯƠNG',
+      'ỐM/CĐ',
+      'NGHỈ TUẦN',
+      'NGHỈ LỄ',
+      'BỮA TRƯA',
+      'BỮA TỐI',
+    ];
+    const hRow = ws.getRow(3);
+    hRow.height = 24;
+    headers.forEach((h, i) => {
+      const c = hRow.getCell(i + 1);
+      c.value = h;
+      c.font = { name: 'Arial', size: 10, bold: true };
+      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F4F5' } };
+      c.border = border;
+    });
+
+    let rIdx = 4;
+    const deptTotalRows: number[] = [];
+
+    for (const dept of report.departments) {
+      if (dept.employees.length === 0) continue;
+      const startR = rIdx;
+      dept.employees.forEach((emp, idx) => {
+        const row = ws.getRow(rIdx);
+        row.height = 19;
+        const vals = [
+          idx + 1,
+          emp.employeeCode,
+          emp.fullName,
+          dept.code,
+          emp.position,
+          emp.workUnits,
+          emp.workingDays,
+          emp.annualLeaveDays,
+          emp.compOffDays,
+          emp.unpaidLeaveDays,
+          emp.sickLeaveDays,
+          emp.weeklyOffDays,
+          emp.holidayDays,
+          emp.lunches,
+          emp.dinners,
+        ];
+        vals.forEach((v, cIdx) => {
+          const cell = row.getCell(cIdx + 1);
+          cell.value = v;
+          cell.font = { name: 'Arial', size: 10 };
+          cell.border = border;
+          cell.alignment = {
+            horizontal: cIdx === 2 || cIdx === 4 ? 'left' : 'center',
+            vertical: 'middle',
+          };
+        });
+        rIdx++;
+      });
+      const endR = rIdx - 1;
+
+      // Department total row with live SUM formulas
+      ws.mergeCells(`A${rIdx}:E${rIdx}`);
+      const dRow = ws.getRow(rIdx);
+      dRow.height = 20;
+      dRow.getCell(1).value = `CỘNG ${dept.code} (${dept.employeeCount} NV)`;
+
+      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O'];
+      numCols.forEach((colLetter, idx) => {
+        const c = dRow.getCell(6 + idx);
+        let extra = 0;
+        if (colLetter === 'N') extra = dept.extraLunches;
+        if (colLetter === 'O') extra = dept.extraDinners;
+        c.value = {
+          formula: extra > 0 ? `SUM(${colLetter}${startR}:${colLetter}${endR})+${extra}` : `SUM(${colLetter}${startR}:${colLetter}${endR})`,
+        };
+      });
+
+      for (let c = 1; c <= 15; c++) {
+        const cell = dRow.getCell(c);
+        cell.font = { name: 'Arial', size: 10, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFAFAFA' } };
+        cell.border = border;
+        cell.alignment = { horizontal: c === 1 ? 'left' : 'center', vertical: 'middle' };
+      }
+
+      deptTotalRows.push(rIdx);
+      rIdx++;
+    }
+
+    if (deptTotalRows.length > 1) {
+      ws.mergeCells(`A${rIdx}:E${rIdx}`);
+      const gRow = ws.getRow(rIdx);
+      gRow.height = 22;
+      gRow.getCell(1).value = 'TỔNG CỘNG TOÀN CÔNG TY';
+      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O'];
+      numCols.forEach((colLetter, idx) => {
+        gRow.getCell(6 + idx).value = {
+          formula: deptTotalRows.map((tr) => `${colLetter}${tr}`).join('+'),
+        };
+      });
+      for (let c = 1; c <= 15; c++) {
+        const cell = gRow.getCell(c);
+        cell.font = { name: 'Arial', size: 10, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE4E4E7' } };
+        cell.border = border;
+        cell.alignment = { horizontal: c === 1 ? 'left' : 'center', vertical: 'middle' };
+      }
+    }
+
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+    const filename = `BAO_CAO_THANG_${pad2(month)}_${year}.xlsx`;
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buf);
+  })
+);
+
+router.get(
+  '/backup',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const year = Number(req.query.year) || 2027;
+    const startDate = parseYMD(`${year - 1}-12-28`);
+    const endDate = parseYMD(`${year + 1}-01-03`);
+
+    const [departments, shiftRules, employees, schedules, weeklyMetas, weekLocks] =
+      await Promise.all([
+        prisma.department.findMany({ orderBy: { sortOrder: 'asc' } }),
+        prisma.departmentShiftRule.findMany({ orderBy: { sortOrder: 'asc' } }),
+        prisma.employee.findMany({ orderBy: [{ departmentId: 'asc' }, { sortOrder: 'asc' }] }),
+        prisma.dailySchedule.findMany({
+          where: { workDate: { gte: startDate, lte: endDate } },
+        }),
+        prisma.weeklyEmployeeMeta.findMany({ where: { year } }),
+        prisma.weekDepartmentLock.findMany({ where: { year } }),
+      ]);
+
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      year,
+      counts: {
+        departments: departments.length,
+        shiftRules: shiftRules.length,
+        employees: employees.length,
+        schedules: schedules.length,
+        weeklyMetas: weeklyMetas.length,
+        weekLocks: weekLocks.length,
+      },
+      data: {
+        departments,
+        shiftRules,
+        employees,
+        schedules,
+        weeklyMetas,
+        weekLocks,
+      },
+    };
+
+    const json = JSON.stringify(payload, null, 2);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="HRM_BACKUP_${year}_${new Date().toISOString().slice(0, 10)}.json"`
+    );
+    res.send(json);
+  })
+);
+
+export const reportsRouter = router;
