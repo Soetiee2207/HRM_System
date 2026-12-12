@@ -11,6 +11,7 @@ import { BackupRestoreModal } from '@/components/backup/BackupRestoreModal';
 export function ReportsPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
+  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
 
   const [month, setMonth] = useState<number>(1);
   const [departmentId, setDepartmentId] = useState<string>('');
@@ -106,7 +107,7 @@ export function ReportsPage() {
             ))}
           </Select>
 
-          {isAdmin && (
+          {isAdminOrHR && (
             <Select
               value={departmentId}
               onChange={(e) => setDepartmentId(e.target.value)}

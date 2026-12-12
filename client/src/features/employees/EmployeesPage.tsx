@@ -27,6 +27,7 @@ const EMPTY_FORM = {
   nationalId: '',
   address: '',
   joinDate: new Date().toISOString().slice(0, 10),
+  contractDate: '',
   employmentType: 'FULL_TIME' as EmploymentType,
   status: 'ACTIVE' as EmployeeStatus,
   includeInLunch: true,
@@ -44,6 +45,7 @@ const EMPTY_FORM = {
 export function EmployeesPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
+  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
   const queryClient = useQueryClient();
 
   const [deptFilter, setDeptFilter] = useState('');
@@ -91,6 +93,7 @@ export function EmployeesPage() {
         nationalId: form.nationalId || null,
         address: form.address || null,
         joinDate: form.joinDate || null,
+        contractDate: form.contractDate || null,
         employmentType: form.employmentType,
         status: form.status,
         includeInLunch: form.includeInLunch,
@@ -156,7 +159,7 @@ export function EmployeesPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
-  const canReorder = Boolean(isAdmin && deptFilter && !statusFilter && !search.trim());
+  const canReorder = Boolean(isAdminOrHR && deptFilter && !statusFilter && !search.trim());
 
   const moveEmployee = (idx: number, delta: -1 | 1) => {
     const targetIdx = idx + delta;
@@ -193,6 +196,7 @@ export function EmployeesPage() {
       nationalId: emp.nationalId ?? '',
       address: emp.address ?? '',
       joinDate: emp.joinDate ? emp.joinDate.slice(0, 10) : '',
+      contractDate: emp.contractDate ? emp.contractDate.slice(0, 10) : '',
       employmentType: emp.employmentType,
       status: emp.status,
       includeInLunch: emp.includeInLunch,
@@ -213,14 +217,14 @@ export function EmployeesPage() {
             Quản lý Hồ sơ Nhân sự
           </h1>
           <p className="text-xs text-zinc-500">
-            {isAdmin
+            {isAdminOrHR
               ? `Danh sách toàn bộ nhân sự công ty (${employees.length} hồ sơ).`
               : `Danh sách nhân sự thuộc ${user?.department?.code ?? 'bộ phận của bạn'} (${employees.length} hồ sơ).`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && (
+          {isAdminOrHR && (
             <Select
               value={deptFilter}
               onChange={(e) => setDeptFilter(e.target.value)}
@@ -254,7 +258,7 @@ export function EmployeesPage() {
               className="h-8 w-48 pl-8 text-xs"
             />
           </div>
-          {isAdmin && (
+          {isAdminOrHR && (
             <Button size="sm" onClick={openCreate}>
               <Plus className="h-3.5 w-3.5" />
               <span>Thêm nhân sự</span>
@@ -275,19 +279,19 @@ export function EmployeesPage() {
                 <th className="px-3 py-2.5">Liên hệ</th>
                 <th className="px-3 py-2.5 text-center">Suất ăn</th>
                 <th className="px-3 py-2.5 text-center">Trạng thái</th>
-                {isAdmin && <th className="px-3 py-2.5 text-right">Thao tác</th>}
+                {isAdminOrHR && <th className="px-3 py-2.5 text-right">Thao tác</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-200">
               {isLoading ? (
                 <tr>
-                  <td colSpan={isAdmin ? 8 : 7} className="px-4 py-8 text-center text-xs text-zinc-500">
+                  <td colSpan={isAdminOrHR ? 8 : 7} className="px-4 py-8 text-center text-xs text-zinc-500">
                     Đang tải danh sách nhân sự...
                   </td>
                 </tr>
               ) : employees.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 8 : 7} className="px-4 py-8 text-center text-xs text-zinc-500">
+                  <td colSpan={isAdminOrHR ? 8 : 7} className="px-4 py-8 text-center text-xs text-zinc-500">
                     Không tìm thấy nhân sự phù hợp.
                   </td>
                 </tr>
@@ -332,7 +336,7 @@ export function EmployeesPage() {
                       <td className="px-3 py-2 text-center">
                         <Badge tone={st.tone}>{st.label}</Badge>
                       </td>
-                      {isAdmin && (
+                      {isAdminOrHR && (
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
                             {canReorder && (
@@ -511,13 +515,21 @@ export function EmployeesPage() {
             <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Ngày vào làm</Label>
               <Input
                 type="date"
                 value={form.joinDate}
                 onChange={(e) => setForm({ ...form, joinDate: e.target.value })}
+              />
+            </div>
+            <div>
+              <Label>Ngày ký HĐLĐ (Tính thâm niên)</Label>
+              <Input
+                type="date"
+                value={form.contractDate}
+                onChange={(e) => setForm({ ...form, contractDate: e.target.value })}
               />
             </div>
             <div>
@@ -651,23 +663,25 @@ export function EmployeesPage() {
                 <span>Chuyển Đã nghỉ việc</span>
               </Button>
             )}
-            <Button
-              variant="danger"
-              disabled={deleteMutation.isPending}
-              onClick={() => {
-                if (
-                  deleteTarget &&
-                  window.confirm(
-                    `Xóa VĨNH VIỄN ${deleteTarget.fullName} sẽ xóa toàn bộ lịch làm việc của nhân sự này. Tiếp tục?`
-                  )
-                ) {
-                  deleteMutation.mutate({ id: deleteTarget.id, hard: true });
-                }
-              }}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Xóa vĩnh viễn</span>
-            </Button>
+            {isAdmin && (
+              <Button
+                variant="danger"
+                disabled={deleteMutation.isPending}
+                onClick={() => {
+                  if (
+                    deleteTarget &&
+                    window.confirm(
+                      `Xóa VĨNH VIỄN ${deleteTarget.fullName} sẽ xóa toàn bộ lịch làm việc của nhân sự này. Tiếp tục?`
+                    )
+                  ) {
+                    deleteMutation.mutate({ id: deleteTarget.id, hard: true });
+                  }
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Xóa vĩnh viễn</span>
+              </Button>
+            )}
           </div>
         </div>
       </Modal>

@@ -103,10 +103,18 @@ async function seed() {
     managerUsersToCreate.push({
       email: def.email,
       passwordHash: managerPasswordHash,
-      fullName: def.managerName,
-      role: 'DEPARTMENT_MANAGER',
+      fullName: def.code === 'BP.HCNS' ? 'Quản lý Phòng HCNS' : def.managerName,
+      role: def.code === 'BP.HCNS' ? 'HR_MANAGER' : 'DEPARTMENT_MANAGER',
       departmentId: dept.id,
       isActive: true,
+    });
+  }
+
+  const hcnsDept = deptByCode.get('BP.HCNS');
+  if (hcnsDept) {
+    await prisma.user.updateMany({
+      where: { email: 'hcns@damvacgolf.vn' },
+      data: { role: 'HR_MANAGER', departmentId: hcnsDept.id },
     });
   }
 
@@ -239,6 +247,7 @@ async function seed() {
     status: 'ACTIVE',
     employmentType: 'FULL_TIME',
     joinDate: parseYMD('2026-01-01'),
+    contractDate: parseYMD('2026-01-01'),
   }));
 
   for (const chunk of chunkArray(employeeCreateData, 500)) {

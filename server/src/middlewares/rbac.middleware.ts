@@ -1,5 +1,22 @@
 import { Request, Response, NextFunction } from 'express';
+import { Role } from '@prisma/client';
 import { Errors } from '../utils/errors';
+
+export function isAdminOrHR(role?: Role | null): boolean {
+  return role === 'ADMIN' || role === 'HR_MANAGER';
+}
+
+export function requireRoles(...roles: Role[]) {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return next(Errors.unauthorized());
+    }
+    if (!roles.includes(req.user.role)) {
+      return next(Errors.forbiddenRole('Bạn không có quyền thực hiện thao tác này.'));
+    }
+    return next();
+  };
+}
 
 export function requireAdmin(req: Request, _res: Response, next: NextFunction) {
   if (!req.user) {
@@ -11,9 +28,11 @@ export function requireAdmin(req: Request, _res: Response, next: NextFunction) {
   return next();
 }
 
+export const requireAdminOrHR = requireRoles('ADMIN', 'HR_MANAGER');
+
 /**
  * Resolve department scope for any query:
- * - ADMIN: may pass optional requestedDepartmentId (or undefined for all departments)
+ * - ADMIN / HR_MANAGER: may pass optional requestedDepartmentId (or undefined for all departments)
  * - DEPARTMENT_MANAGER: strictly locked to req.user.departmentId
  */
 export function resolveScopedDepartmentId(
@@ -22,7 +41,7 @@ export function resolveScopedDepartmentId(
 ): string | undefined {
   if (!req.user) throw Errors.unauthorized();
 
-  if (req.user.role === 'ADMIN') {
+  if (isAdminOrHR(req.user.role)) {
     return requestedDepartmentId || undefined;
   }
 

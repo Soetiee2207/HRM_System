@@ -11,6 +11,7 @@ datasource db {
 
 enum Role {
   ADMIN
+  HR_MANAGER
   DEPARTMENT_MANAGER
 }
 
@@ -56,6 +57,15 @@ enum AuditAction {
   ROW_FILL
   BULK_FILL
   EXCEL_IMPORT
+  LEAVE_APPROVED
+}
+
+enum LeaveRequestStatus {
+  PENDING_DEPT_MANAGER
+  PENDING_HR
+  APPROVED
+  REJECTED
+  CANCELLED
 }
 
 model Department {
@@ -70,10 +80,11 @@ model Department {
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
-  employees  Employee[]
-  managers   User[]
-  shiftRules DepartmentShiftRule[]
-  weekLocks  WeekDepartmentLock[]
+  employees     Employee[]
+  managers      User[]
+  shiftRules    DepartmentShiftRule[]
+  weekLocks     WeekDepartmentLock[]
+  leaveRequests LeaveRequest[]
 
   @@index([sortOrder])
   @@map("departments")
@@ -113,11 +124,15 @@ model User {
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
-  department     Department?          @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  employee       Employee?            @relation(fields: [employeeId], references: [id], onDelete: SetNull)
-  updatedEntries DailySchedule[]      @relation("ScheduleUpdatedBy")
-  auditLogs      ScheduleAuditLog[]   @relation("AuditChangedBy")
-  weekLocks      WeekDepartmentLock[] @relation("WeekLockUpdatedBy")
+  department             Department?                 @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  employee               Employee?                   @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  updatedEntries         DailySchedule[]             @relation("ScheduleUpdatedBy")
+  auditLogs              ScheduleAuditLog[]          @relation("AuditChangedBy")
+  weekLocks              WeekDepartmentLock[]        @relation("WeekLockUpdatedBy")
+  requestedLeaveRequests LeaveRequest[]              @relation("LeaveRequestedBy")
+  deptReviewedLeaves     LeaveRequest[]              @relation("LeaveDeptReviewedBy")
+  hrReviewedLeaves       LeaveRequest[]              @relation("LeaveHrReviewedBy")
+  updatedLeaveConfigs    EmployeeAnnualLeaveConfig[] @relation("LeaveConfigUpdatedBy")
 
   @@index([departmentId])
   @@map("users")
@@ -137,6 +152,7 @@ model Employee {
   nationalId         String?        @map("national_id") @db.VarChar(30)
   address            String?        @db.Text
   joinDate           DateTime       @default(now()) @map("join_date") @db.Date
+  contractDate       DateTime?      @map("contract_date") @db.Date
   resignDate         DateTime?      @map("resign_date") @db.Date
   employmentType     EmploymentType @default(FULL_TIME) @map("employment_type")
   status             EmployeeStatus @default(ACTIVE)
@@ -149,11 +165,13 @@ model Employee {
   createdAt          DateTime       @default(now()) @map("created_at")
   updatedAt          DateTime       @updatedAt @map("updated_at")
 
-  department  Department           @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  user        User?
-  schedules   DailySchedule[]
-  weeklyMetas WeeklyEmployeeMeta[]
-  auditLogs   ScheduleAuditLog[]
+  department         Department                  @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  user               User?
+  schedules          DailySchedule[]
+  weeklyMetas        WeeklyEmployeeMeta[]
+  auditLogs          ScheduleAuditLog[]
+  leaveRequests      LeaveRequest[]
+  annualLeaveConfigs EmployeeAnnualLeaveConfig[]
 
   @@index([departmentId, sortOrder])
   @@index([status])
@@ -243,4 +261,61 @@ model WeekDepartmentLock {
   @@unique([year, weekNumber, departmentId], name: "uq_year_week_dept_lock")
   @@index([year, weekNumber])
   @@map("week_department_locks")
+}
+
+model LeaveRequest {
+  id                 String             @id @default(uuid()) @db.Uuid
+  employeeId         String             @map("employee_id") @db.Uuid
+  departmentId       String             @map("department_id") @db.Uuid
+  workDate           DateTime           @map("work_date") @db.Date
+  year               Int                @default(2027)
+  weekNumber         Int                @map("week_number")
+  requestedShiftCode String             @map("requested_shift_code") @db.VarChar(40)
+  previousShiftCode  String?            @map("previous_shift_code") @db.VarChar(40)
+  reason             String             @db.Text
+  status             LeaveRequestStatus @default(PENDING_DEPT_MANAGER)
+
+  requestedById    String    @map("requested_by_id") @db.Uuid
+  deptReviewedById String?   @map("dept_reviewed_by_id") @db.Uuid
+  deptReviewedAt   DateTime? @map("dept_reviewed_at")
+  deptReviewNote   String?   @map("dept_review_note") @db.VarChar(255)
+
+  hrReviewedById String?   @map("hr_reviewed_by_id") @db.Uuid
+  hrReviewedAt   DateTime? @map("hr_reviewed_at")
+  hrReviewNote   String?   @map("hr_review_note") @db.VarChar(255)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  employee       Employee   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  department     Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  requestedBy    User       @relation("LeaveRequestedBy", fields: [requestedById], references: [id], onDelete: Restrict)
+  deptReviewedBy User?      @relation("LeaveDeptReviewedBy", fields: [deptReviewedById], references: [id], onDelete: SetNull)
+  hrReviewedBy   User?      @relation("LeaveHrReviewedBy", fields: [hrReviewedById], references: [id], onDelete: SetNull)
+
+  @@index([departmentId, status])
+  @@index([status, workDate])
+  @@index([employeeId, workDate])
+  @@map("leave_requests")
+}
+
+model EmployeeAnnualLeaveConfig {
+  id                    String   @id @default(uuid()) @db.Uuid
+  employeeId            String   @map("employee_id") @db.Uuid
+  year                  Int      @default(2027)
+  annualEntitlement     Decimal  @default(12.0) @map("annual_entitlement") @db.Decimal(4, 1)
+  seniorityDaysOverride Decimal? @map("seniority_days_override") @db.Decimal(4, 1)
+  carryOverDays         Decimal  @default(0.0) @map("carry_over_days") @db.Decimal(3, 1)
+  carryOverExpiryDate   DateTime @map("carry_over_expiry_date") @db.Date
+  notes                 String?  @db.VarChar(255)
+  updatedById           String?  @map("updated_by_id") @db.Uuid
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  employee  Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  updatedBy User?    @relation("LeaveConfigUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([employeeId, year], name: "uq_employee_leave_year")
+  @@index([year])
+  @@map("employee_annual_leave_configs")
 }

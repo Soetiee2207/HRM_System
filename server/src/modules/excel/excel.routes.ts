@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdmin, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { getActiveWeekNumber, getTodayVN } from '../../utils/week2027.util';
@@ -42,7 +42,7 @@ router.get(
 
 router.post(
   '/import',
-  requireAdmin,
+  requireAdminOrHR,
   upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) {

@@ -95,6 +95,26 @@ export function mapLegacyOffCode(rawCode: string | null | undefined): string {
   return normalized;
 }
 
+export function isWeeklyOffCode(rawCode: string | null | undefined): boolean {
+  return normalizeShiftCode(rawCode).toUpperCase() === 'NT';
+}
+
+export function isOffShiftCode(rawCode: string | null | undefined): boolean {
+  const upper = normalizeShiftCode(rawCode).toUpperCase();
+  if (!upper) return false;
+  if (upper === 'CT') return false;
+  if (OFF_CODE_CATEGORIES[upper]) return true;
+  if (/^NB[-\s]?\d+(\.\d+)?$/i.test(upper)) return true;
+  return false;
+}
+
+export function requiresLeaveApprovalCode(rawCode: string | null | undefined): boolean {
+  const upper = normalizeShiftCode(rawCode).toUpperCase();
+  if (!upper) return false;
+  if (upper === 'NT') return false;
+  return isOffShiftCode(upper);
+}
+
 const OFF_CODE_CATEGORIES: Record<string, ShiftCategory> = {
   // Bộ 11 ký hiệu nghỉ chuẩn
   NT: 'WEEKLY_OFF',

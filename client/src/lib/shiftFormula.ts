@@ -71,6 +71,24 @@ const OFF_SET = new Set([
   'CD',
 ]);
 
+export function isWeeklyOffCodeClient(rawCode: string | null | undefined): boolean {
+  return normalizeShiftCode(rawCode).toUpperCase() === 'NT';
+}
+
+export function isOffShiftCodeClient(rawCode: string | null | undefined): boolean {
+  const upper = normalizeShiftCode(rawCode).toUpperCase();
+  if (!upper) return false;
+  if (upper === 'CT') return false;
+  return OFF_SET.has(upper) || /^NB[-\s]?\d+(\.\d+)?$/i.test(upper);
+}
+
+export function requiresLeaveApprovalClient(rawCode: string | null | undefined): boolean {
+  const upper = normalizeShiftCode(rawCode).toUpperCase();
+  if (!upper) return false;
+  if (upper === 'NT') return false;
+  return isOffShiftCodeClient(upper);
+}
+
 /**
  * Đánh giá tức thì mã ca ở Frontend (đồng bộ 100% với server/src/utils/shiftFormula.util.ts)
  * để Optimistic UI nhảy số ĐI LÀM / BỮA TRƯA / BỮA TỐI trong 0ms.

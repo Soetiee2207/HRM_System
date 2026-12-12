@@ -15,7 +15,7 @@ const createUserSchema = z.object({
   email: z.string().email('Email không hợp lệ.'),
   password: z.string().min(6, 'Mật khẩu tối thiểu 6 ký tự.'),
   fullName: z.string().min(2, 'Vui lòng nhập họ và tên.'),
-  role: z.enum(['ADMIN', 'DEPARTMENT_MANAGER']).default('DEPARTMENT_MANAGER'),
+  role: z.enum(['ADMIN', 'HR_MANAGER', 'DEPARTMENT_MANAGER']).default('DEPARTMENT_MANAGER'),
   departmentId: z.string().uuid().nullable().optional(),
   employeeId: z.string().uuid().nullable().optional(),
   isActive: z.boolean().optional().default(true),
@@ -23,7 +23,7 @@ const createUserSchema = z.object({
 
 const updateUserSchema = z.object({
   fullName: z.string().min(2).optional(),
-  role: z.enum(['ADMIN', 'DEPARTMENT_MANAGER']).optional(),
+  role: z.enum(['ADMIN', 'HR_MANAGER', 'DEPARTMENT_MANAGER']).optional(),
   departmentId: z.string().uuid().nullable().optional(),
   employeeId: z.string().uuid().nullable().optional(),
   isActive: z.boolean().optional(),
@@ -43,7 +43,7 @@ router.get(
     const users = await prisma.user.findMany({
       where: {
         ...(departmentId ? { departmentId } : {}),
-        ...(role === 'ADMIN' || role === 'DEPARTMENT_MANAGER' ? { role } : {}),
+        ...(role === 'ADMIN' || role === 'HR_MANAGER' || role === 'DEPARTMENT_MANAGER' ? { role } : {}),
         ...(search
           ? {
               OR: [

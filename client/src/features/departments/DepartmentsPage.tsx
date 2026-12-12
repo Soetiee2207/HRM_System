@@ -3,10 +3,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Pencil, Trash2, SlidersHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
+import { useAuth } from '@/stores/auth.context';
 import type { Department, ShiftCategory, ShiftRule } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
 
 export function DepartmentsPage() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
   const queryClient = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Department | null>(null);
@@ -123,10 +126,12 @@ export function DepartmentsPage() {
             Quản lý danh mục bộ phận theo đúng thứ tự bảng tổng và cấu hình công thức tính Đi làm, Bữa trưa, Bữa tối.
           </p>
         </div>
-        <Button size="sm" onClick={openCreate}>
-          <Plus className="h-3.5 w-3.5" />
-          <span>Thêm bộ phận</span>
-        </Button>
+        {isAdmin && (
+          <Button size="sm" onClick={openCreate}>
+            <Plus className="h-3.5 w-3.5" />
+            <span>Thêm bộ phận</span>
+          </Button>
+        )}
       </header>
 
       <div className="flex-1 overflow-auto p-6">
@@ -191,19 +196,21 @@ export function DepartmentsPage() {
                         <Button variant="ghost" size="icon" onClick={() => openEdit(d)} title="Sửa">
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="text-zinc-500 hover:text-red-600"
-                          onClick={() => {
-                            if (window.confirm(`Xác nhận xóa bộ phận ${d.code}?`)) {
-                              deleteMutation.mutate(d.id);
-                            }
-                          }}
-                          title="Xóa"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        {isAdmin && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="text-zinc-500 hover:text-red-600"
+                            onClick={() => {
+                              if (window.confirm(`Xác nhận xóa bộ phận ${d.code}?`)) {
+                                deleteMutation.mutate(d.id);
+                              }
+                            }}
+                            title="Xóa"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -232,6 +239,7 @@ export function DepartmentsPage() {
               <Label>Mã bộ phận (giống cột B Excel)</Label>
               <Input
                 required
+                disabled={Boolean(editing && !isAdmin)}
                 value={form.code}
                 onChange={(e) => setForm({ ...form, code: e.target.value })}
                 placeholder="BP.HCNS"
@@ -242,6 +250,7 @@ export function DepartmentsPage() {
               <Input
                 type="number"
                 min={0}
+                disabled={Boolean(editing && !isAdmin)}
                 value={form.sortOrder}
                 onChange={(e) => setForm({ ...form, sortOrder: Number(e.target.value) })}
               />
@@ -251,6 +260,7 @@ export function DepartmentsPage() {
             <Label>Tên bộ phận</Label>
             <Input
               required
+              disabled={Boolean(editing && !isAdmin)}
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               placeholder="Bộ phận Hành chính - Nhân sự"

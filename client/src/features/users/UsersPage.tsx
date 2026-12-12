@@ -158,16 +158,20 @@ export function UsersPage() {
                     <td className="px-3 py-2.5">
                       {u.role === 'ADMIN' ? (
                         <Badge tone="dark">Admin</Badge>
+                      ) : u.role === 'HR_MANAGER' ? (
+                        <Badge tone="info">Phòng HCNS</Badge>
                       ) : (
                         <Badge tone="neutral">Quản lý bộ phận</Badge>
                       )}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-zinc-600">
                       {u.role === 'ADMIN'
-                        ? 'Toàn công ty (11 bộ phận)'
-                        : u.department
-                          ? `${u.department.code} — ${u.department.name}`
-                          : 'Chưa gán'}
+                        ? 'Toàn công ty (Admin)'
+                        : u.role === 'HR_MANAGER'
+                          ? `Toàn công ty (${u.department?.code ?? 'HCNS'})`
+                          : u.department
+                            ? `${u.department.code} — ${u.department.name}`
+                            : 'Chưa gán'}
                     </td>
                     <td className="px-3 py-2.5 text-center">
                       <Badge tone={u.isActive ? 'success' : 'danger'}>
@@ -285,14 +289,15 @@ export function UsersPage() {
                 onChange={(e) => setForm({ ...form, role: e.target.value as Role })}
               >
                 <option value="DEPARTMENT_MANAGER">Quản lý Bộ phận</option>
+                <option value="HR_MANAGER">Phòng HCNS (Toàn nhân sự &amp; Duyệt cuối)</option>
                 <option value="ADMIN">Admin toàn hệ thống</option>
               </Select>
             </div>
-            {form.role === 'DEPARTMENT_MANAGER' && (
+            {form.role !== 'ADMIN' && (
               <div>
-                <Label>Bộ phận phụ trách *</Label>
+                <Label>Bộ phận phụ trách {form.role === 'DEPARTMENT_MANAGER' ? '*' : '(Tùy chọn)'}</Label>
                 <Select
-                  required
+                  required={form.role === 'DEPARTMENT_MANAGER'}
                   value={form.departmentId}
                   onChange={(e) => setForm({ ...form, departmentId: e.target.value })}
                 >
@@ -347,14 +352,15 @@ export function UsersPage() {
                 onChange={(e) => setEditForm({ ...editForm, role: e.target.value as Role })}
               >
                 <option value="DEPARTMENT_MANAGER">Quản lý Bộ phận</option>
+                <option value="HR_MANAGER">Phòng HCNS (Toàn nhân sự &amp; Duyệt cuối)</option>
                 <option value="ADMIN">Admin toàn hệ thống</option>
               </Select>
             </div>
-            {editForm.role === 'DEPARTMENT_MANAGER' && (
+            {editForm.role !== 'ADMIN' && (
               <div>
-                <Label>Bộ phận phụ trách *</Label>
+                <Label>Bộ phận phụ trách {editForm.role === 'DEPARTMENT_MANAGER' ? '*' : '(Tùy chọn)'}</Label>
                 <Select
-                  required
+                  required={editForm.role === 'DEPARTMENT_MANAGER'}
                   value={editForm.departmentId}
                   onChange={(e) => setEditForm({ ...editForm, departmentId: e.target.value })}
                 >

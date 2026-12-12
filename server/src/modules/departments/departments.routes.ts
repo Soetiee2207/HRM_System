@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ShiftCategory } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdmin, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { isAdminOrHR, requireAdmin, requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 
@@ -40,7 +40,7 @@ router.get(
   '/',
   asyncHandler(async (req, res) => {
     const scopedDeptId = resolveScopedDepartmentId(req, null);
-    const includeInactive = req.query.includeInactive === 'true' && req.user!.role === 'ADMIN';
+    const includeInactive = req.query.includeInactive === 'true' && isAdminOrHR(req.user!.role);
 
     const departments = await prisma.department.findMany({
       where: {
@@ -87,19 +87,23 @@ router.post(
 
 router.patch(
   '/:id',
-  requireAdmin,
+  requireAdminOrHR,
   asyncHandler(async (req, res) => {
     const body = updateDepartmentSchema.parse(req.body);
+    const isAdmin = req.user!.role === 'ADMIN';
+    if (!isAdmin && (body.code !== undefined || body.isActive !== undefined || body.sortOrder !== undefined)) {
+      throw Errors.forbiddenRole('Chỉ Admin mới có quyền thay đổi mã, thứ tự hoặc trạng thái hoạt động bộ phận.');
+    }
     const updated = await prisma.department.update({
       where: { id: String(req.params.id) },
       data: {
-        ...(body.code !== undefined ? { code: body.code.trim() } : {}),
-        ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+        ...(isAdmin && body.code !== undefined ? { code: body.code.trim() } : {}),
+        ...(isAdmin && body.name !== undefined ? { name: body.name.trim() } : {}),
         ...(body.description !== undefined ? { description: body.description?.trim() || null } : {}),
         ...(body.extraLunchPerDay !== undefined ? { extraLunchPerDay: body.extraLunchPerDay } : {}),
         ...(body.extraDinnerPerDay !== undefined ? { extraDinnerPerDay: body.extraDinnerPerDay } : {}),
-        ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
-        ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+        ...(isAdmin && body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
+        ...(isAdmin && body.isActive !== undefined ? { isActive: body.isActive } : {}),
       },
     });
     res.json({ success: true, data: updated });
@@ -145,7 +149,7 @@ router.get(
 
 router.put(
   '/:id/shift-rules',
-  requireAdmin,
+  requireAdminOrHR,
   asyncHandler(async (req, res) => {
     const deptId = String(req.params.id);
     const { rules } = updateShiftRulesSchema.parse(req.body);

@@ -9,6 +9,7 @@ const ACTION_LABELS: Record<ScheduleAuditLogItem['action'], string> = {
   ROW_FILL: 'Điền hàng',
   BULK_FILL: 'Điền tuần',
   EXCEL_IMPORT: 'Import Excel',
+  LEAVE_APPROVED: 'Duyệt nghỉ',
 };
 
 function formatDateTimeVN(iso: string): string {

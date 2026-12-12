@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import {
+  LayoutDashboard,
   CalendarDays,
+  FileCheck2,
+  CalendarRange,
   BarChart3,
   Building2,
   Users,
@@ -10,17 +14,24 @@ import {
   PanelLeftOpen,
   LogOut,
   KeyRound,
+  Menu,
+  ClipboardList,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/stores/auth.context';
 import { http, getApiErrorMessage } from '@/api/http';
 import { cn } from '@/lib/utils';
 import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
+import { PwaInstallBanner } from '@/components/layout/PwaInstallBanner';
 
 export function AppShell() {
   const { user, logout, isDefaultPassword, clearDefaultPasswordNotice } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+
   const [collapsed, setCollapsed] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [dismissedBanner, setDismissedBanner] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -28,16 +39,47 @@ export function AppShell() {
   const [savingPwd, setSavingPwd] = useState(false);
 
   const isAdmin = user?.role === 'ADMIN';
+  const isHR = user?.role === 'HR_MANAGER';
+  const isAdminOrHR = isAdmin || isHR;
+
+  const { data: leaveBadgeData } = useQuery<{ pendingForMeCount: number }>({
+    queryKey: ['leave-requests-badge', user?.id],
+    queryFn: async () => {
+      const res = await http.get('/leave-requests', { params: { status: 'PENDING_DEPT_MANAGER' } });
+      return res.data.data;
+    },
+    enabled: Boolean(user),
+    staleTime: 30 * 1000,
+    refetchInterval: 60 * 1000,
+  });
+
+  const pendingBadgeCount = leaveBadgeData?.pendingForMeCount ?? 0;
 
   const navItems = [
-    { to: '/schedules', label: 'Lịch chia ca tuần', icon: CalendarDays, visible: true },
-    { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: true },
-    { to: '/departments', label: 'Bộ phận & Công thức', icon: Building2, visible: isAdmin },
-    { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: true },
-    { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, visible: isAdmin },
+    { to: '/dashboard', label: 'Tổng quan', icon: LayoutDashboard, visible: true, badge: 0 },
+    { to: '/schedules', label: 'Lịch chia ca tuần', icon: CalendarDays, visible: true, badge: 0 },
+    {
+      to: '/leave-approvals',
+      label: 'Duyệt lịch nghỉ',
+      icon: FileCheck2,
+      visible: true,
+      badge: pendingBadgeCount,
+    },
+    { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, visible: true, badge: 0 },
+    { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: true, badge: 0 },
+    { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: true, badge: 0 },
+    {
+      to: '/departments',
+      label: 'Bộ phận & Công thức',
+      icon: Building2,
+      visible: isAdminOrHR,
+      badge: 0,
+    },
+    { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, visible: isAdmin, badge: 0 },
   ].filter((item) => item.visible);
 
   const handleLogout = async () => {
+    setMoreOpen(false);
     await logout();
     navigate('/login', { replace: true });
   };
@@ -59,22 +101,28 @@ export function AppShell() {
     }
   };
 
+  const roleBadge = isAdmin ? (
+    <Badge tone="warning">Admin toàn hệ thống</Badge>
+  ) : isHR ? (
+    <Badge tone="success">Phòng HCNS</Badge>
+  ) : (
+    <Badge tone="info">{user?.department?.code ?? 'Bộ phận'}</Badge>
+  );
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-white text-zinc-950 print:h-auto print:w-auto print:overflow-visible">
-      {/* Vibrant Emerald Resort Sidebar */}
+      {/* Desktop Emerald Sidebar */}
       <aside
         className={cn(
-          'flex h-full flex-col border-r border-emerald-900 bg-gradient-to-b from-emerald-950 via-emerald-900 to-teal-950 text-emerald-50 transition-[width] duration-150 shrink-0 print:hidden',
+          'hidden md:flex h-full flex-col border-r border-emerald-900 bg-gradient-to-b from-emerald-950 via-emerald-900 to-teal-950 text-emerald-50 transition-[width] duration-150 shrink-0 print:hidden',
           collapsed ? 'w-14' : 'w-56'
         )}
       >
         <div className="flex h-12 items-center justify-between border-b border-emerald-800/80 px-3">
           {!collapsed && (
             <div className="min-w-0">
-              <div className="truncate text-xs font-bold tracking-wide text-white">
-                ĐẦM VẠC HRM
-              </div>
-              <div className="truncate text-[11px] text-emerald-300">Lịch chia ca 2027</div>
+              <div className="truncate text-xs font-bold tracking-wide text-white">ĐẦM VẠC HRM</div>
+              <div className="truncate text-[11px] text-emerald-300">Ca, Phép &amp; Nhân sự</div>
             </div>
           )}
           <button
@@ -83,11 +131,15 @@ export function AppShell() {
             className="rounded p-1.5 text-emerald-200 hover:bg-emerald-800/70 hover:text-white cursor-pointer"
             title={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
           >
-            {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            {collapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 p-2">
+        <nav className="flex-1 space-y-1 overflow-y-auto p-2">
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -97,7 +149,7 @@ export function AppShell() {
                 title={collapsed ? item.label : undefined}
                 className={({ isActive }) =>
                   cn(
-                    'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
+                    'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
                     isActive
                       ? 'bg-emerald-500 text-white shadow-sm'
                       : 'text-emerald-100/85 hover:bg-emerald-800/60 hover:text-white',
@@ -106,7 +158,17 @@ export function AppShell() {
                 }
               >
                 <Icon className="h-4 w-4 shrink-0 stroke-[1.75]" />
-                {!collapsed && <span className="truncate">{item.label}</span>}
+                {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
+                {item.badge > 0 && (
+                  <span
+                    className={cn(
+                      'rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold leading-none text-zinc-950 tabular-nums',
+                      collapsed && 'absolute top-1 right-1 px-1 text-[9px]'
+                    )}
+                  >
+                    {item.badge}
+                  </span>
+                )}
               </NavLink>
             );
           })}
@@ -117,13 +179,7 @@ export function AppShell() {
             <div className="mb-2 rounded-md border border-emerald-800/80 bg-emerald-900/50 px-2.5 py-2">
               <div className="truncate text-xs font-medium text-white">{user.fullName}</div>
               <div className="truncate text-[11px] text-emerald-200/80">{user.email}</div>
-              <div className="mt-1.5">
-                {isAdmin ? (
-                  <Badge tone="warning">Admin toàn hệ thống</Badge>
-                ) : (
-                  <Badge tone="info">{user.department?.code ?? 'Bộ phận'}</Badge>
-                )}
-              </div>
+              <div className="mt-1.5">{roleBadge}</div>
             </div>
           )}
 
@@ -157,12 +213,40 @@ export function AppShell() {
 
       {/* Main Content Workspace */}
       <main className="flex flex-1 flex-col min-w-0 overflow-hidden bg-white print:overflow-visible">
+        {/* Mobile Top Header */}
+        <div className="flex md:hidden h-12 items-center justify-between border-b border-emerald-900/20 bg-emerald-950 px-3.5 text-white shrink-0 print:hidden">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate text-sm font-bold tracking-wide">ĐẦM VẠC HRM</span>
+            {roleBadge}
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPwdOpen(true)}
+              className="rounded p-1.5 text-emerald-200 hover:bg-emerald-800/70 cursor-pointer"
+              title="Đổi mật khẩu"
+            >
+              <KeyRound className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded p-1.5 text-emerald-200 hover:bg-rose-600/80 cursor-pointer"
+              title="Đăng xuất"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <PwaInstallBanner />
+
         {isDefaultPassword && !dismissedBanner && (
           <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-900 shrink-0 print:hidden">
             <span>
               Tài khoản của bạn đang dùng <strong>mật khẩu mặc định</strong>. Vui lòng đổi mật khẩu mới để đảm bảo an toàn dữ liệu nội bộ.
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setPwdOpen(true)}
@@ -180,8 +264,100 @@ export function AppShell() {
             </div>
           </div>
         )}
+
         <Outlet />
       </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="fixed inset-x-0 bottom-0 z-40 flex md:hidden items-center justify-around border-t border-zinc-200 bg-white/95 px-1 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] backdrop-blur-sm print:hidden">
+        <MobileNavTab
+          to="/dashboard"
+          active={location.pathname === '/dashboard' && !location.search.includes('tab=')}
+          icon={LayoutDashboard}
+          label="Tổng quan"
+        />
+        <MobileNavTab
+          to="/dashboard?tab=off#today-lists"
+          active={location.pathname === '/dashboard' && location.search.includes('tab=')}
+          icon={ClipboardList}
+          label="Hôm nay"
+        />
+        <MobileNavTab
+          to="/leave-approvals"
+          active={location.pathname === '/leave-approvals'}
+          icon={FileCheck2}
+          label="Duyệt nghỉ"
+          badge={pendingBadgeCount}
+        />
+        <MobileNavTab
+          to="/schedules"
+          active={location.pathname === '/schedules'}
+          icon={CalendarDays}
+          label="Lịch tuần"
+        />
+        <button
+          type="button"
+          onClick={() => setMoreOpen(true)}
+          className="flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-medium text-zinc-600 hover:text-emerald-700 cursor-pointer"
+        >
+          <Menu className="h-4 w-4" />
+          <span>Thêm</span>
+        </button>
+      </nav>
+
+      {/* Mobile More Drawer */}
+      {moreOpen && (
+        <div className="fixed inset-0 z-50 md:hidden">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setMoreOpen(false)} />
+          <div className="absolute inset-x-0 bottom-0 rounded-t-2xl bg-white p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl space-y-3">
+            <div className="flex items-center justify-between border-b border-zinc-100 pb-2">
+              <div>
+                <div className="text-sm font-semibold text-zinc-950">{user?.fullName}</div>
+                <div className="text-xs text-zinc-500">{user?.email}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(false)}
+                className="rounded-full p-1.5 text-zinc-500 hover:bg-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, show: true },
+                { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, show: true },
+                { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, show: true },
+                {
+                  to: '/departments',
+                  label: 'Bộ phận & Công thức',
+                  icon: Building2,
+                  show: isAdminOrHR,
+                },
+                { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, show: isAdmin },
+              ]
+                .filter((i) => i.show)
+                .map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.to}
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        navigate(item.to);
+                      }}
+                      className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs font-medium text-zinc-800 hover:border-emerald-400 hover:bg-emerald-50 text-left cursor-pointer"
+                    >
+                      <Icon className="h-4 w-4 text-emerald-700 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
 
       <Modal
         open={pwdOpen}
@@ -222,5 +398,37 @@ export function AppShell() {
         </form>
       </Modal>
     </div>
+  );
+}
+
+function MobileNavTab({
+  to,
+  active,
+  icon: Icon,
+  label,
+  badge = 0,
+}: {
+  to: string;
+  active: boolean;
+  icon: typeof LayoutDashboard;
+  label: string;
+  badge?: number;
+}) {
+  return (
+    <NavLink
+      to={to}
+      className={cn(
+        'relative flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-medium transition-colors',
+        active ? 'text-emerald-700 font-semibold' : 'text-zinc-600'
+      )}
+    >
+      <Icon className="h-4 w-4" />
+      <span className="truncate">{label}</span>
+      {badge > 0 && (
+        <span className="absolute top-0.5 right-3 rounded-full bg-red-600 px-1 text-[9px] font-bold leading-tight text-white tabular-nums">
+          {badge}
+        </span>
+      )}
+    </NavLink>
   );
 }

@@ -37,7 +37,7 @@ test('resolveDepartmentWeekLock handles AUTO_PAST, MANUAL_LOCKED, MANUAL_UNLOCKE
   assert.equal(lockedEarly.lockMode, 'MANUAL_LOCKED');
   assert.equal(lockedEarly.canEdit, false);
 
-  // Admin always has full edit permission
+  // Admin and HR_MANAGER always have full edit permission
   const adminLocked = resolveDepartmentWeekLock({
     week: activeWeek,
     todayYMD: today,
@@ -46,4 +46,13 @@ test('resolveDepartmentWeekLock handles AUTO_PAST, MANUAL_LOCKED, MANUAL_UNLOCKE
   });
   assert.equal(adminLocked.lockMode, 'MANUAL_LOCKED');
   assert.equal(adminLocked.canEdit, true);
+
+  const hrLocked = resolveDepartmentWeekLock({
+    week: pastWeek,
+    todayYMD: today,
+    role: 'HR_MANAGER',
+    lockRecord: { status: 'LOCKED' },
+  });
+  assert.equal(hrLocked.lockMode, 'MANUAL_LOCKED');
+  assert.equal(hrLocked.canEdit, true);
 });

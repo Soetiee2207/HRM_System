@@ -31,7 +31,8 @@ export function resolveDepartmentWeekLock(params: {
   }
 
   const isLockedForManager = lockMode === 'AUTO_PAST' || lockMode === 'MANUAL_LOCKED';
-  const canEdit = params.role === 'ADMIN' ? true : !isLockedForManager;
+  const isPrivileged = params.role === 'ADMIN' || params.role === 'HR_MANAGER';
+  const canEdit = isPrivileged ? true : !isLockedForManager;
 
   return {
     lockMode,

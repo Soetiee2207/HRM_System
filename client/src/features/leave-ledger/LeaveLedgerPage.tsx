@@ -1,0 +1,856 @@
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Download,
+  Upload,
+  Search,
+  RefreshCw,
+  CalendarRange,
+  Settings2,
+  Info,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { http, getApiErrorMessage } from '@/api/http';
+import { useAuth } from '@/stores/auth.context';
+import type {
+  Department,
+  LeaveLedgerMonthSnapshot,
+  LeaveLedgerResponse,
+  LeaveLedgerRow,
+} from '@/types';
+import { getShiftCellTone, isOffShiftCodeClient } from '@/lib/shiftFormula';
+import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { cn } from '@/lib/utils';
+
+function formatNum(v: number) {
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
+}
+
+export function LeaveLedgerPage() {
+  const { user, serverToday } = useAuth();
+  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
+  const queryClient = useQueryClient();
+
+  const defaultYear = 2027;
+  const defaultMonth = serverToday?.startsWith(`${defaultYear}-`)
+    ? Number(serverToday.slice(5, 7))
+    : 1;
+
+  const [year, setYear] = useState<number>(defaultYear);
+  const [month, setMonth] = useState<number>(defaultMonth);
+  const [departmentId, setDepartmentId] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ACTIVE');
+  const [search, setSearch] = useState('');
+  const [summaryMode, setSummaryMode] = useState<'MONTH' | 'YTD'>('MONTH');
+
+  const [detailEmp, setDetailEmp] = useState<LeaveLedgerRow | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [rolloverOpen, setRolloverOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  const { data: departments = [] } = useQuery<Department[]>({
+    queryKey: ['departments-list'],
+    queryFn: async () => {
+      const res = await http.get('/departments');
+      return res.data.data;
+    },
+    enabled: isAdminOrHR,
+  });
+
+  const ledgerQueryKey = ['leave-ledger', year, month, departmentId, statusFilter, search];
+  const { data: ledger, isLoading } = useQuery<LeaveLedgerResponse>({
+    queryKey: ledgerQueryKey,
+    queryFn: async () => {
+      const res = await http.get('/leave-ledger', {
+        params: {
+          year,
+          month,
+          status: statusFilter,
+          ...(departmentId ? { departmentId } : {}),
+          ...(search.trim() ? { search: search.trim() } : {}),
+        },
+      });
+      return res.data.data;
+    },
+  });
+
+  const handleExportExcel = async () => {
+    setExporting(true);
+    try {
+      const res = await http.get('/leave-ledger/export-excel', {
+        params: { year, month, ...(departmentId ? { departmentId } : {}) },
+        responseType: 'blob',
+      });
+      const blob = new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BANG_PHEP_THANG_${String(month).padStart(2, '0')}_${year}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Đã xuất Bảng Phép Tháng ${String(month).padStart(2, '0')}/${year}.`);
+    } catch (err) {
+      toast.error(getApiErrorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const rolloverMutation = useMutation({
+    mutationFn: async () => {
+      const res = await http.post('/leave-ledger/rollover', {
+        fromYear: year,
+        toYear: year + 1,
+      });
+      return res.data.data;
+    },
+    onSuccess: (data) => {
+      toast.success(
+        `Đã chốt chuyển phép tồn cho ${data.updatedCount} nhân sự sang năm ${data.toYear} (tối đa 2 ngày, hạn 31/03/${data.toYear}).`
+      );
+      setRolloverOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const daysArray = useMemo(
+    () => Array.from({ length: ledger?.daysInMonth ?? 31 }, (_, i) => i + 1),
+    [ledger?.daysInMonth]
+  );
+
+  const rows = ledger?.rows ?? [];
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-white">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0">
+        <div>
+          <h1 className="text-base font-semibold tracking-tight text-zinc-950 flex items-center gap-2">
+            <CalendarRange className="h-4 w-4 text-emerald-700" />
+            <span>Bảng Phép Năm {year}</span>
+          </h1>
+          <p className="text-xs text-zinc-500">
+            Trừ theo thứ tự: Phép tồn năm trước (tối đa 2 ngày, hết hạn 31/03) → Thâm niên → Phép năm cộng dồn (1 ngày/tháng).
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Select
+            value={year}
+            onChange={(e) => setYear(Number(e.target.value))}
+            className="h-8 w-24 text-xs"
+          >
+            <option value={2026}>2026</option>
+            <option value={2027}>2027</option>
+          </Select>
+
+          <Select
+            value={month}
+            onChange={(e) => setMonth(Number(e.target.value))}
+            className="h-8 w-32 text-xs"
+          >
+            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+              <option key={m} value={m}>
+                Tháng {String(m).padStart(2, '0')}
+              </option>
+            ))}
+          </Select>
+
+          {isAdminOrHR && (
+            <Select
+              value={departmentId}
+              onChange={(e) => setDepartmentId(e.target.value)}
+              className="h-8 w-40 text-xs"
+            >
+              <option value="">Tất cả bộ phận</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} — {d.name}
+                </option>
+              ))}
+            </Select>
+          )}
+
+          <Select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="h-8 w-32 text-xs"
+          >
+            <option value="ACTIVE">Đang làm việc</option>
+            <option value="MATERNITY_LEAVE">Nghỉ thai sản</option>
+            <option value="RESIGNED">Đã nghỉ việc</option>
+            <option value="ALL">Tất cả</option>
+          </Select>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tên, Mã NV..."
+              className="h-8 w-40 pl-8 text-xs"
+            />
+          </div>
+
+          <div className="inline-flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setSummaryMode('MONTH')}
+              className={cn(
+                'rounded px-2 py-1 font-medium cursor-pointer',
+                summaryMode === 'MONTH' ? 'bg-white text-zinc-950 shadow-2xs' : 'text-zinc-600'
+              )}
+            >
+              Số liệu Tháng {String(month).padStart(2, '0')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSummaryMode('YTD')}
+              className={cn(
+                'rounded px-2 py-1 font-medium cursor-pointer',
+                summaryMode === 'YTD' ? 'bg-white text-zinc-950 shadow-2xs' : 'text-zinc-600'
+              )}
+            >
+              Lũy kế năm
+            </button>
+          </div>
+
+          {isAdminOrHR && (
+            <>
+              <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+                <Upload className="h-3.5 w-3.5" />
+                <span>Import Excel</span>
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setRolloverOpen(true)}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Chốt tồn {year}→{year + 1}</span>
+              </Button>
+            </>
+          )}
+
+          <Button size="sm" disabled={exporting} onClick={handleExportExcel}>
+            <Download className="h-3.5 w-3.5" />
+            <span>{exporting ? 'Đang xuất...' : 'Xuất Excel'}</span>
+          </Button>
+        </div>
+      </header>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 bg-emerald-50/50 px-4 py-1.5 text-[11px] text-slate-600 shrink-0">
+        <div className="flex items-center gap-1.5">
+          <Info className="h-3.5 w-3.5 text-emerald-700" />
+          <span>
+            Hiển thị <strong>{rows.length}</strong> nhân sự · Bấm vào tên nhân viên để xem{' '}
+            <strong>diễn biến 12 tháng</strong> &amp; chỉnh quỹ phép đầu năm.
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span>
+            <strong>TN</strong>: Tổng nghỉ phép
+          </span>
+          <span>·</span>
+          <span>
+            <strong>PC</strong>: Phép còn (Khả dụng đến T{String(month).padStart(2, '0')} / Cả năm)
+          </span>
+          <span>·</span>
+          <span className="text-amber-800">Lưu ý: Phép tồn tự động về 0 sau 31/03/{year}</span>
+        </div>
+      </div>
+
+      {/* Main Grid */}
+      <div className="flex-1 overflow-auto pb-20 md:pb-0">
+        {isLoading ? (
+          <div className="py-12 text-center text-xs text-zinc-500">
+            Đang tổng hợp Bảng Phép Tháng {String(month).padStart(2, '0')}/{year}...
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="py-12 text-center text-xs text-zinc-500">
+            Không có nhân sự phù hợp bộ lọc.
+          </div>
+        ) : (
+          <table className="w-full border-collapse text-[12px]">
+            <thead className="sticky top-0 z-20 border-b border-emerald-200 bg-emerald-50 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+              <tr>
+                <th className="sticky left-0 z-30 w-9 border-r border-zinc-200 bg-emerald-50 px-1.5 py-2 text-center">
+                  TT
+                </th>
+                <th className="sticky left-9 z-30 min-w-[165px] border-r border-zinc-200 bg-emerald-50 px-2.5 py-2 text-left">
+                  Họ và tên
+                </th>
+                <th className="min-w-[70px] border-r border-zinc-200 px-2 py-2 text-center">Mã NV</th>
+                <th className="min-w-[95px] border-r border-zinc-200 px-2 py-2 text-left">Bộ phận</th>
+                <th className="min-w-[82px] border-r border-zinc-200 px-2 py-2 text-center">
+                  HĐLĐ
+                </th>
+                <th className="w-11 border-r border-zinc-200 px-1.5 py-2 text-center">P.Năm</th>
+                <th className="w-11 border-r border-zinc-200 px-1.5 py-2 text-center">Th.Niên</th>
+                <th
+                  className="w-12 border-r border-zinc-200 px-1.5 py-2 text-center"
+                  title={`Phép tồn năm trước (tối đa 2 ngày, hết hạn 31/03/${year})`}
+                >
+                  P.Tồn
+                </th>
+                <th className="w-12 border-r border-zinc-300 bg-emerald-100/80 px-1.5 py-2 text-center text-emerald-950">
+                  Tổng P
+                </th>
+
+                {daysArray.map((d) => (
+                  <th
+                    key={d}
+                    className="min-w-[34px] border-r border-zinc-200 px-0.5 py-2 text-center tabular-nums"
+                  >
+                    {d}
+                  </th>
+                ))}
+
+                <th className="min-w-[42px] border-r border-zinc-200 bg-orange-100/70 px-1.5 py-2 text-center text-orange-950" title="Tổng nghỉ phép (NP/1/2P)">
+                  TN
+                </th>
+                <th className="min-w-[56px] border-r border-zinc-200 bg-emerald-100/80 px-1.5 py-2 text-center text-emerald-950" title="Phép còn lại">
+                  PC
+                </th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NL</th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NBL</th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NT</th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NBT</th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NỐ</th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NCỐ</th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NBH</th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NTS</th>
+                <th className="min-w-[36px] px-1 py-2 text-center">NKL</th>
+              </tr>
+            </thead>
+
+            <tbody className="divide-y divide-zinc-200">
+              {rows.map((row, idx) => {
+                const sm = row.selectedMonthSummary;
+                const metrics =
+                  summaryMode === 'MONTH'
+                    ? {
+                        TN: sm.usedAnnualInMonth,
+                        PC: sm.availableEndOfMonth,
+                        NL: sm.counts.NL,
+                        NBL: sm.counts.NBL,
+                        NT: sm.counts.NT,
+                        NBT: sm.counts.NBT,
+                        NO: sm.counts.NO,
+                        NCO: sm.counts.NCO,
+                        NBH: sm.counts.NBH,
+                        NTS: sm.counts.NTS,
+                        NKL: sm.counts.NKL,
+                      }
+                    : {
+                        TN: row.ytdSummary.TN,
+                        PC: row.ytdSummary.fullYearRemaining,
+                        NL: row.ytdSummary.NL,
+                        NBL: row.ytdSummary.NBL,
+                        NT: row.ytdSummary.NT,
+                        NBT: row.ytdSummary.NBT,
+                        NO: row.ytdSummary.NO,
+                        NCO: row.ytdSummary.NCO,
+                        NBH: row.ytdSummary.NBH,
+                        NTS: row.ytdSummary.NTS,
+                        NKL: row.ytdSummary.NKL,
+                      };
+
+                return (
+                  <tr key={row.employeeId} className="hover:bg-zinc-50/70">
+                    <td className="sticky left-0 z-10 border-r border-zinc-200 bg-white px-1.5 py-1.5 text-center text-[11px] text-zinc-500 tabular-nums">
+                      {idx + 1}
+                    </td>
+                    <td className="sticky left-9 z-10 border-r border-zinc-200 bg-white px-2.5 py-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setDetailEmp(row)}
+                        className="font-medium text-emerald-900 hover:underline text-left cursor-pointer flex items-center gap-1"
+                        title="Xem chi tiết 12 tháng & chỉnh quỹ phép"
+                      >
+                        <span>{row.fullName}</span>
+                        {isAdminOrHR && <Settings2 className="h-3 w-3 text-zinc-400" />}
+                      </button>
+                    </td>
+                    <td className="border-r border-zinc-200 px-2 py-1.5 text-center font-mono text-[11px] text-zinc-600 tabular-nums">
+                      {row.employeeCode}
+                    </td>
+                    <td className="border-r border-zinc-200 px-2 py-1.5 text-[11px] text-zinc-600 whitespace-nowrap">
+                      {row.departmentCode}
+                    </td>
+                    <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-[11px] text-zinc-500 tabular-nums">
+                      {row.contractDate.split('-').reverse().join('/')}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums">
+                      {formatNum(row.config.annualEntitlement)}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums">
+                      {formatNum(row.config.seniorityDays)}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums text-amber-800">
+                      {formatNum(row.config.carryOverDays)}
+                    </td>
+                    <td className="border-r border-zinc-300 bg-emerald-50/60 px-1.5 py-1.5 text-center font-bold text-emerald-950 tabular-nums">
+                      {formatNum(row.config.totalEntitlement)}
+                    </td>
+
+                    {daysArray.map((d) => {
+                      const ymd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                      const entry = row.monthDays[ymd];
+                      const showOff = entry && isOffShiftCodeClient(entry.shiftCode);
+                      return (
+                        <td
+                          key={d}
+                          title={entry ? `${entry.shiftCode}${entry.note ? ` · ${entry.note}` : ''}` : ''}
+                          className={cn(
+                            'border-r border-zinc-200 px-0.5 py-1.5 text-center text-[10px] tabular-nums',
+                            showOff ? getShiftCellTone(entry.shiftCode) : 'text-zinc-300'
+                          )}
+                        >
+                          {showOff ? entry.shiftCode : entry ? '·' : ''}
+                        </td>
+                      );
+                    })}
+
+                    <td className="border-r border-zinc-200 bg-orange-50/40 px-1.5 py-1.5 text-center font-semibold text-orange-900 tabular-nums">
+                      {formatNum(metrics.TN)}
+                    </td>
+                    <td
+                      className={cn(
+                        'border-r border-zinc-200 px-1.5 py-1.5 text-center font-bold tabular-nums',
+                        metrics.PC < 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50/70 text-emerald-900'
+                      )}
+                      title={`Khả dụng đến T${String(month).padStart(2, '0')}: ${formatNum(sm.availableEndOfMonth)} | Còn cả năm: ${formatNum(row.ytdSummary.fullYearRemaining)}`}
+                    >
+                      {formatNum(metrics.PC)}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NL || ''}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NBL || ''}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NT || ''}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NBT || ''}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NO || ''}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NCO || ''}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NBH || ''}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NTS || ''}
+                    </td>
+                    <td className="px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                      {metrics.NKL || ''}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Detail & Config SlideOver */}
+      {detailEmp && (
+        <EmployeeLeaveDetailDrawer
+          row={detailEmp}
+          year={year}
+          canEdit={isAdminOrHR}
+          onClose={() => setDetailEmp(null)}
+          onUpdated={() => queryClient.invalidateQueries({ queryKey: ['leave-ledger'] })}
+        />
+      )}
+
+      {/* Import Excel Modal */}
+      {isAdminOrHR && (
+        <LeaveImportModal
+          open={importOpen}
+          year={year}
+          onClose={() => setImportOpen(false)}
+          onImported={() => queryClient.invalidateQueries({ queryKey: ['leave-ledger'] })}
+        />
+      )}
+
+      {/* Rollover Confirm Modal */}
+      <Modal
+        open={rolloverOpen}
+        onClose={() => setRolloverOpen(false)}
+        title={`Chốt chuyển phép tồn ${year} → ${year + 1}`}
+        description={`Hệ thống sẽ lấy số phép còn lại cuối năm ${year} của từng nhân sự đang hoạt động (giữ tối đa 2 ngày) để nạp thành Phép tồn năm ${year + 1} (hết hạn 31/03/${year + 1}).`}
+      >
+        <div className="space-y-4 text-xs text-zinc-600">
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-amber-900">
+            Lưu ý: Nếu nhân sự còn dư &gt; 2 ngày phép cuối năm {year}, hệ thống chỉ chuyển tối đa{' '}
+            <strong>2.0 ngày</strong> sang năm {year + 1} theo đúng quy chế công ty.
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setRolloverOpen(false)}>
+              Hủy
+            </Button>
+            <Button disabled={rolloverMutation.isPending} onClick={() => rolloverMutation.mutate()}>
+              {rolloverMutation.isPending ? 'Đang chốt tồn...' : `Xác nhận chốt tồn sang ${year + 1}`}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+function EmployeeLeaveDetailDrawer({
+  row,
+  year,
+  canEdit,
+  onClose,
+  onUpdated,
+}: {
+  row: LeaveLedgerRow;
+  year: number;
+  canEdit: boolean;
+  onClose: () => void;
+  onUpdated: () => void;
+}) {
+  const [contractDate, setContractDate] = useState(row.contractDate);
+  const [annualEntitlement, setAnnualEntitlement] = useState(String(row.config.annualEntitlement));
+  const [seniorityOverride, setSeniorityOverride] = useState(
+    row.config.seniorityDaysOverride !== null ? String(row.config.seniorityDaysOverride) : ''
+  );
+  const [carryOverDays, setCarryOverDays] = useState(String(row.config.carryOverDays));
+  const [carryOverExpiryDate, setCarryOverExpiryDate] = useState(row.config.carryOverExpiryDate);
+  const [notes, setNotes] = useState(row.config.notes ?? '');
+
+  const { data: detail, isLoading } = useQuery<{
+    calculation: { months: LeaveLedgerMonthSnapshot[]; ytdTotals: { expiredCarryOver: number } };
+  }>({
+    queryKey: ['leave-ledger-emp', row.employeeId, year],
+    queryFn: async () => {
+      const res = await http.get(`/leave-ledger/employee/${row.employeeId}`, { params: { year } });
+      return res.data.data;
+    },
+  });
+
+  const saveConfigMutation = useMutation({
+    mutationFn: async () => {
+      await http.put(`/leave-ledger/config/${row.employeeId}`, {
+        year,
+        contractDate,
+        annualEntitlement: Number(annualEntitlement),
+        seniorityDaysOverride: seniorityOverride.trim() === '' ? null : Number(seniorityOverride),
+        carryOverDays: Number(carryOverDays),
+        carryOverExpiryDate,
+        notes: notes.trim() || null,
+      });
+    },
+    onSuccess: () => {
+      toast.success('Đã cập nhật cấu hình quỹ phép năm.');
+      onUpdated();
+      onClose();
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const months = detail?.calculation.months ?? [];
+
+  return (
+    <SlideOver
+      open
+      onClose={onClose}
+      title={`Chi tiết Phép Năm ${year} — ${row.fullName} (${row.employeeCode})`}
+      description={`${row.departmentCode} · ${row.position} · Thâm niên: ${row.yearsOfService} năm`}
+      width="max-w-3xl"
+    >
+      <div className="space-y-5">
+        {canEdit && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveConfigMutation.mutate();
+            }}
+            className="rounded-lg border border-zinc-200 bg-zinc-50 p-4 space-y-3"
+          >
+            <div className="text-xs font-semibold text-zinc-900">
+              Cấu hình quỹ phép năm {year} (Dành cho HCNS / Admin)
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div>
+                <Label>Ngày ký HĐLĐ</Label>
+                <Input
+                  type="date"
+                  value={contractDate}
+                  onChange={(e) => setContractDate(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>Phép năm (ngày)</Label>
+                <Input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={30}
+                  value={annualEntitlement}
+                  onChange={(e) => setAnnualEntitlement(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>Thâm niên (để trống = tự động)</Label>
+                <Input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={20}
+                  placeholder={`Tự động: ${Math.floor(row.yearsOfService / 5)}`}
+                  value={seniorityOverride}
+                  onChange={(e) => setSeniorityOverride(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>Phép tồn năm trước (tối đa 2)</Label>
+                <Input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={2}
+                  value={carryOverDays}
+                  onChange={(e) => setCarryOverDays(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>Hạn dùng phép tồn</Label>
+                <Input
+                  type="date"
+                  value={carryOverExpiryDate}
+                  onChange={(e) => setCarryOverExpiryDate(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>Ghi chú</Label>
+                <Input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Ghi chú HCNS..."
+                />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <Button type="submit" size="sm" disabled={saveConfigMutation.isPending}>
+                {saveConfigMutation.isPending ? 'Đang lưu...' : 'Lưu cấu hình phép'}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        <div>
+          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-900">
+            <span>Diễn biến quỹ phép từng tháng (Tháng 01 → Tháng 12/{year})</span>
+            {(detail?.calculation.ytdTotals.expiredCarryOver ?? 0) > 0 && (
+              <Badge tone="warning">
+                Đã hủy {formatNum(detail!.calculation.ytdTotals.expiredCarryOver)} ngày phép tồn hết hạn sau 31/03
+              </Badge>
+            )}
+          </div>
+
+          {isLoading ? (
+            <div className="py-8 text-center text-xs text-zinc-500">Đang tính diễn biến...</div>
+          ) : (
+            <div className="rounded-md border border-zinc-200 overflow-x-auto">
+              <table className="w-full border-collapse text-[11px]">
+                <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-600">
+                  <tr>
+                    <th className="px-2 py-2 text-center">Tháng</th>
+                    <th className="px-2 py-2 text-center">Cộng tháng</th>
+                    <th className="px-2 py-2 text-center">Đã nghỉ (TN)</th>
+                    <th className="px-2 py-2 text-center">Trừ Tồn</th>
+                    <th className="px-2 py-2 text-center">Hủy Tồn</th>
+                    <th className="px-2 py-2 text-center">Trừ Th.Niên</th>
+                    <th className="px-2 py-2 text-center">Trừ P.Năm</th>
+                    <th className="px-2 py-2 text-center bg-emerald-50 text-emerald-900">
+                      PC Khả dụng
+                    </th>
+                    <th className="px-2 py-2 text-center">PC Cả năm</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200 tabular-nums">
+                  {months.map((m) => (
+                    <tr key={m.month} className="hover:bg-zinc-50">
+                      <td className="px-2 py-1.5 text-center font-medium">
+                        T{String(m.month).padStart(2, '0')}
+                      </td>
+                      <td className="px-2 py-1.5 text-center text-zinc-600">
+                        +{formatNum(m.annualAccruedThisMonth)}
+                      </td>
+                      <td className="px-2 py-1.5 text-center font-medium text-orange-800">
+                        {m.usedAnnualInMonth ? formatNum(m.usedAnnualInMonth) : '—'}
+                      </td>
+                      <td className="px-2 py-1.5 text-center">
+                        {m.deductedCarryOver ? formatNum(m.deductedCarryOver) : '—'}
+                      </td>
+                      <td className="px-2 py-1.5 text-center text-red-600">
+                        {m.expiredCarryOver ? `-${formatNum(m.expiredCarryOver)}` : '—'}
+                      </td>
+                      <td className="px-2 py-1.5 text-center">
+                        {m.deductedSeniority ? formatNum(m.deductedSeniority) : '—'}
+                      </td>
+                      <td className="px-2 py-1.5 text-center">
+                        {m.deductedAnnual ? formatNum(m.deductedAnnual) : '—'}
+                      </td>
+                      <td
+                        className={cn(
+                          'px-2 py-1.5 text-center font-bold',
+                          m.availableEndOfMonth < 0
+                            ? 'bg-red-50 text-red-700'
+                            : 'bg-emerald-50/70 text-emerald-900'
+                        )}
+                      >
+                        {formatNum(m.availableEndOfMonth)}
+                      </td>
+                      <td className="px-2 py-1.5 text-center text-zinc-600">
+                        {formatNum(m.fullYearRemainingEndOfMonth)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </SlideOver>
+  );
+}
+
+function LeaveImportModal({
+  open,
+  year,
+  onClose,
+  onImported,
+}: {
+  open: boolean;
+  year: number;
+  onClose: () => void;
+  onImported: () => void;
+}) {
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<{
+    matchedCount: number;
+    unmatchedCount: number;
+    preview: Array<{
+      employeeCode: string;
+      fullName: string;
+      contractDateYMD: string | null;
+      annualEntitlement: number;
+      carryOverDays: number;
+    }>;
+  } | null>(null);
+
+  const runMutation = useMutation({
+    mutationFn: async (dryRun: boolean) => {
+      if (!file) throw new Error('Vui lòng chọn file Excel (.xlsx).');
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('year', String(year));
+      formData.append('dryRun', String(dryRun));
+      const res = await http.post('/leave-ledger/import-excel', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      return res.data.data;
+    },
+    onSuccess: (data, dryRun) => {
+      if (dryRun) {
+        setPreview(data);
+      } else {
+        toast.success(`Đã nhập thành công quỹ phép đầu năm ${year} cho ${data.matchedCount} nhân sự.`);
+        setPreview(null);
+        setFile(null);
+        onImported();
+        onClose();
+      }
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Import Bảng Phép Đầu Năm ${year}`}
+      description="Hỗ trợ đọc trực tiếp cấu trúc sheet FULL từ file PHÉP NĂM (Mã NV, Ngày ký HĐLĐ, Phép năm, Phép tồn)."
+      maxWidth="max-w-2xl"
+    >
+      <div className="space-y-4 text-xs">
+        <div>
+          <Label>Chọn file Excel (.xlsx)</Label>
+          <input
+            type="file"
+            accept=".xlsx"
+            onChange={(e) => {
+              setFile(e.target.files?.[0] ?? null);
+              setPreview(null);
+            }}
+            className="mt-1 block w-full text-xs text-zinc-600 file:mr-3 file:rounded-md file:border file:border-zinc-300 file:bg-zinc-50 file:px-3 file:py-1.5 file:text-xs file:font-medium hover:file:bg-zinc-100"
+          />
+        </div>
+
+        {preview && (
+          <div className="space-y-2">
+            <div className="flex gap-2">
+              <Badge tone="success">Khớp {preview.matchedCount} nhân sự</Badge>
+              {preview.unmatchedCount > 0 && (
+                <Badge tone="warning">Không khớp {preview.unmatchedCount} dòng</Badge>
+              )}
+            </div>
+            <div className="max-h-56 overflow-auto rounded-md border border-zinc-200">
+              <table className="w-full border-collapse text-[11px]">
+                <thead className="bg-zinc-50 border-b border-zinc-200">
+                  <tr>
+                    <th className="px-2 py-1.5 text-left">Mã NV</th>
+                    <th className="px-2 py-1.5 text-left">Họ và tên</th>
+                    <th className="px-2 py-1.5 text-center">Ngày HĐLĐ</th>
+                    <th className="px-2 py-1.5 text-center">Phép năm</th>
+                    <th className="px-2 py-1.5 text-center">Phép tồn</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200">
+                  {preview.preview.map((p) => (
+                    <tr key={p.employeeCode}>
+                      <td className="px-2 py-1 font-mono">{p.employeeCode}</td>
+                      <td className="px-2 py-1">{p.fullName}</td>
+                      <td className="px-2 py-1 text-center">{p.contractDateYMD || 'Giữ nguyên'}</td>
+                      <td className="px-2 py-1 text-center">{p.annualEntitlement}</td>
+                      <td className="px-2 py-1 text-center">{p.carryOverDays}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose}>
+            Đóng
+          </Button>
+          <Button
+            variant="outline"
+            disabled={!file || runMutation.isPending}
+            onClick={() => runMutation.mutate(true)}
+          >
+            Xem trước (Dry-run)
+          </Button>
+          <Button
+            disabled={!file || runMutation.isPending}
+            onClick={() => runMutation.mutate(false)}
+          >
+            {runMutation.isPending ? 'Đang nhập...' : 'Xác nhận Import'}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

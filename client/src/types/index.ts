@@ -1,4 +1,11 @@
-export type Role = 'ADMIN' | 'DEPARTMENT_MANAGER';
+export type Role = 'ADMIN' | 'HR_MANAGER' | 'DEPARTMENT_MANAGER';
+
+export type LeaveRequestStatus =
+  | 'PENDING_DEPT_MANAGER'
+  | 'PENDING_HR'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'CANCELLED';
 export type Gender = 'MALE' | 'FEMALE' | 'OTHER';
 export type EmploymentType = 'FULL_TIME' | 'PROBATION' | 'SEASONAL' | 'PART_TIME';
 export type EmployeeStatus = 'ACTIVE' | 'MATERNITY_LEAVE' | 'INACTIVE' | 'RESIGNED';
@@ -73,6 +80,7 @@ export interface Employee {
   nationalId: string | null;
   address: string | null;
   joinDate: string;
+  contractDate?: string | null;
   resignDate: string | null;
   employmentType: EmploymentType;
   status: EmployeeStatus;
@@ -138,6 +146,13 @@ export interface DailyEntry {
   cellNote: string | null;
 }
 
+export interface PendingLeaveCell {
+  id: string;
+  requestedShiftCode: string;
+  reason: string;
+  status: LeaveRequestStatus;
+}
+
 export interface WeeklyEmployeeRow {
   id: string;
   employeeCode: string;
@@ -147,6 +162,7 @@ export interface WeeklyEmployeeRow {
   includeInLunch: boolean;
   includeInDinner: boolean;
   days: Record<string, DailyEntry>;
+  pendingLeaves?: Record<string, PendingLeaveCell>;
   weeklyMeta: {
     compOffText: string;
     annualLeaveText: string;
@@ -177,7 +193,7 @@ export interface ScheduleAuditLogItem {
   workDate: string | null;
   year: number;
   weekNumber: number;
-  action: 'CELL_UPDATE' | 'CELL_DELETE' | 'ROW_FILL' | 'BULK_FILL' | 'EXCEL_IMPORT';
+  action: 'CELL_UPDATE' | 'CELL_DELETE' | 'ROW_FILL' | 'BULK_FILL' | 'EXCEL_IMPORT' | 'LEAVE_APPROVED';
   oldShiftCode: string | null;
   newShiftCode: string | null;
   oldHasLunch: boolean | null;
@@ -269,4 +285,182 @@ export interface WeeklyScheduleResponse {
   serverToday: string;
   week: WeekInfo & { isPastWeek: boolean; canEdit: boolean };
   departments: WeeklyDepartmentGroup[];
+}
+
+export interface LeaveRequestItem {
+  id: string;
+  employeeId: string;
+  departmentId: string;
+  workDate: string;
+  year: number;
+  weekNumber: number;
+  requestedShiftCode: string;
+  previousShiftCode: string | null;
+  reason: string;
+  status: LeaveRequestStatus;
+  deptReviewedAt: string | null;
+  deptReviewNote: string | null;
+  hrReviewedAt: string | null;
+  hrReviewNote: string | null;
+  createdAt: string;
+  employee: {
+    id: string;
+    employeeCode: string;
+    fullName: string;
+    position: string;
+  };
+  department: {
+    id: string;
+    code: string;
+    name: string;
+  };
+  requestedBy: { id: string; fullName: string; role: Role } | null;
+  deptReviewedBy: { id: string; fullName: string; role: Role } | null;
+  hrReviewedBy: { id: string; fullName: string; role: Role } | null;
+}
+
+export interface LeaveLedgerMonthSnapshot {
+  month: number;
+  carryOverStart: number;
+  seniorityStart: number;
+  annualAccruedThisMonth: number;
+  expiredCarryOver: number;
+  usedAnnualInMonth: number;
+  deductedCarryOver: number;
+  deductedSeniority: number;
+  deductedAnnual: number;
+  carryOverEnd: number;
+  seniorityEnd: number;
+  annualAccruedEnd: number;
+  availableEndOfMonth: number;
+  fullYearRemainingEndOfMonth: number;
+  isOverdrawn: boolean;
+  counts: {
+    TN: number;
+    NL: number;
+    NBL: number;
+    NT: number;
+    NBT: number;
+    NBG: number;
+    NO: number;
+    NCO: number;
+    NBH: number;
+    NTS: number;
+    NKL: number;
+  };
+}
+
+export interface LeaveLedgerRow {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  position: string;
+  departmentId: string;
+  departmentCode: string;
+  departmentName: string;
+  employmentType: EmploymentType;
+  status: EmployeeStatus;
+  contractDate: string;
+  yearsOfService: number;
+  config: {
+    year: number;
+    annualEntitlement: number;
+    seniorityDays: number;
+    seniorityDaysOverride: number | null;
+    carryOverDays: number;
+    carryOverExpiryDate: string;
+    totalEntitlement: number;
+    notes: string | null;
+  };
+  monthDays: Record<string, { shiftCode: string; note: string | null }>;
+  selectedMonthSummary: LeaveLedgerMonthSnapshot;
+  ytdSummary: {
+    TN: number;
+    PC: number;
+    fullYearRemaining: number;
+    NL: number;
+    NBL: number;
+    NT: number;
+    NBT: number;
+    NBG: number;
+    NO: number;
+    NCO: number;
+    NBH: number;
+    NTS: number;
+    NKL: number;
+    expiredCarryOver: number;
+    isOverdrawn: boolean;
+  };
+}
+
+export interface LeaveLedgerResponse {
+  year: number;
+  month: number;
+  daysInMonth: number;
+  rows: LeaveLedgerRow[];
+}
+
+export interface DashboardTodayResponse {
+  date: string;
+  weekNumber: number;
+  departmentScope: { id: string; code: string; name: string } | null;
+  summary: {
+    totalActiveEmployees: number;
+    workingCount: number;
+    offCount: number;
+    unscheduledCount: number;
+    lunchCount: number;
+    dinnerCount: number;
+    pendingApprovalsCount: number;
+  };
+  offList: Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    position: string;
+    departmentCode: string;
+    shiftCode: string;
+    shiftLabel: string;
+    reason: string | null;
+  }>;
+  workingList: Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    position: string;
+    departmentCode: string;
+    shiftCode: string;
+    hasLunch: boolean;
+    hasDinner: boolean;
+  }>;
+}
+
+export interface DashboardLeaveLookupItem {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  position: string;
+  departmentCode: string;
+  departmentName: string;
+  availableNow: number;
+  fullYearRemaining: number;
+  remCarryOver: number;
+  carryOverExpiryDate: string;
+  remSeniority: number;
+  remAccruedAnnual: number;
+  usedTotalYtd: number;
+  totalEntitlement: number;
+  compOffBalance: number;
+  isOverdrawn: boolean;
+}
+
+export interface DashboardWeather {
+  location: string;
+  temperatureC: number;
+  weatherCode: number;
+  description: string;
+  tempMinC: number;
+  tempMaxC: number;
+  precipitationProbability: number | null;
+  updatedAt: string;
 }

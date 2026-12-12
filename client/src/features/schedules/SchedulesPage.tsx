@@ -33,10 +33,14 @@ import {
   computeEmployeeWeeklyOffSummary,
   evaluateShiftClient,
   getShiftCellTone,
+  isWeeklyOffCodeClient,
   OFF_CODE_LABELS,
+  requiresLeaveApprovalClient,
 } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
 import { ShiftCellEditor } from '@/components/schedule/ShiftCellEditor';
+import { LeaveReasonModal, type LeaveReasonTarget } from '@/components/schedule/LeaveReasonModal';
+import { MobileScheduleDayView } from '@/components/schedule/MobileScheduleDayView';
 import { QuickRowMenu } from '@/components/schedule/QuickRowMenu';
 import { KitchenSummaryView } from '@/components/schedule/KitchenSummaryView';
 import { ExcelImportModal } from '@/components/schedule/ExcelImportModal';
@@ -46,7 +50,7 @@ import { cn } from '@/lib/utils';
 
 export function SchedulesPage() {
   const { user, activeWeekNumber } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
+  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -56,6 +60,8 @@ export function SchedulesPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [lockModalOpen, setLockModalOpen] = useState(false);
+  const [leaveTarget, setLeaveTarget] = useState<LeaveReasonTarget | null>(null);
+  const [forceFullGridMobile, setForceFullGridMobile] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const { data: weeksData } = useQuery<{
@@ -76,7 +82,7 @@ export function SchedulesPage() {
     Number.isInteger(urlWeekParam) && urlWeekParam >= 1 && urlWeekParam <= 53
       ? urlWeekParam
       : weeksData?.activeWeekNumber || activeWeekNumber || 1;
-  const selectedDeptId = isAdmin ? searchParams.get('dept') || '' : '';
+  const selectedDeptId = isAdminOrHR ? searchParams.get('dept') || '' : '';
   const viewMode = searchParams.get('view') === 'kitchen' ? 'kitchen' : 'detailed';
 
   const setViewMode = (mode: 'detailed' | 'kitchen') => {
@@ -468,25 +474,25 @@ export function SchedulesPage() {
           </Button>
 
           {/* Lock status badge */}
-          {!canEdit && !isAdmin && (
+          {!canEdit && !isAdminOrHR && (
             <Badge tone="warning" className="gap-1 py-1">
               <Lock className="h-3 w-3" />
               <span>Tuần đã khóa sổ (Chỉ xem)</span>
             </Badge>
           )}
-          {isPastWeek && canEdit && !isAdmin && (
+          {isPastWeek && canEdit && !isAdminOrHR && (
             <Badge tone="info" className="py-1">
-              Admin đang mở khóa tạm thời
+              Admin/HCNS đang mở khóa tạm thời
             </Badge>
           )}
-          {isPastWeek && isAdmin && (
+          {isPastWeek && isAdminOrHR && (
             <Badge tone="info" className="py-1">
-              Tuần đã qua · Quyền chỉnh sửa Admin
+              Tuần đã qua · Quyền chỉnh sửa {user?.role === 'ADMIN' ? 'Admin' : 'Phòng HCNS'}
             </Badge>
           )}
 
           {/* Department filter */}
-          {isAdmin ? (
+          {isAdminOrHR ? (
             <Select
               value={selectedDeptId}
               onChange={(e) => setSelectedDeptId(e.target.value)}
@@ -557,7 +563,7 @@ export function SchedulesPage() {
             <span>Lịch sử sửa</span>
           </Button>
 
-          {isAdmin && (
+          {isAdminOrHR && (
             <Button variant="outline" size="sm" onClick={() => setLockModalOpen(true)}>
               <ShieldAlert className="h-3.5 w-3.5" />
               <span>Chốt / Mở tuần</span>
@@ -594,7 +600,7 @@ export function SchedulesPage() {
                 onClick={() => {
                   const scopeLabel = selectedDeptId
                     ? allDepartments?.find((d) => d.id === selectedDeptId)?.code ?? 'bộ phận đang chọn'
-                    : isAdmin
+                    : isAdminOrHR
                       ? 'TẤT CẢ các bộ phận'
                       : user?.department?.code ?? 'bộ phận của bạn';
                   if (
@@ -613,7 +619,7 @@ export function SchedulesPage() {
             </>
           )}
 
-          {isAdmin && (
+          {isAdminOrHR && (
             <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
               <Upload className="h-3.5 w-3.5" />
               <span>Import Excel</span>
@@ -681,8 +687,38 @@ export function SchedulesPage() {
           days={days}
         />
       ) : (
-        <div className="flex-1 overflow-auto">
-          <table className="w-full border-collapse text-[13px]">
+        <>
+          {/* Mobile compact day-card view (shown on < md unless user explicitly switches to full grid) */}
+          {!forceFullGridMobile && (
+            <div className="flex flex-1 flex-col overflow-hidden md:hidden">
+              <MobileScheduleDayView
+                days={days}
+                departments={departments}
+                serverToday={scheduleData?.serverToday}
+                onSwitchToFullGrid={() => setForceFullGridMobile(true)}
+              />
+            </div>
+          )}
+
+          <div
+            className={cn(
+              'flex-1 overflow-auto pb-20 md:pb-0',
+              !forceFullGridMobile ? 'hidden md:block' : 'block'
+            )}
+          >
+            {forceFullGridMobile && (
+              <div className="flex items-center justify-between border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 md:hidden">
+                <span>Đang xem bảng Excel đầy đủ (vuốt ngang để xem các cột).</span>
+                <button
+                  type="button"
+                  onClick={() => setForceFullGridMobile(false)}
+                  className="font-semibold underline cursor-pointer"
+                >
+                  Về chế độ gọn
+                </button>
+              </div>
+            )}
+            <table className="w-full border-collapse text-[13px]">
             <thead className="sticky top-0 z-20 bg-gradient-to-r from-emerald-50 via-teal-50/70 to-sky-50">
               <tr className="border-b border-emerald-200/80">
                 <th className="sticky left-0 z-30 w-10 border-r border-zinc-200 bg-emerald-50 px-2 py-2 text-center text-[11px] font-semibold text-emerald-900">
@@ -737,25 +773,57 @@ export function SchedulesPage() {
                 <DepartmentSection
                   key={dept.id}
                   dept={dept}
-                  isAdmin={isAdmin}
+                  isAdmin={isAdminOrHR}
                   weekNumber={weekNumber}
                   rowStartOffset={deptRowOffsets[dept.id] ?? 0}
                   days={days}
-                  canEdit={isAdmin ? true : dept.canEdit}
+                  canEdit={isAdminOrHR ? true : dept.canEdit}
                   collapsed={Boolean(collapsedDepts[dept.id])}
                   onToggleCollapse={() =>
                     setCollapsedDepts((prev) => ({ ...prev, [dept.id]: !prev[dept.id] }))
                   }
                   onNavigateCell={handleNavigateCell}
-                  onSaveCell={(employeeId, workDate, payload) =>
+                  onSaveCell={(employeeId, workDate, payload) => {
+                    const emp = dept.employees.find((e) => e.id === employeeId);
+                    const trimmed = payload.shiftCode.trim();
+
+                    // Luật 1: Tối đa 1 ngày Nghỉ tuần (NT) mỗi tuần
+                    if (emp && isWeeklyOffCodeClient(trimmed)) {
+                      const otherNtDate = Object.entries(emp.days).find(
+                        ([dt, entry]) => dt !== workDate && isWeeklyOffCodeClient(entry.shiftCode)
+                      );
+                      if (otherNtDate) {
+                        toast.error(
+                          `Mỗi tuần chỉ được tối đa 1 ngày Nghỉ tuần (NT). ${emp.fullName} đã có NT vào ngày ${otherNtDate[0]}.`
+                        );
+                        return;
+                      }
+                    }
+
+                    // Luật 2: Ngoài NT, mọi mã nghỉ khác bắt buộc popup nhập lý do & quy trình duyệt 2 cấp
+                    if (trimmed && requiresLeaveApprovalClient(trimmed)) {
+                      const dayMeta = days.find((d) => d.date === workDate);
+                      setLeaveTarget({
+                        employeeId,
+                        employeeCode: emp?.employeeCode ?? '',
+                        employeeName: emp?.fullName ?? '',
+                        departmentCode: dept.code,
+                        workDate,
+                        dayLabel: dayMeta ? `${dayMeta.dayLabel} (${dayMeta.shortDate})` : workDate,
+                        shiftCode: trimmed,
+                        previousShiftCode: emp?.days[workDate]?.shiftCode,
+                      });
+                      return;
+                    }
+
                     cellMutation.mutate({
                       departmentId: dept.id,
                       employeeId,
                       workDate,
                       shiftCode: payload.shiftCode,
                       manualMealOverride: payload.manualMealOverride,
-                    })
-                  }
+                    });
+                  }}
                   onSaveMeta={(employeeId, patch) =>
                     metaMutation.mutate({ employeeId, ...patch })
                   }
@@ -847,8 +915,9 @@ export function SchedulesPage() {
                 </tr>
               </tfoot>
             )}
-          </table>
-        </div>
+            </table>
+          </div>
+        </>
       )}
 
       {/* Legend Modal */}
@@ -875,8 +944,8 @@ export function SchedulesPage() {
         </div>
       </Modal>
 
-      {/* Import Modal (Admin) */}
-      {isAdmin && (
+      {/* Import Modal (Admin / HCNS) */}
+      {isAdminOrHR && (
         <ExcelImportModal
           open={importOpen}
           onClose={() => setImportOpen(false)}
@@ -896,8 +965,8 @@ export function SchedulesPage() {
         departmentId={selectedDeptId || undefined}
       />
 
-      {/* Admin Week Lock Override Modal */}
-      {isAdmin && (
+      {/* Admin/HCNS Week Lock Override Modal */}
+      {isAdminOrHR && (
         <WeekLockModal
           open={lockModalOpen}
           onClose={() => setLockModalOpen(false)}
@@ -907,6 +976,14 @@ export function SchedulesPage() {
           onUpdated={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
         />
       )}
+
+      {/* Popup nhập lý do nghỉ bắt buộc (Phase 2) */}
+      <LeaveReasonModal
+        target={leaveTarget}
+        isPrivileged={isAdminOrHR}
+        onClose={() => setLeaveTarget(null)}
+        onSubmitted={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
+      />
     </div>
   );
 }
@@ -1122,6 +1199,7 @@ function DepartmentSection({
                 >
                   <ShiftCellEditor
                     entry={emp.days[d.date]}
+                    pendingLeave={emp.pendingLeaves?.[d.date]}
                     shiftRules={dept.shiftRules}
                     isAdmin={isAdmin}
                     canEdit={canEdit}

@@ -1,9 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { Prisma } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdmin, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { isAdminOrHR, requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
@@ -19,9 +19,12 @@ import {
 } from '../../utils/week2027.util';
 import {
   evaluateShift,
+  isWeeklyOffCode,
   normalizeShiftCode,
+  requiresLeaveApprovalCode,
   ShiftRuleInput,
 } from '../../utils/shiftFormula.util';
+import { assertMaxOneWeeklyOffPerWeek } from '../../utils/weeklyOffGuard.util';
 import { resolveDepartmentWeekLock } from '../../utils/weekLock.util';
 
 const router = Router();
@@ -76,12 +79,12 @@ const weekLockUpdateSchema = z.object({
 });
 
 async function assertDeptWeekEditable(params: {
-  userRole: 'ADMIN' | 'DEPARTMENT_MANAGER';
+  userRole: Role;
   departmentId: string;
   week: { year: number; weekNumber: number; startDate: string; endDate: string };
   todayYMD: string;
 }) {
-  if (params.userRole === 'ADMIN') return;
+  if (isAdminOrHR(params.userRole)) return;
   const lockRecord = await prisma.weekDepartmentLock.findUnique({
     where: {
       uq_year_week_dept_lock: {
@@ -153,7 +156,7 @@ router.get(
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    const [departments, locks] = await Promise.all([
+    const [departments, locks, pendingLeaves] = await Promise.all([
       prisma.department.findMany({
         where: {
           isActive: true,
@@ -203,7 +206,41 @@ router.get(
           ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
         },
       }),
+      prisma.leaveRequest.findMany({
+        where: {
+          year,
+          weekNumber: week.weekNumber,
+          status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
+          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+        },
+        select: {
+          id: true,
+          employeeId: true,
+          workDate: true,
+          requestedShiftCode: true,
+          reason: true,
+          status: true,
+        },
+      }),
     ]);
+
+    const pendingByEmpDate = new Map<
+      string,
+      {
+        id: string;
+        requestedShiftCode: string;
+        reason: string;
+        status: string;
+      }
+    >();
+    for (const lr of pendingLeaves) {
+      pendingByEmpDate.set(`${lr.employeeId}_${formatYMD(lr.workDate)}`, {
+        id: lr.id,
+        requestedShiftCode: lr.requestedShiftCode,
+        reason: lr.reason,
+        status: lr.status,
+      });
+    }
 
     const lockByDeptId = new Map(locks.map((l) => [l.departmentId, l]));
     const pastWeek = isPastWeek(week, today);
@@ -265,6 +302,19 @@ router.get(
           }
 
           const meta = emp.weeklyMetas[0];
+          const pendingLeavesMap: Record<
+            string,
+            {
+              id: string;
+              requestedShiftCode: string;
+              reason: string;
+              status: string;
+            }
+          > = {};
+          for (const d of week.days) {
+            const p = pendingByEmpDate.get(`${emp.id}_${d.date}`);
+            if (p) pendingLeavesMap[d.date] = p;
+          }
 
           return {
             id: emp.id,
@@ -275,6 +325,7 @@ router.get(
             includeInLunch: emp.includeInLunch,
             includeInDinner: emp.includeInDinner,
             days: daysMap,
+            pendingLeaves: pendingLeavesMap,
             weeklyMeta: {
               compOffText: meta?.compOffText ?? '',
               annualLeaveText: meta?.annualLeaveText ?? '',
@@ -286,7 +337,7 @@ router.get(
     });
 
     const canEditAny =
-      req.user!.role === 'ADMIN' || payloadDepartments.some((d) => d.canEdit);
+      isAdminOrHR(req.user!.role) || payloadDepartments.some((d) => d.canEdit);
 
     res.json({
       success: true,
@@ -305,7 +356,7 @@ router.get(
 
 router.get(
   '/week-locks',
-  requireAdmin,
+  requireAdminOrHR,
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const today = getTodayVN();
@@ -359,7 +410,7 @@ router.get(
 
 router.put(
   '/week-lock',
-  requireAdmin,
+  requireAdminOrHR,
   asyncHandler(async (req, res) => {
     const body = weekLockUpdateSchema.parse(req.body);
     const week = getWeekByNumber(body.weekNumber, body.year);
@@ -498,12 +549,28 @@ router.put(
 
     const workDateObj = parseYMD(body.workDate);
     const trimmedCode = body.shiftCode.trim();
-    const isAdmin = req.user!.role === 'ADMIN';
+    const isPrivileged = isAdminOrHR(req.user!.role);
 
-    // 3. Nếu không phải Admin: cấm ghi đè suất ăn ngoại lệ & cấm nhập ký hiệu ngoài danh mục chuẩn của bộ phận
-    if (!isAdmin && body.manualMealOverride) {
-      throw Errors.forbiddenRole('Chỉ Admin mới có quyền tùy chỉnh suất ăn ngoại lệ.');
+    // 3. Nếu không phải Admin/HCNS: cấm ghi đè suất ăn ngoại lệ & cấm nhập ký hiệu ngoài danh mục chuẩn của bộ phận
+    if (!isPrivileged && body.manualMealOverride) {
+      throw Errors.forbiddenRole('Chỉ Admin hoặc Phòng HCNS mới có quyền tùy chỉnh suất ăn ngoại lệ.');
     }
+
+    // 4. Ngoài Nghỉ tuần (NT), các mã nghỉ còn lại phải đi qua quy trình nhập lý do & duyệt 2 cấp
+    if (!isPrivileged && trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
+      throw Errors.validation(
+        `Mã nghỉ "${trimmedCode}" bắt buộc phải nhập lý do và gửi duyệt 2 cấp (Trưởng bộ phận -> Phòng HCNS).`
+      );
+    }
+
+    // 5. Luật mỗi tuần tối đa 1 ngày Nghỉ tuần (NT)
+    await assertMaxOneWeeklyOffPerWeek({
+      db: prisma,
+      employeeId: employee.id,
+      workDateYMD: body.workDate,
+      shiftCode: trimmedCode,
+      year: week.year,
+    });
 
     const existing = await prisma.dailySchedule.findUnique({
       where: {
@@ -546,7 +613,7 @@ router.put(
     }
 
     let canonicalRawCode = trimmedCode;
-    if (!isAdmin) {
+    if (!isPrivileged) {
       const matchedRule = findMatchingDeptRule(employee.department.shiftRules, trimmedCode);
       if (!matchedRule) {
         throw Errors.validation(
@@ -573,7 +640,7 @@ router.put(
       includeInLunch: employee.includeInLunch,
       includeInDinner: employee.includeInDinner,
       manualMealOverride:
-        isAdmin && body.manualMealOverride
+        isPrivileged && body.manualMealOverride
           ? {
               hasLunch: Boolean(body.manualMealOverride.hasLunch),
               hasDinner: Boolean(body.manualMealOverride.hasDinner),
@@ -594,7 +661,7 @@ router.put(
         workUnits: evaluated.workUnits,
         hasLunch: evaluated.hasLunch,
         hasDinner: evaluated.hasDinner,
-        isManualMealOverride: Boolean(isAdmin && body.manualMealOverride),
+        isManualMealOverride: Boolean(isPrivileged && body.manualMealOverride),
         cellNote: body.cellNote !== undefined ? body.cellNote?.trim() || null : undefined,
         updatedById: req.user!.id,
       },
@@ -606,7 +673,7 @@ router.put(
         workUnits: evaluated.workUnits,
         hasLunch: evaluated.hasLunch,
         hasDinner: evaluated.hasDinner,
-        isManualMealOverride: Boolean(isAdmin && body.manualMealOverride),
+        isManualMealOverride: Boolean(isPrivileged && body.manualMealOverride),
         cellNote: body.cellNote?.trim() || null,
         updatedById: req.user!.id,
       },
@@ -715,7 +782,7 @@ router.post(
 
     const scopedDeptId = resolveScopedDepartmentId(req, body.departmentId);
 
-    if (req.user!.role !== 'ADMIN' && scopedDeptId) {
+    if (!isAdminOrHR(req.user!.role) && scopedDeptId) {
       await assertDeptWeekEditable({
         userRole: req.user!.role,
         departmentId: scopedDeptId,
@@ -768,16 +835,20 @@ router.post(
     }
 
     const existingKeys = new Set<string>();
+    const existingWeeklyOffEmpIds = new Set<string>();
     if (!body.overwriteExisting) {
       const existing = await prisma.dailySchedule.findMany({
         where: {
           employeeId: { in: employeeIds },
           workDate: { gte: startDateObj, lte: endDateObj },
         },
-        select: { employeeId: true, workDate: true },
+        select: { employeeId: true, workDate: true, shiftCode: true },
       });
       for (const ex of existing) {
         existingKeys.add(`${ex.employeeId}_${formatYMD(ex.workDate)}`);
+        if (isWeeklyOffCode(ex.shiftCode)) {
+          existingWeeklyOffEmpIds.add(ex.employeeId);
+        }
       }
     }
 
@@ -816,12 +887,14 @@ router.post(
         description: r.description,
       }));
 
+      let empHasWeeklyOff = !body.overwriteExisting && existingWeeklyOffEmpIds.has(emp.id);
+
       for (const day of week.days) {
         if (!day.inTargetYear) continue;
         const key = `${emp.id}_${day.date}`;
         if (!body.overwriteExisting && existingKeys.has(key)) continue;
 
-        const targetCode =
+        let targetCode =
           body.mode === 'COPY_PREVIOUS_WEEK'
             ? prevWeekMap.get(`${emp.id}_${day.dayOfWeek}`) ?? ''
             : day.dayOfWeek === 7
@@ -829,6 +902,18 @@ router.post(
               : 'HC';
 
         if (!targetCode) continue;
+        // Không copy tự động các mã nghỉ cần duyệt (chỉ copy ca làm việc & tối đa 1 NT/tuần)
+        if (!isAdminOrHR(req.user!.role) && requiresLeaveApprovalCode(targetCode)) {
+          continue;
+        }
+        if (isWeeklyOffCode(targetCode)) {
+          if (empHasWeeklyOff) {
+            if (body.mode === 'FILL_DEFAULT_HC') targetCode = 'HC';
+            else continue;
+          } else {
+            empHasWeeklyOff = true;
+          }
+        }
 
         const ev = evaluateShift({
           departmentCode: emp.department.code,
@@ -915,10 +1000,14 @@ router.post(
       todayYMD: today,
     });
 
-    const isAdmin = req.user!.role === 'ADMIN';
+    const isPrivileged = isAdminOrHR(req.user!.role);
     let canonicalWorkCode = body.workShiftCode || 'HC';
 
-    if (!isAdmin && body.mode === 'FILL_SHIFT_PATTERN') {
+    if (!isPrivileged && body.mode === 'FILL_SHIFT_PATTERN' && requiresLeaveApprovalCode(canonicalWorkCode)) {
+      throw Errors.validation('Không thể điền hàng loạt mã nghỉ cần duyệt. Chỉ được điền mã ca đi làm.');
+    }
+
+    if (!isPrivileged && body.mode === 'FILL_SHIFT_PATTERN') {
       const matched = findMatchingDeptRule(employee.department.shiftRules, canonicalWorkCode);
       if (!matched) {
         throw Errors.validation(
@@ -986,6 +1075,7 @@ router.post(
     }));
 
     const rowsToCreate: Prisma.DailyScheduleCreateManyInput[] = [];
+    let rowWeeklyOffCount = 0;
     for (const day of week.days) {
       if (!day.inTargetYear) continue;
       const targetCode =
@@ -996,6 +1086,11 @@ router.post(
             : canonicalWorkCode;
 
       if (!targetCode) continue;
+      if (!isPrivileged && requiresLeaveApprovalCode(targetCode)) continue;
+      if (isWeeklyOffCode(targetCode)) {
+        if (rowWeeklyOffCount >= 1) continue;
+        rowWeeklyOffCount += 1;
+      }
 
       const ev = evaluateShift({
         departmentCode: employee.department.code,

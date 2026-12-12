@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { EmployeeStatus, EmploymentType, Gender } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdmin, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { parseYMD } from '../../utils/week2027.util';
@@ -32,6 +32,7 @@ const employeeBaseSchema = z.object({
   nationalId: z.string().max(30).nullable().optional(),
   address: z.string().nullable().optional(),
   joinDate: optionalDateStr,
+  contractDate: optionalDateStr,
   resignDate: optionalDateStr,
   employmentType: z.nativeEnum(EmploymentType).default('FULL_TIME'),
   status: z.nativeEnum(EmployeeStatus).default('ACTIVE'),
@@ -48,7 +49,7 @@ const createEmployeeSchema = employeeBaseSchema.extend({
     .object({
       email: z.string().email('Email tài khoản không hợp lệ.'),
       password: z.string().min(6, 'Mật khẩu tối thiểu 6 ký tự.'),
-      role: z.enum(['ADMIN', 'DEPARTMENT_MANAGER']).default('DEPARTMENT_MANAGER'),
+      role: z.enum(['ADMIN', 'HR_MANAGER', 'DEPARTMENT_MANAGER']).default('DEPARTMENT_MANAGER'),
     })
     .nullable()
     .optional(),
@@ -111,7 +112,7 @@ const reorderSchema = z.object({
 
 router.patch(
   '/reorder',
-  requireAdmin,
+  requireAdminOrHR,
   asyncHandler(async (req, res) => {
     const body = reorderSchema.parse(req.body);
     await prisma.$transaction(
@@ -153,9 +154,12 @@ router.get(
 
 router.post(
   '/',
-  requireAdmin,
+  requireAdminOrHR,
   asyncHandler(async (req, res) => {
     const body = createEmployeeSchema.parse(req.body);
+    if (body.createAccount?.role === 'ADMIN' && req.user!.role !== 'ADMIN') {
+      throw Errors.forbiddenRole('Chỉ Admin mới có quyền cấp tài khoản Admin.');
+    }
 
     const created = await prisma.$transaction(async (tx) => {
       const emp = await tx.employee.create({
@@ -172,6 +176,7 @@ router.post(
           nationalId: body.nationalId?.trim() || null,
           address: body.address?.trim() || null,
           joinDate: body.joinDate ? parseYMD(body.joinDate) : new Date(),
+          contractDate: body.contractDate ? parseYMD(body.contractDate) : null,
           resignDate: body.resignDate ? parseYMD(body.resignDate) : null,
           employmentType: body.employmentType,
           status: body.status,
@@ -218,7 +223,7 @@ router.post(
 
 router.patch(
   '/:id',
-  requireAdmin,
+  requireAdminOrHR,
   asyncHandler(async (req, res) => {
     const body = updateEmployeeSchema.parse(req.body);
     const updated = await prisma.employee.update({
@@ -238,6 +243,9 @@ router.patch(
         ...(body.nationalId !== undefined ? { nationalId: body.nationalId?.trim() || null } : {}),
         ...(body.address !== undefined ? { address: body.address?.trim() || null } : {}),
         ...(body.joinDate !== undefined && body.joinDate ? { joinDate: parseYMD(body.joinDate) } : {}),
+        ...(body.contractDate !== undefined
+          ? { contractDate: body.contractDate ? parseYMD(body.contractDate) : null }
+          : {}),
         ...(body.resignDate !== undefined
           ? { resignDate: body.resignDate ? parseYMD(body.resignDate) : null }
           : {}),
@@ -269,12 +277,15 @@ router.patch(
 
 router.delete(
   '/:id',
-  requireAdmin,
+  requireAdminOrHR,
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const hard = req.query.hard === 'true';
 
     if (hard) {
+      if (req.user!.role !== 'ADMIN') {
+        throw Errors.forbiddenRole('Chỉ Admin mới có quyền xóa vĩnh viễn nhân sự.');
+      }
       await prisma.employee.delete({ where: { id } });
       return res.json({ success: true, data: { message: 'Đã xóa vĩnh viễn nhân sự.' } });
     }

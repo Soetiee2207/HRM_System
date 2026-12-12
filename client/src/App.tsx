@@ -6,8 +6,19 @@ import { AuthProvider, useAuth } from '@/stores/auth.context';
 import { AppShell } from '@/components/layout/AppShell';
 import { LoginPage } from '@/features/auth/LoginPage';
 
+const DashboardPage = lazy(() =>
+  import('@/features/dashboard/DashboardPage').then((m) => ({ default: m.DashboardPage }))
+);
 const SchedulesPage = lazy(() =>
   import('@/features/schedules/SchedulesPage').then((m) => ({ default: m.SchedulesPage }))
+);
+const LeaveApprovalsPage = lazy(() =>
+  import('@/features/leave-approvals/LeaveApprovalsPage').then((m) => ({
+    default: m.LeaveApprovalsPage,
+  }))
+);
+const LeaveLedgerPage = lazy(() =>
+  import('@/features/leave-ledger/LeaveLedgerPage').then((m) => ({ default: m.LeaveLedgerPage }))
 );
 const ReportsPage = lazy(() =>
   import('@/features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage }))
@@ -55,7 +66,15 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   if (user?.role !== 'ADMIN') {
-    return <Navigate to="/schedules" replace />;
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <>{children}</>;
+}
+
+function AdminOrHRRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (user?.role !== 'ADMIN' && user?.role !== 'HR_MANAGER') {
+    return <Navigate to="/dashboard" replace />;
   }
   return <>{children}</>;
 }
@@ -76,16 +95,19 @@ export function App() {
                   </ProtectedRoute>
                 }
               >
-                <Route index element={<Navigate to="/schedules" replace />} />
+                <Route index element={<Navigate to="/dashboard" replace />} />
+                <Route path="dashboard" element={<DashboardPage />} />
                 <Route path="schedules" element={<SchedulesPage />} />
+                <Route path="leave-approvals" element={<LeaveApprovalsPage />} />
+                <Route path="leave-ledger" element={<LeaveLedgerPage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="employees" element={<EmployeesPage />} />
                 <Route
                   path="departments"
                   element={
-                    <AdminRoute>
+                    <AdminOrHRRoute>
                       <DepartmentsPage />
-                    </AdminRoute>
+                    </AdminOrHRRoute>
                   }
                 />
                 <Route
@@ -97,7 +119,7 @@ export function App() {
                   }
                 />
               </Route>
-              <Route path="*" element={<Navigate to="/schedules" replace />} />
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>
           </Suspense>
         </BrowserRouter>
