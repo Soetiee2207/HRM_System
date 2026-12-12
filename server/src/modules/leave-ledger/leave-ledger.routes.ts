@@ -2,10 +2,10 @@ import { Router } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
 import ExcelJS from 'exceljs';
-import { EmployeeStatus } from '@prisma/client';
+import { EmployeeStatus, EmploymentType } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import {
@@ -20,7 +20,7 @@ import {
 import { formatDMY, formatYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
 
 const router = Router();
-router.use(authenticate);
+router.use(authenticate, requireNonCaddie);
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -62,6 +62,7 @@ async function buildLeaveLedgerRows(params: {
   month: number;
   departmentId?: string;
   status?: string;
+  employmentType?: string;
   search?: string;
 }) {
   if (params.month < 1 || params.month > 12) {
@@ -81,11 +82,16 @@ async function buildLeaveLedgerRows(params: {
       ...(params.status && Object.values(EmployeeStatus).includes(params.status as EmployeeStatus)
         ? { status: params.status as EmployeeStatus }
         : {}),
+      ...(params.employmentType &&
+      Object.values(EmploymentType).includes(params.employmentType as EmploymentType)
+        ? { employmentType: params.employmentType as EmploymentType }
+        : {}),
       ...(params.search
         ? {
             OR: [
               { fullName: { contains: params.search, mode: 'insensitive' } },
               { employeeCode: { contains: params.search, mode: 'insensitive' } },
+              { caddieNumber: { contains: params.search, mode: 'insensitive' } },
               { position: { contains: params.search, mode: 'insensitive' } },
             ],
           }
@@ -155,6 +161,7 @@ async function buildLeaveLedgerRows(params: {
     return {
       employeeId: emp.id,
       employeeCode: emp.employeeCode,
+      caddieNumber: emp.caddieNumber,
       fullName: emp.fullName,
       position: emp.position,
       departmentId: emp.department.id,
@@ -218,6 +225,8 @@ router.get(
       typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
     const status = typeof req.query.status === 'string' ? req.query.status : 'ACTIVE';
+    const employmentType =
+      typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
     const result = await buildLeaveLedgerRows({
@@ -225,6 +234,7 @@ router.get(
       month,
       departmentId: scopedDeptId,
       status: status === 'ALL' ? undefined : status,
+      employmentType,
       search,
     });
 

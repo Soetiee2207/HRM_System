@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { Role } from '@prisma/client';
+import { EmploymentType, Role } from '@prisma/client';
 import { env } from '../config/env';
 import { prisma } from '../config/db';
 import { Errors } from '../utils/errors';
@@ -13,6 +13,13 @@ export interface AuthUser {
   departmentId: string | null;
   departmentCode: string | null;
   departmentName: string | null;
+  employeeId: string | null;
+  employee: {
+    id: string;
+    employeeCode: string;
+    caddieNumber: string | null;
+    employmentType: EmploymentType;
+  } | null;
 }
 
 declare global {
@@ -41,7 +48,12 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     const decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
     const user = await prisma.user.findUnique({
       where: { id: decoded.sub },
-      include: { department: { select: { id: true, code: true, name: true } } },
+      include: {
+        department: { select: { id: true, code: true, name: true } },
+        employee: {
+          select: { id: true, employeeCode: true, caddieNumber: true, employmentType: true },
+        },
+      },
     });
 
     if (!user || !user.isActive) {
@@ -56,6 +68,8 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       departmentId: user.departmentId,
       departmentCode: user.department?.code ?? null,
       departmentName: user.department?.name ?? null,
+      employeeId: user.employeeId ?? null,
+      employee: user.employee ?? null,
     };
 
     next();

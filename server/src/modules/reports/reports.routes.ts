@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import ExcelJS from 'exceljs';
+import { EmploymentType } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdmin, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireAdmin, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { formatYMD, parseYMD } from '../../utils/week2027.util';
@@ -10,7 +11,7 @@ import { normalizeShiftCode } from '../../utils/shiftFormula.util';
 import { createBackupSnapshot, serializeBackupPayload } from '../backup/backup.service';
 
 const router = Router();
-router.use(authenticate);
+router.use(authenticate, requireNonCaddie);
 
 function pad2(n: number) {
   return String(n).padStart(2, '0');
@@ -45,6 +46,7 @@ async function computeMonthlyReport(params: {
   year: number;
   month: number;
   departmentId?: string;
+  employmentType?: string;
 }) {
   if (params.month < 1 || params.month > 12) {
     throw Errors.validation('Tháng phải nằm trong khoảng 1..12.');
@@ -61,7 +63,13 @@ async function computeMonthlyReport(params: {
     },
     include: {
       employees: {
-        where: { status: 'ACTIVE' },
+        where: {
+          status: 'ACTIVE',
+          ...(params.employmentType &&
+          Object.values(EmploymentType).includes(params.employmentType as EmploymentType)
+            ? { employmentType: params.employmentType as EmploymentType }
+            : {}),
+        },
         include: {
           schedules: {
             where: {
@@ -120,6 +128,8 @@ async function computeMonthlyReport(params: {
       return {
         employeeId: emp.id,
         employeeCode: emp.employeeCode,
+        caddieNumber: emp.caddieNumber,
+        employmentType: emp.employmentType,
         fullName: emp.fullName,
         position: emp.position,
         scheduledDays: emp.schedules.length,
@@ -230,9 +240,16 @@ router.get(
     const month = Number(req.query.month) || 1;
     const requestedDeptId =
       typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
+    const employmentType =
+      typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
 
-    const report = await computeMonthlyReport({ year, month, departmentId: scopedDeptId });
+    const report = await computeMonthlyReport({
+      year,
+      month,
+      departmentId: scopedDeptId,
+      employmentType,
+    });
     res.json({ success: true, data: report });
   })
 );
@@ -244,9 +261,16 @@ router.get(
     const month = Number(req.query.month) || 1;
     const requestedDeptId =
       typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
+    const employmentType =
+      typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
 
-    const report = await computeMonthlyReport({ year, month, departmentId: scopedDeptId });
+    const report = await computeMonthlyReport({
+      year,
+      month,
+      departmentId: scopedDeptId,
+      employmentType,
+    });
 
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet(`Tháng ${pad2(month)}.${year}`, {

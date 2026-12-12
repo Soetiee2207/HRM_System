@@ -13,6 +13,7 @@ enum Role {
   ADMIN
   HR_MANAGER
   DEPARTMENT_MANAGER
+  CADDIE
 }
 
 enum Gender {
@@ -141,6 +142,7 @@ model User {
 model Employee {
   id                 String         @id @default(uuid()) @db.Uuid
   employeeCode       String         @unique @map("employee_code") @db.VarChar(30)
+  caddieNumber       String?        @unique @map("caddie_number") @db.VarChar(20)
   fullName           String         @map("full_name") @db.VarChar(150)
   departmentId       String         @map("department_id") @db.Uuid
   teamName           String?        @map("team_name") @db.VarChar(100)

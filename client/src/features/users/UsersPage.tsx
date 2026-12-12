@@ -160,6 +160,8 @@ export function UsersPage() {
                         <Badge tone="dark">Admin</Badge>
                       ) : u.role === 'HR_MANAGER' ? (
                         <Badge tone="info">Phòng HCNS</Badge>
+                      ) : u.role === 'CADDIE' ? (
+                        <Badge tone="success">Caddie</Badge>
                       ) : (
                         <Badge tone="neutral">Quản lý bộ phận</Badge>
                       )}

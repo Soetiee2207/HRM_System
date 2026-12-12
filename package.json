@@ -17,6 +17,7 @@
     "db:seed": "npm --workspace server run prisma:seed",
     "db:sync-leave-codes": "npm --workspace server run prisma:sync-leave-codes",
     "db:import-phep-2026": "tsx server/src/scripts/import-phep-nam-2026.ts",
+    "db:import-caddies-2026": "tsx server/src/scripts/import-caddies-2026.ts",
     "db:backup": "tsx server/src/scripts/backup-cli.ts",
     "db:restore": "tsx server/src/scripts/restore-cli.ts",
     "gdrive:auth": "tsx server/src/scripts/gdrive-auth.ts"

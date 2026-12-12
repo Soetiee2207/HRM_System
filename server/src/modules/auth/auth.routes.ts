@@ -5,8 +5,11 @@ import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { env } from '../../config/env';
 import { authenticate } from '../../middlewares/auth.middleware';
+import { isAdminOrHR } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { normalizeCaddieNumber } from '../../utils/caddieImport.util';
 import { Errors } from '../../utils/errors';
+import { normalizePersonName } from '../../utils/phepNamImport.util';
 import { getActiveWeekNumber, getTodayVN } from '../../utils/week2027.util';
 import {
   assertLoginAllowed,
@@ -27,6 +30,31 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(6, 'Mật khẩu mới tối thiểu 6 ký tự.'),
 });
 
+const caddieCheckSchema = z.object({
+  caddieNumber: z.string().min(1, 'Vui lòng nhập mã Caddie.').max(20),
+});
+
+const caddieLoginSchema = z.object({
+  caddieNumber: z.string().min(1, 'Vui lòng nhập mã Caddie.').max(20),
+  pin: z.string().regex(/^\d{4}$/, 'Mã PIN phải gồm đúng 4 chữ số.'),
+});
+
+const caddieRegisterSchema = z.object({
+  caddieNumber: z.string().min(1, 'Vui lòng nhập mã Caddie.').max(20),
+  fullName: z.string().min(2, 'Vui lòng nhập họ và tên đầy đủ.').max(150),
+  employmentType: z.enum(['FULL_TIME', 'PART_TIME']),
+  pin: z.string().regex(/^\d{4}$/, 'Mã PIN phải gồm đúng 4 chữ số.'),
+});
+
+const caddiePinSchema = z.object({
+  pin: z.string().regex(/^\d{4}$/, 'Mã PIN phải gồm đúng 4 chữ số.'),
+});
+
+const caddieChangePinSchema = z.object({
+  currentPin: z.string().regex(/^\d{4}$/, 'Mã PIN hiện tại phải gồm 4 chữ số.'),
+  newPin: z.string().regex(/^\d{4}$/, 'Mã PIN mới phải gồm đúng 4 chữ số.'),
+});
+
 // Không mở endpoint đăng ký (/register) — hệ thống chỉ dùng tài khoản cấp sẵn hoặc do Admin tạo.
 router.post(
   '/login',
@@ -42,6 +70,9 @@ router.post(
       include: {
         department: {
           select: { id: true, code: true, name: true },
+        },
+        employee: {
+          select: { id: true, employeeCode: true, caddieNumber: true, employmentType: true },
         },
       },
     });
@@ -93,6 +124,8 @@ router.post(
           role: user.role,
           departmentId: user.departmentId,
           department: user.department,
+          employeeId: user.employeeId,
+          employee: user.employee,
         },
       },
     });
@@ -124,6 +157,8 @@ router.get(
                 name: user.departmentName,
               }
             : null,
+          employeeId: user.employeeId,
+          employee: user.employee,
         },
       },
     });
@@ -159,6 +194,279 @@ router.patch(
     });
 
     res.json({ success: true, data: { message: 'Đổi mật khẩu thành công.' } });
+  })
+);
+
+router.post(
+  '/caddie/check',
+  asyncHandler(async (req, res) => {
+    const { caddieNumber } = caddieCheckSchema.parse(req.body);
+    const normCad = normalizeCaddieNumber(caddieNumber);
+    const emp = await prisma.employee.findUnique({
+      where: { caddieNumber: normCad },
+      include: { user: { select: { id: true, isActive: true } } },
+    });
+
+    if (!emp || emp.status !== 'ACTIVE') {
+      return res.json({
+        success: true,
+        data: {
+          caddieNumber: normCad,
+          exists: false,
+          isRegistered: false,
+        },
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        caddieNumber: normCad,
+        exists: true,
+        isRegistered: Boolean(emp.user),
+      },
+    });
+  })
+);
+
+router.post(
+  '/caddie/register',
+  asyncHandler(async (req, res) => {
+    const body = caddieRegisterSchema.parse(req.body);
+    const normCad = normalizeCaddieNumber(body.caddieNumber);
+    const rateKey = `caddie-reg:${normCad}`;
+    const clientIp = getClientIp(req);
+
+    assertLoginAllowed(clientIp, rateKey);
+
+    const emp = await prisma.employee.findUnique({
+      where: { caddieNumber: normCad },
+      include: {
+        department: { select: { id: true, code: true, name: true } },
+        user: { select: { id: true } },
+      },
+    });
+
+    if (!emp || emp.status !== 'ACTIVE') {
+      recordLoginFailure(clientIp, rateKey);
+      throw Errors.validation(`Không tìm thấy Mã Caddie #${normCad} đang hoạt động trong hệ thống nhân sự.`);
+    }
+
+    if (emp.user) {
+      throw Errors.conflict(
+        `Mã Caddie #${normCad} đã đăng ký tài khoản rồi. Vui lòng chuyển sang tab Đăng nhập bằng mã PIN (hoặc báo Quản lý/HCNS đặt lại PIN nếu quên).`
+      );
+    }
+
+    const nameMatches = normalizePersonName(emp.fullName) === normalizePersonName(body.fullName);
+    const typeMatches = emp.employmentType === body.employmentType;
+    if (!nameMatches || !typeMatches) {
+      recordLoginFailure(clientIp, rateKey);
+      throw Errors.validation(
+        'Thông tin Họ tên hoặc Loại hình (Full-time / Part-time) chưa khớp với hồ sơ nhân sự. Vui lòng kiểm tra lại.'
+      );
+    }
+
+    clearLoginFailures(clientIp, rateKey);
+
+    const email = `caddie-${normCad.toLowerCase()}@damvacgolf.local`;
+    const passwordHash = await bcrypt.hash(body.pin, 10);
+
+    const createdUser = await prisma.user.create({
+      data: {
+        email,
+        passwordHash,
+        fullName: emp.fullName,
+        role: 'CADDIE',
+        departmentId: emp.departmentId,
+        employeeId: emp.id,
+        isActive: true,
+        lastLoginAt: new Date(),
+      },
+    });
+
+    const accessToken = jwt.sign(
+      { sub: createdUser.id, role: createdUser.role, departmentId: createdUser.departmentId },
+      env.JWT_SECRET,
+      { expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] }
+    );
+
+    const serverToday = getTodayVN();
+    res.status(201).json({
+      success: true,
+      data: {
+        accessToken,
+        serverToday,
+        activeWeekNumber: getActiveWeekNumber(serverToday, 2027),
+        isDefaultPassword: false,
+        user: {
+          id: createdUser.id,
+          email: createdUser.email,
+          fullName: createdUser.fullName,
+          role: createdUser.role,
+          departmentId: createdUser.departmentId,
+          department: emp.department,
+          employeeId: emp.id,
+          employee: {
+            id: emp.id,
+            employeeCode: emp.employeeCode,
+            caddieNumber: emp.caddieNumber,
+            employmentType: emp.employmentType,
+          },
+        },
+      },
+    });
+  })
+);
+
+router.post(
+  '/caddie/login',
+  asyncHandler(async (req, res) => {
+    const body = caddieLoginSchema.parse(req.body);
+    const normCad = normalizeCaddieNumber(body.caddieNumber);
+    const rateKey = `caddie-login:${normCad}`;
+    const clientIp = getClientIp(req);
+
+    assertLoginAllowed(clientIp, rateKey);
+
+    const emp = await prisma.employee.findUnique({
+      where: { caddieNumber: normCad },
+      include: {
+        department: { select: { id: true, code: true, name: true } },
+        user: true,
+      },
+    });
+
+    if (!emp || emp.status !== 'ACTIVE' || !emp.user || !emp.user.isActive) {
+      recordLoginFailure(clientIp, rateKey);
+      throw Errors.unauthorized(
+        'Mã Caddie chưa đăng ký tài khoản hoặc mã PIN chưa chính xác.'
+      );
+    }
+
+    const valid = await bcrypt.compare(body.pin, emp.user.passwordHash);
+    if (!valid) {
+      recordLoginFailure(clientIp, rateKey);
+      throw Errors.unauthorized('Mã Caddie hoặc mã PIN không chính xác.');
+    }
+
+    clearLoginFailures(clientIp, rateKey);
+
+    await prisma.user.update({
+      where: { id: emp.user.id },
+      data: { lastLoginAt: new Date() },
+    });
+
+    const accessToken = jwt.sign(
+      { sub: emp.user.id, role: emp.user.role, departmentId: emp.user.departmentId },
+      env.JWT_SECRET,
+      { expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] }
+    );
+
+    const serverToday = getTodayVN();
+    res.json({
+      success: true,
+      data: {
+        accessToken,
+        serverToday,
+        activeWeekNumber: getActiveWeekNumber(serverToday, 2027),
+        isDefaultPassword: false,
+        user: {
+          id: emp.user.id,
+          email: emp.user.email,
+          fullName: emp.user.fullName,
+          role: emp.user.role,
+          departmentId: emp.user.departmentId,
+          department: emp.department,
+          employeeId: emp.id,
+          employee: {
+            id: emp.id,
+            employeeCode: emp.employeeCode,
+            caddieNumber: emp.caddieNumber,
+            employmentType: emp.employmentType,
+          },
+        },
+      },
+    });
+  })
+);
+
+router.patch(
+  '/caddie/change-pin',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    if (req.user!.role !== 'CADDIE') {
+      throw Errors.forbiddenRole('Chỉ tài khoản Caddie mới dùng chức năng đổi PIN này.');
+    }
+    const body = caddieChangePinSchema.parse(req.body);
+    const dbUser = await prisma.user.findUnique({ where: { id: req.user!.id } });
+    if (!dbUser) throw Errors.unauthorized();
+
+    const valid = await bcrypt.compare(body.currentPin, dbUser.passwordHash);
+    if (!valid) {
+      throw Errors.validation('Mã PIN hiện tại không chính xác.');
+    }
+
+    const passwordHash = await bcrypt.hash(body.newPin, 10);
+    await prisma.user.update({
+      where: { id: dbUser.id },
+      data: { passwordHash },
+    });
+
+    res.json({ success: true, data: { message: 'Đã đổi mã PIN thành công.' } });
+  })
+);
+
+router.patch(
+  '/caddie/reset-pin/:employeeId',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    const employeeId = String(req.params.employeeId);
+    const body = caddiePinSchema.parse(req.body);
+
+    const emp = await prisma.employee.findUnique({
+      where: { id: employeeId },
+      include: { user: true },
+    });
+    if (!emp || !emp.caddieNumber) {
+      throw Errors.notFound('Không tìm thấy hồ sơ Caddie.');
+    }
+
+    const allowed =
+      isAdminOrHR(req.user!.role) ||
+      (req.user!.role === 'DEPARTMENT_MANAGER' && req.user!.departmentId === emp.departmentId);
+    if (!allowed) {
+      throw Errors.forbiddenRole('Bạn không có quyền đặt lại mã PIN cho Caddie này.');
+    }
+
+    const passwordHash = await bcrypt.hash(body.pin, 10);
+    const email = `caddie-${emp.caddieNumber.toLowerCase()}@damvacgolf.local`;
+
+    await prisma.user.upsert({
+      where: { email },
+      update: {
+        passwordHash,
+        fullName: emp.fullName,
+        role: 'CADDIE',
+        departmentId: emp.departmentId,
+        employeeId: emp.id,
+        isActive: true,
+      },
+      create: {
+        email,
+        passwordHash,
+        fullName: emp.fullName,
+        role: 'CADDIE',
+        departmentId: emp.departmentId,
+        employeeId: emp.id,
+        isActive: true,
+      },
+    });
+
+    res.json({
+      success: true,
+      data: { message: `Đã đặt lại mã PIN mới cho Caddie #${emp.caddieNumber}.` },
+    });
   })
 );
 

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import {
   calculateEmployeeLeaveLedger,
@@ -57,54 +57,60 @@ let weatherCache: {
   } | null;
 } | null = null;
 
+export async function getDamVacWeather() {
+  const now = Date.now();
+  if (weatherCache && weatherCache.expiresAt > now) {
+    return weatherCache.data;
+  }
+
+  try {
+    const url =
+      'https://api.open-meteo.com/v1/forecast?latitude=21.3089&longitude=105.6049&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FHo_Chi_Minh&forecast_days=1';
+    const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const json = (await resp.json()) as {
+      current?: { temperature_2m?: number; weather_code?: number };
+      daily?: {
+        temperature_2m_max?: number[];
+        temperature_2m_min?: number[];
+        precipitation_probability_max?: Array<number | null>;
+      };
+    };
+
+    const temp = json.current?.temperature_2m;
+    const code = json.current?.weather_code ?? 0;
+    if (typeof temp !== 'number') {
+      return null;
+    }
+
+    const payload = {
+      location: 'Đầm Vạc, Vĩnh Yên',
+      temperatureC: Math.round(temp),
+      weatherCode: code,
+      description: mapWmoWeatherCodeVi(code),
+      tempMinC: Math.round(json.daily?.temperature_2m_min?.[0] ?? temp),
+      tempMaxC: Math.round(json.daily?.temperature_2m_max?.[0] ?? temp),
+      precipitationProbability: json.daily?.precipitation_probability_max?.[0] ?? null,
+      updatedAt: new Date().toISOString(),
+    };
+    weatherCache = { expiresAt: now + 30 * 60 * 1000, data: payload };
+    return payload;
+  } catch {
+    return weatherCache?.data ?? null;
+  }
+}
+
 router.get(
   '/weather',
   asyncHandler(async (_req, res) => {
-    const now = Date.now();
-    if (weatherCache && weatherCache.expiresAt > now) {
-      return res.json({ success: true, data: weatherCache.data });
-    }
-
-    try {
-      const url =
-        'https://api.open-meteo.com/v1/forecast?latitude=21.3089&longitude=105.6049&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FHo_Chi_Minh&forecast_days=1';
-      const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const json = (await resp.json()) as {
-        current?: { temperature_2m?: number; weather_code?: number };
-        daily?: {
-          temperature_2m_max?: number[];
-          temperature_2m_min?: number[];
-          precipitation_probability_max?: Array<number | null>;
-        };
-      };
-
-      const temp = json.current?.temperature_2m;
-      const code = json.current?.weather_code ?? 0;
-      if (typeof temp !== 'number') {
-        return res.json({ success: true, data: null });
-      }
-
-      const payload = {
-        location: 'Đầm Vạc, Vĩnh Yên',
-        temperatureC: Math.round(temp),
-        weatherCode: code,
-        description: mapWmoWeatherCodeVi(code),
-        tempMinC: Math.round(json.daily?.temperature_2m_min?.[0] ?? temp),
-        tempMaxC: Math.round(json.daily?.temperature_2m_max?.[0] ?? temp),
-        precipitationProbability: json.daily?.precipitation_probability_max?.[0] ?? null,
-        updatedAt: new Date().toISOString(),
-      };
-      weatherCache = { expiresAt: now + 30 * 60 * 1000, data: payload };
-      return res.json({ success: true, data: payload });
-    } catch {
-      return res.json({ success: true, data: weatherCache?.data ?? null });
-    }
+    const data = await getDamVacWeather();
+    res.json({ success: true, data });
   })
 );
 
 router.get(
   '/today',
+  requireNonCaddie,
   asyncHandler(async (req, res) => {
     const todayYMD = getTodayVN();
     const targetDate =
@@ -271,6 +277,7 @@ router.get(
 
 router.get(
   '/leave-lookup',
+  requireNonCaddie,
   asyncHandler(async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const requestedDeptId =

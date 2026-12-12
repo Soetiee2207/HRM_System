@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { isAdminOrHR, requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { isAdminOrHR, requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import {
@@ -15,7 +15,7 @@ import { resolveDepartmentWeekLock } from '../../utils/weekLock.util';
 import { formatYMD, getTodayVN, getWeekByDate, isPastWeek, parseYMD } from '../../utils/week2027.util';
 
 const router = Router();
-router.use(authenticate);
+router.use(authenticate, requireNonCaddie);
 
 const createLeaveRequestSchema = z.object({
   employeeId: z.string().uuid('Nhân sự không hợp lệ.'),

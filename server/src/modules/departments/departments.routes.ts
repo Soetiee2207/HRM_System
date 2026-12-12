@@ -3,12 +3,12 @@ import { z } from 'zod';
 import { ShiftCategory } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { isAdminOrHR, requireAdmin, requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { isAdminOrHR, requireAdmin, requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 
 const router = Router();
-router.use(authenticate);
+router.use(authenticate, requireNonCaddie);
 
 const createDepartmentSchema = z.object({
   code: z.string().min(2, 'Mã bộ phận tối thiểu 2 ký tự.').max(40),

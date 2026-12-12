@@ -6,6 +6,7 @@ import { http, getApiErrorMessage } from '@/api/http';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, MonthlyReportResponse } from '@/types';
 import { Badge, Button, Input, Select } from '@/components/ui/primitives';
+import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { BackupRestoreModal } from '@/components/backup/BackupRestoreModal';
 
 export function ReportsPage() {
@@ -15,6 +16,7 @@ export function ReportsPage() {
 
   const [month, setMonth] = useState<number>(1);
   const [departmentId, setDepartmentId] = useState<string>('');
+  const [empTypeFilter, setEmpTypeFilter] = useState<string>('');
   const [search, setSearch] = useState<string>('');
   const [exporting, setExporting] = useState(false);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
@@ -28,13 +30,14 @@ export function ReportsPage() {
   });
 
   const { data: report, isLoading } = useQuery<MonthlyReportResponse>({
-    queryKey: ['monthly-report', 2027, month, departmentId],
+    queryKey: ['monthly-report', 2027, month, departmentId, empTypeFilter],
     queryFn: async () => {
       const res = await http.get('/reports/monthly', {
         params: {
           year: 2027,
           month,
           ...(departmentId ? { departmentId } : {}),
+          ...(empTypeFilter ? { employmentType: empTypeFilter } : {}),
         },
       });
       return res.data.data;
@@ -121,6 +124,16 @@ export function ReportsPage() {
               ))}
             </Select>
           )}
+
+          <Select
+            value={empTypeFilter}
+            onChange={(e) => setEmpTypeFilter(e.target.value)}
+            className="h-8 w-32 text-xs"
+          >
+            <option value="">Mọi loại hình</option>
+            <option value="FULL_TIME">Full-time</option>
+            <option value="PART_TIME">Part-time</option>
+          </Select>
 
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
@@ -224,7 +237,11 @@ export function ReportsPage() {
                           {emp.employeeCode}
                         </td>
                         <td className="border-r border-zinc-200 px-2.5 py-1.5 font-medium text-zinc-950 whitespace-nowrap">
-                          {emp.fullName}
+                          <div className="flex items-center gap-1.5">
+                            <span>{emp.fullName}</span>
+                            <CaddieNumberTag caddieNumber={emp.caddieNumber} compact />
+                            <EmploymentTypeBadge type={emp.employmentType} compact />
+                          </div>
                         </td>
                         <td className="border-r border-zinc-200 px-2.5 py-1.5 text-xs text-zinc-600 whitespace-nowrap">
                           {emp.position}

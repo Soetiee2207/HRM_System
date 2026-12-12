@@ -38,6 +38,7 @@ import {
   requiresLeaveApprovalClient,
 } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
+import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { ShiftCellEditor } from '@/components/schedule/ShiftCellEditor';
 import { LeaveReasonModal, type LeaveReasonTarget } from '@/components/schedule/LeaveReasonModal';
 import { MobileScheduleDayView } from '@/components/schedule/MobileScheduleDayView';
@@ -55,6 +56,7 @@ export function SchedulesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [search, setSearch] = useState<string>('');
+  const [empTypeFilter, setEmpTypeFilter] = useState<string>('');
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
   const [legendOpen, setLegendOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -128,7 +130,7 @@ export function SchedulesPage() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const weeklyQueryKey = ['weekly-schedule', 2027, weekNumber, selectedDeptId, search];
+  const weeklyQueryKey = ['weekly-schedule', 2027, weekNumber, selectedDeptId, empTypeFilter, search];
 
   const { data: scheduleData, isLoading } = useQuery<WeeklyScheduleResponse>({
     queryKey: weeklyQueryKey,
@@ -138,6 +140,7 @@ export function SchedulesPage() {
           year: 2027,
           week: weekNumber,
           ...(selectedDeptId ? { departmentId: selectedDeptId } : {}),
+          ...(empTypeFilter ? { employmentType: empTypeFilter } : {}),
           ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
@@ -511,7 +514,16 @@ export function SchedulesPage() {
             </Badge>
           )}
 
-          {/* Search */}
+          {/* Search & Employment type */}
+          <Select
+            value={empTypeFilter}
+            onChange={(e) => setEmpTypeFilter(e.target.value)}
+            className="h-8 w-32 text-xs"
+          >
+            <option value="">Mọi loại hình</option>
+            <option value="FULL_TIME">Full-time</option>
+            <option value="PART_TIME">Part-time</option>
+          </Select>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
             <Input
@@ -1171,8 +1183,12 @@ function DepartmentSection({
                 {idx + 1}
               </td>
               <td className="sticky left-10 z-10 border-r border-zinc-200 bg-white px-2.5 py-1 text-[13px] font-medium text-zinc-950 whitespace-nowrap">
-                <div className="flex items-center justify-between gap-1">
-                  <span>{emp.fullName}</span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="truncate">{emp.fullName}</span>
+                    <CaddieNumberTag caddieNumber={emp.caddieNumber} compact />
+                    <EmploymentTypeBadge type={emp.employmentType} compact />
+                  </div>
                   {canEdit && (
                     <QuickRowMenu
                       employeeName={emp.fullName}

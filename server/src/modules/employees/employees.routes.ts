@@ -4,13 +4,13 @@ import { z } from 'zod';
 import { EmployeeStatus, EmploymentType, Gender } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { parseYMD } from '../../utils/week2027.util';
 
 const router = Router();
-router.use(authenticate);
+router.use(authenticate, requireNonCaddie);
 
 const optionalDateStr = z
   .string()
@@ -21,6 +21,7 @@ const optionalDateStr = z
 
 const employeeBaseSchema = z.object({
   employeeCode: z.string().min(2, 'Mã NV tối thiểu 2 ký tự.').max(30),
+  caddieNumber: z.string().max(20).nullable().optional(),
   fullName: z.string().min(2, 'Họ và tên tối thiểu 2 ký tự.').max(150),
   departmentId: z.string().uuid('Bộ phận không hợp lệ.'),
   teamName: z.string().max(100).nullable().optional(),
@@ -63,6 +64,8 @@ router.get(
     const requestedDeptId = typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const employmentType =
+      typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
     const employees = await prisma.employee.findMany({
@@ -71,10 +74,15 @@ router.get(
         ...(status && Object.values(EmployeeStatus).includes(status as EmployeeStatus)
           ? { status: status as EmployeeStatus }
           : {}),
+        ...(employmentType &&
+        Object.values(EmploymentType).includes(employmentType as EmploymentType)
+          ? { employmentType: employmentType as EmploymentType }
+          : {}),
         ...(search
           ? {
               OR: [
                 { employeeCode: { contains: search, mode: 'insensitive' } },
+                { caddieNumber: { contains: search, mode: 'insensitive' } },
                 { fullName: { contains: search, mode: 'insensitive' } },
                 { position: { contains: search, mode: 'insensitive' } },
                 { teamName: { contains: search, mode: 'insensitive' } },
@@ -165,6 +173,7 @@ router.post(
       const emp = await tx.employee.create({
         data: {
           employeeCode: body.employeeCode.trim().toUpperCase(),
+          caddieNumber: body.caddieNumber?.trim().toUpperCase() || null,
           fullName: body.fullName.trim(),
           departmentId: body.departmentId,
           teamName: body.teamName?.trim() || null,
@@ -230,6 +239,9 @@ router.patch(
       where: { id: String(req.params.id) },
       data: {
         ...(body.employeeCode !== undefined ? { employeeCode: body.employeeCode.trim().toUpperCase() } : {}),
+        ...(body.caddieNumber !== undefined
+          ? { caddieNumber: body.caddieNumber?.trim().toUpperCase() || null }
+          : {}),
         ...(body.fullName !== undefined ? { fullName: body.fullName.trim() } : {}),
         ...(body.departmentId !== undefined ? { departmentId: body.departmentId } : {}),
         ...(body.teamName !== undefined ? { teamName: body.teamName?.trim() || null } : {}),

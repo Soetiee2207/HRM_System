@@ -20,6 +20,7 @@ import type {
 } from '@/types';
 import { getShiftCellTone, isOffShiftCodeClient } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { cn } from '@/lib/utils';
 
 function formatNum(v: number) {
@@ -40,6 +41,7 @@ export function LeaveLedgerPage() {
   const [month, setMonth] = useState<number>(defaultMonth);
   const [departmentId, setDepartmentId] = useState('');
   const [statusFilter, setStatusFilter] = useState('ACTIVE');
+  const [empTypeFilter, setEmpTypeFilter] = useState('');
   const [search, setSearch] = useState('');
   const [summaryMode, setSummaryMode] = useState<'MONTH' | 'YTD'>('MONTH');
 
@@ -57,7 +59,7 @@ export function LeaveLedgerPage() {
     enabled: isAdminOrHR,
   });
 
-  const ledgerQueryKey = ['leave-ledger', year, month, departmentId, statusFilter, search];
+  const ledgerQueryKey = ['leave-ledger', year, month, departmentId, statusFilter, empTypeFilter, search];
   const { data: ledger, isLoading } = useQuery<LeaveLedgerResponse>({
     queryKey: ledgerQueryKey,
     queryFn: async () => {
@@ -67,6 +69,7 @@ export function LeaveLedgerPage() {
           month,
           status: statusFilter,
           ...(departmentId ? { departmentId } : {}),
+          ...(empTypeFilter ? { employmentType: empTypeFilter } : {}),
           ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
@@ -174,6 +177,16 @@ export function LeaveLedgerPage() {
           )}
 
           <Select
+            value={empTypeFilter}
+            onChange={(e) => setEmpTypeFilter(e.target.value)}
+            className="h-8 w-32 text-xs"
+          >
+            <option value="">Mọi loại hình</option>
+            <option value="FULL_TIME">Full-time</option>
+            <option value="PART_TIME">Part-time</option>
+          </Select>
+
+          <Select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="h-8 w-32 text-xs"
@@ -279,6 +292,7 @@ export function LeaveLedgerPage() {
                   Họ và tên
                 </th>
                 <th className="min-w-[70px] border-r border-zinc-200 px-2 py-2 text-center">Mã NV</th>
+                <th className="min-w-[80px] border-r border-zinc-200 px-2 py-2 text-center">Loại hình</th>
                 <th className="min-w-[95px] border-r border-zinc-200 px-2 py-2 text-left">Bộ phận</th>
                 <th className="min-w-[82px] border-r border-zinc-200 px-2 py-2 text-center">
                   HĐLĐ
@@ -367,11 +381,15 @@ export function LeaveLedgerPage() {
                         title="Xem chi tiết 12 tháng & chỉnh quỹ phép"
                       >
                         <span>{row.fullName}</span>
+                        <CaddieNumberTag caddieNumber={row.caddieNumber} compact />
                         {isAdminOrHR && <Settings2 className="h-3 w-3 text-zinc-400" />}
                       </button>
                     </td>
                     <td className="border-r border-zinc-200 px-2 py-1.5 text-center font-mono text-[11px] text-zinc-600 tabular-nums">
                       {row.employeeCode}
+                    </td>
+                    <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center">
+                      <EmploymentTypeBadge type={row.employmentType} />
                     </td>
                     <td className="border-r border-zinc-200 px-2 py-1.5 text-[11px] text-zinc-600 whitespace-nowrap">
                       {row.departmentCode}

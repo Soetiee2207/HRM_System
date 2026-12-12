@@ -32,6 +32,23 @@ const EmployeesPage = lazy(() =>
 const UsersPage = lazy(() =>
   import('@/features/users/UsersPage').then((m) => ({ default: m.UsersPage }))
 );
+const CaddieShell = lazy(() =>
+  import('@/features/caddie/CaddieShell').then((m) => ({ default: m.CaddieShell }))
+);
+const CaddieHomePage = lazy(() =>
+  import('@/features/caddie/CaddieHomePage').then((m) => ({ default: m.CaddieHomePage }))
+);
+const CaddieSchedulePage = lazy(() =>
+  import('@/features/caddie/CaddieSchedulePage').then((m) => ({ default: m.CaddieSchedulePage }))
+);
+const CaddieLeaveRequestPage = lazy(() =>
+  import('@/features/caddie/CaddieLeaveRequestPage').then((m) => ({
+    default: m.CaddieLeaveRequestPage,
+  }))
+);
+const CaddieRequestsPage = lazy(() =>
+  import('@/features/caddie/CaddieRequestsPage').then((m) => ({ default: m.CaddieRequestsPage }))
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -63,6 +80,22 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function NonCaddieRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (user?.role === 'CADDIE') {
+    return <Navigate to="/caddie" replace />;
+  }
+  return <>{children}</>;
+}
+
+function CaddieOnlyRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (user?.role !== 'CADDIE') {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <>{children}</>;
+}
+
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   if (user?.role !== 'ADMIN') {
@@ -88,10 +121,27 @@ export function App() {
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route
+                path="/caddie"
+                element={
+                  <ProtectedRoute>
+                    <CaddieOnlyRoute>
+                      <CaddieShell />
+                    </CaddieOnlyRoute>
+                  </ProtectedRoute>
+                }
+              >
+                <Route index element={<CaddieHomePage />} />
+                <Route path="schedule" element={<CaddieSchedulePage />} />
+                <Route path="request" element={<CaddieLeaveRequestPage />} />
+                <Route path="requests" element={<CaddieRequestsPage />} />
+              </Route>
+              <Route
                 path="/"
                 element={
                   <ProtectedRoute>
-                    <AppShell />
+                    <NonCaddieRoute>
+                      <AppShell />
+                    </NonCaddieRoute>
                   </ProtectedRoute>
                 }
               >

@@ -30,8 +30,19 @@ export function requireAdmin(req: Request, _res: Response, next: NextFunction) {
 
 export const requireAdminOrHR = requireRoles('ADMIN', 'HR_MANAGER');
 
+export function requireNonCaddie(req: Request, _res: Response, next: NextFunction) {
+  if (!req.user) {
+    return next(Errors.unauthorized());
+  }
+  if (req.user.role === 'CADDIE') {
+    return next(Errors.forbiddenRole('Tài khoản Caddie không có quyền truy cập khu vực quản lý.'));
+  }
+  return next();
+}
+
 /**
  * Resolve department scope for any query:
+ * - CADDIE: blocked immediately
  * - ADMIN / HR_MANAGER: may pass optional requestedDepartmentId (or undefined for all departments)
  * - DEPARTMENT_MANAGER: strictly locked to req.user.departmentId
  */
@@ -40,6 +51,9 @@ export function resolveScopedDepartmentId(
   requestedDepartmentId?: string | null
 ): string | undefined {
   if (!req.user) throw Errors.unauthorized();
+  if (req.user.role === 'CADDIE') {
+    throw Errors.forbiddenRole('Tài khoản Caddie không có quyền truy cập dữ liệu phòng ban.');
+  }
 
   if (isAdminOrHR(req.user.role)) {
     return requestedDepartmentId || undefined;

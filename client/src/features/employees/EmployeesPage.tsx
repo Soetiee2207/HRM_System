@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Search, Trash2, UserX, ArrowUp, ArrowDown } from 'lucide-react';
+import { Plus, Pencil, Search, Trash2, UserX, ArrowUp, ArrowDown, KeyRound } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, Employee, EmployeeStatus, EmploymentType, Gender } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 
 const STATUS_LABELS: Record<EmployeeStatus, { label: string; tone: 'success' | 'warning' | 'neutral' | 'danger' }> = {
   ACTIVE: { label: 'Đang làm việc', tone: 'success' },
@@ -16,6 +17,7 @@ const STATUS_LABELS: Record<EmployeeStatus, { label: string; tone: 'success' | '
 
 const EMPTY_FORM = {
   employeeCode: '',
+  caddieNumber: '',
   fullName: '',
   departmentId: '',
   teamName: '',
@@ -50,10 +52,13 @@ export function EmployeesPage() {
 
   const [deptFilter, setDeptFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [empTypeFilter, setEmpTypeFilter] = useState('');
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Employee | null>(null);
+  const [pinTarget, setPinTarget] = useState<Employee | null>(null);
+  const [newPin, setNewPin] = useState('');
   const [form, setForm] = useState(EMPTY_FORM);
 
   const { data: departments = [] } = useQuery<Department[]>({
@@ -65,12 +70,13 @@ export function EmployeesPage() {
   });
 
   const { data: employees = [], isLoading } = useQuery<Employee[]>({
-    queryKey: ['employees', deptFilter, statusFilter, search],
+    queryKey: ['employees', deptFilter, statusFilter, empTypeFilter, search],
     queryFn: async () => {
       const res = await http.get('/employees', {
         params: {
           ...(deptFilter ? { departmentId: deptFilter } : {}),
           ...(statusFilter ? { status: statusFilter } : {}),
+          ...(empTypeFilter ? { employmentType: empTypeFilter } : {}),
           ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
@@ -78,10 +84,25 @@ export function EmployeesPage() {
     },
   });
 
+  const resetPinMutation = useMutation({
+    mutationFn: async () => {
+      if (!pinTarget) return;
+      await http.patch(`/auth/caddie/reset-pin/${pinTarget.id}`, { pin: newPin.trim() });
+    },
+    onSuccess: () => {
+      toast.success(`Đã đặt lại mã PIN mới cho Caddie #${pinTarget?.caddieNumber ?? ''}.`);
+      setPinTarget(null);
+      setNewPin('');
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   const saveMutation = useMutation({
     mutationFn: async () => {
       const payload = {
         employeeCode: form.employeeCode,
+        caddieNumber: form.caddieNumber || null,
         fullName: form.fullName,
         departmentId: form.departmentId,
         teamName: form.teamName || null,
@@ -185,6 +206,7 @@ export function EmployeesPage() {
     setForm({
       ...EMPTY_FORM,
       employeeCode: emp.employeeCode,
+      caddieNumber: emp.caddieNumber ?? '',
       fullName: emp.fullName,
       departmentId: emp.departmentId,
       teamName: emp.teamName ?? '',
@@ -239,6 +261,17 @@ export function EmployeesPage() {
             </Select>
           )}
           <Select
+            value={empTypeFilter}
+            onChange={(e) => setEmpTypeFilter(e.target.value)}
+            className="h-8 w-36 text-xs"
+          >
+            <option value="">Mọi loại hình</option>
+            <option value="FULL_TIME">Full-time</option>
+            <option value="PART_TIME">Part-time</option>
+            <option value="PROBATION">Thử việc</option>
+            <option value="SEASONAL">Thời vụ</option>
+          </Select>
+          <Select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="h-8 w-36 text-xs"
@@ -274,24 +307,25 @@ export function EmployeesPage() {
               <tr>
                 <th className="px-3 py-2.5">Mã NV</th>
                 <th className="px-3 py-2.5">Họ và tên</th>
+                <th className="px-3 py-2.5">Loại hình</th>
                 <th className="px-3 py-2.5">Bộ phận</th>
                 <th className="px-3 py-2.5">Chức vụ / Tổ</th>
                 <th className="px-3 py-2.5">Liên hệ</th>
                 <th className="px-3 py-2.5 text-center">Suất ăn</th>
                 <th className="px-3 py-2.5 text-center">Trạng thái</th>
-                {isAdminOrHR && <th className="px-3 py-2.5 text-right">Thao tác</th>}
+                <th className="px-3 py-2.5 text-right">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-200">
               {isLoading ? (
                 <tr>
-                  <td colSpan={isAdminOrHR ? 8 : 7} className="px-4 py-8 text-center text-xs text-zinc-500">
+                  <td colSpan={9} className="px-4 py-8 text-center text-xs text-zinc-500">
                     Đang tải danh sách nhân sự...
                   </td>
                 </tr>
               ) : employees.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdminOrHR ? 8 : 7} className="px-4 py-8 text-center text-xs text-zinc-500">
+                  <td colSpan={9} className="px-4 py-8 text-center text-xs text-zinc-500">
                     Không tìm thấy nhân sự phù hợp.
                   </td>
                 </tr>
@@ -301,10 +335,18 @@ export function EmployeesPage() {
                   return (
                     <tr key={emp.id} className="hover:bg-zinc-50/70">
                       <td className="px-3 py-2 font-mono text-xs text-zinc-600 tabular-nums">
-                        {emp.employeeCode}
+                        <div>{emp.employeeCode}</div>
+                        {emp.caddieNumber && (
+                          <div className="mt-0.5">
+                            <CaddieNumberTag caddieNumber={emp.caddieNumber} />
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 font-medium text-zinc-950 whitespace-nowrap">
                         {emp.fullName}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <EmploymentTypeBadge type={emp.employmentType} />
                       </td>
                       <td className="px-3 py-2 text-xs text-zinc-700 whitespace-nowrap">
                         {emp.department.code}
@@ -336,47 +378,63 @@ export function EmployeesPage() {
                       <td className="px-3 py-2 text-center">
                         <Badge tone={st.tone}>{st.label}</Badge>
                       </td>
-                      {isAdminOrHR && (
-                        <td className="px-3 py-2 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {canReorder && (
-                              <>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  disabled={idx === 0 || reorderMutation.isPending}
-                                  onClick={() => moveEmployee(idx, -1)}
-                                  title="Đẩy lên trên"
-                                >
-                                  <ArrowUp className="h-3.5 w-3.5" />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  disabled={idx === employees.length - 1 || reorderMutation.isPending}
-                                  onClick={() => moveEmployee(idx, 1)}
-                                  title="Đẩy xuống dưới"
-                                >
-                                  <ArrowDown className="h-3.5 w-3.5" />
-                                </Button>
-                              </>
-                            )}
-                            <Button variant="ghost" size="sm" onClick={() => openEdit(emp)}>
-                              <Pencil className="h-3.5 w-3.5" />
-                              <span>Sửa</span>
-                            </Button>
+                      <td className="px-3 py-2 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {emp.caddieNumber && (
                             <Button
-                              variant="ghost"
-                              size="icon"
-                              className="text-zinc-500 hover:text-red-600"
-                              onClick={() => setDeleteTarget(emp)}
-                              title="Cho nghỉ việc / Xóa hồ sơ"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setPinTarget(emp);
+                                setNewPin('');
+                              }}
+                              title="Cấp / Đặt lại PIN 4 số cho Caddie"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <KeyRound className="h-3.5 w-3.5" />
+                              <span>PIN</span>
                             </Button>
-                          </div>
-                        </td>
-                      )}
+                          )}
+                          {isAdminOrHR && (
+                            <>
+                              {canReorder && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    disabled={idx === 0 || reorderMutation.isPending}
+                                    onClick={() => moveEmployee(idx, -1)}
+                                    title="Đẩy lên trên"
+                                  >
+                                    <ArrowUp className="h-3.5 w-3.5" />
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    disabled={idx === employees.length - 1 || reorderMutation.isPending}
+                                    onClick={() => moveEmployee(idx, 1)}
+                                    title="Đẩy xuống dưới"
+                                  >
+                                    <ArrowDown className="h-3.5 w-3.5" />
+                                  </Button>
+                                </>
+                              )}
+                              <Button variant="ghost" size="sm" onClick={() => openEdit(emp)}>
+                                <Pencil className="h-3.5 w-3.5" />
+                                <span>Sửa</span>
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="text-zinc-500 hover:text-red-600"
+                                onClick={() => setDeleteTarget(emp)}
+                                title="Cho nghỉ việc / Xóa hồ sơ"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })
@@ -400,13 +458,21 @@ export function EmployeesPage() {
           }}
           className="space-y-4"
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <div>
               <Label>Mã nhân viên *</Label>
               <Input
                 required
                 value={form.employeeCode}
                 onChange={(e) => setForm({ ...form, employeeCode: e.target.value })}
+              />
+            </div>
+            <div>
+              <Label>Mã Caddie (nếu có)</Label>
+              <Input
+                placeholder="VD: 01, 03"
+                value={form.caddieNumber}
+                onChange={(e) => setForm({ ...form, caddieNumber: e.target.value })}
               />
             </div>
             <div>
@@ -628,6 +694,43 @@ export function EmployeesPage() {
           </div>
         </form>
       </SlideOver>
+
+      {/* Reset Caddie PIN Modal */}
+      <Modal
+        open={Boolean(pinTarget)}
+        onClose={() => setPinTarget(null)}
+        title={`Đặt lại mã PIN Caddie — #${pinTarget?.caddieNumber ?? ''} (${pinTarget?.fullName ?? ''})`}
+        description="Thiết lập mã PIN gồm đúng 4 chữ số để Caddie đăng nhập trên điện thoại."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            resetPinMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <div>
+            <Label>Mã PIN mới (4 chữ số) *</Label>
+            <Input
+              required
+              inputMode="numeric"
+              pattern="\d{4}"
+              maxLength={4}
+              placeholder="VD: 1234"
+              value={newPin}
+              onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" onClick={() => setPinTarget(null)}>
+              Hủy
+            </Button>
+            <Button type="submit" disabled={resetPinMutation.isPending || newPin.length !== 4}>
+              {resetPinMutation.isPending ? 'Đang lưu...' : 'Lưu mã PIN'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Confirm Resign / Delete Employee Modal */}
       <Modal

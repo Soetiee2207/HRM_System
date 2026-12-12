@@ -8,7 +8,14 @@ interface AuthContextValue {
   activeWeekNumber: number;
   isDefaultPassword: boolean;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<AuthUser>;
+  loginCaddie: (caddieNumber: string, pin: string) => Promise<AuthUser>;
+  registerCaddie: (payload: {
+    caddieNumber: string;
+    fullName: string;
+    employmentType: 'FULL_TIME' | 'PART_TIME';
+    pin: string;
+  }) => Promise<AuthUser>;
   logout: () => Promise<void>;
   refreshMe: () => Promise<void>;
   clearDefaultPasswordNotice: () => void;
@@ -51,9 +58,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshMe();
   }, [refreshMe]);
 
-  const login = async (email: string, password: string) => {
-    const res = await http.post('/auth/login', { email, password });
-    const d = res.data.data;
+  const applyAuthSession = (d: {
+    accessToken: string;
+    isDefaultPassword?: boolean;
+    user: AuthUser;
+    serverToday: string;
+    activeWeekNumber?: number;
+  }) => {
     localStorage.setItem('hrm_access_token', d.accessToken);
     const defaultPwd = Boolean(d.isDefaultPassword);
     setIsDefaultPassword(defaultPwd);
@@ -65,6 +76,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(d.user);
     setServerToday(d.serverToday);
     setActiveWeekNumber(d.activeWeekNumber ?? 1);
+    return d.user;
+  };
+
+  const login = async (email: string, password: string) => {
+    const res = await http.post('/auth/login', { email, password });
+    return applyAuthSession(res.data.data);
+  };
+
+  const loginCaddie = async (caddieNumber: string, pin: string) => {
+    const res = await http.post('/auth/caddie/login', { caddieNumber, pin });
+    return applyAuthSession(res.data.data);
+  };
+
+  const registerCaddie = async (payload: {
+    caddieNumber: string;
+    fullName: string;
+    employmentType: 'FULL_TIME' | 'PART_TIME';
+    pin: string;
+  }) => {
+    const res = await http.post('/auth/caddie/register', payload);
+    return applyAuthSession(res.data.data);
   };
 
   const logout = async () => {
@@ -94,6 +126,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isDefaultPassword,
         isLoading,
         login,
+        loginCaddie,
+        registerCaddie,
         logout,
         refreshMe,
         clearDefaultPasswordNotice,

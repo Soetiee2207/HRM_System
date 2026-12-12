@@ -15,6 +15,7 @@
     "prisma:seed": "tsx prisma/seed.ts",
     "prisma:sync-leave-codes": "tsx prisma/sync-leave-codes.ts",
     "db:import-phep-2026": "tsx src/scripts/import-phep-nam-2026.ts",
+    "db:import-caddies-2026": "tsx src/scripts/import-caddies-2026.ts",
     "db:backup": "tsx src/scripts/backup-cli.ts",
     "db:restore": "tsx src/scripts/restore-cli.ts"
   },

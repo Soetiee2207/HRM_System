@@ -1,4 +1,4 @@
-export type Role = 'ADMIN' | 'HR_MANAGER' | 'DEPARTMENT_MANAGER';
+export type Role = 'ADMIN' | 'HR_MANAGER' | 'DEPARTMENT_MANAGER' | 'CADDIE';
 
 export type LeaveRequestStatus =
   | 'PENDING_DEPT_MANAGER'
@@ -32,6 +32,13 @@ export interface AuthUser {
   role: Role;
   departmentId: string | null;
   department: DepartmentLite | null;
+  employeeId?: string | null;
+  employee?: {
+    id: string;
+    employeeCode: string;
+    caddieNumber: string | null;
+    employmentType: EmploymentType;
+  } | null;
 }
 
 export interface ShiftRule {
@@ -69,6 +76,7 @@ export interface Department {
 export interface Employee {
   id: string;
   employeeCode: string;
+  caddieNumber?: string | null;
   fullName: string;
   departmentId: string;
   teamName: string | null;
@@ -156,6 +164,8 @@ export interface PendingLeaveCell {
 export interface WeeklyEmployeeRow {
   id: string;
   employeeCode: string;
+  caddieNumber?: string | null;
+  employmentType?: EmploymentType;
   fullName: string;
   teamName: string | null;
   position: string;
@@ -232,6 +242,8 @@ export interface WeekLockDepartmentItem {
 export interface MonthlyReportEmployeeRow {
   employeeId: string;
   employeeCode: string;
+  caddieNumber?: string | null;
+  employmentType?: EmploymentType;
   fullName: string;
   position: string;
   scheduledDays: number;
@@ -353,6 +365,7 @@ export interface LeaveLedgerMonthSnapshot {
 export interface LeaveLedgerRow {
   employeeId: string;
   employeeCode: string;
+  caddieNumber?: string | null;
   fullName: string;
   position: string;
   departmentId: string;

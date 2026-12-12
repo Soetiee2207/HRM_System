@@ -1,14 +1,14 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { getActiveWeekNumber, getTodayVN } from '../../utils/week2027.util';
 import { generateWeeklyExcelBuffer, importWeeklyExcel } from './excel.service';
 
 const router = Router();
-router.use(authenticate);
+router.use(authenticate, requireNonCaddie);
 
 const upload = multer({
   storage: multer.memoryStorage(),

@@ -20,6 +20,7 @@ import { backupRouter } from './modules/backup/backup.routes';
 import { leaveRequestsRouter } from './modules/leave-requests/leave-requests.routes';
 import { leaveLedgerRouter } from './modules/leave-ledger/leave-ledger.routes';
 import { dashboardRouter } from './modules/dashboard/dashboard.routes';
+import { caddieRouter } from './modules/caddie/caddie.routes';
 
 export function createApp() {
   const app = express();
@@ -74,6 +75,7 @@ export function createApp() {
   app.use('/api/v1/leave-requests', leaveRequestsRouter);
   app.use('/api/v1/leave-ledger', leaveLedgerRouter);
   app.use('/api/v1/dashboard', dashboardRouter);
+  app.use('/api/v1/caddie', caddieRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({

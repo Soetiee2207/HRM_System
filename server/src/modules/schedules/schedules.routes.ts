@@ -1,9 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { Prisma, Role } from '@prisma/client';
+import { EmploymentType, Prisma, Role } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { isAdminOrHR, requireAdminOrHR, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { isAdminOrHR, requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
@@ -28,7 +28,7 @@ import { assertMaxOneWeeklyOffPerWeek } from '../../utils/weeklyOffGuard.util';
 import { resolveDepartmentWeekLock } from '../../utils/weekLock.util';
 
 const router = Router();
-router.use(authenticate);
+router.use(authenticate, requireNonCaddie);
 
 const upsertCellSchema = z.object({
   employeeId: z.string().uuid(),
@@ -154,6 +154,8 @@ router.get(
 
     const requestedDeptId = typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
+    const employmentType =
+      typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
     const [departments, locks, pendingLeaves] = await Promise.all([
@@ -169,11 +171,16 @@ router.get(
           employees: {
             where: {
               status: 'ACTIVE',
+              ...(employmentType &&
+              Object.values(EmploymentType).includes(employmentType as EmploymentType)
+                ? { employmentType: employmentType as EmploymentType }
+                : {}),
               ...(search
                 ? {
                     OR: [
                       { fullName: { contains: search, mode: 'insensitive' } },
                       { employeeCode: { contains: search, mode: 'insensitive' } },
+                      { caddieNumber: { contains: search, mode: 'insensitive' } },
                       { position: { contains: search, mode: 'insensitive' } },
                       { teamName: { contains: search, mode: 'insensitive' } },
                     ],
@@ -319,6 +326,8 @@ router.get(
           return {
             id: emp.id,
             employeeCode: emp.employeeCode,
+            caddieNumber: emp.caddieNumber,
+            employmentType: emp.employmentType,
             fullName: emp.fullName,
             teamName: emp.teamName,
             position: emp.position,
