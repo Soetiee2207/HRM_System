@@ -13,7 +13,7 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
 
   if (user) {
-    return <Navigate to="/schedules" replace />;
+    return <Navigate to="/dashboard" replace />;
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -21,7 +21,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login(email.trim(), password);
-      navigate('/schedules', { replace: true });
+      navigate('/dashboard', { replace: true });
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Email hoặc mật khẩu không chính xác.'));
     } finally {
