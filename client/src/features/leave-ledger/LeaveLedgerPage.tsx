@@ -737,13 +737,22 @@ function LeaveImportModal({
   onImported: () => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
+  const [createMissing, setCreateMissing] = useState(true);
   const [preview, setPreview] = useState<{
+    skippedCaddiesCount: number;
     matchedCount: number;
+    updateCount: number;
+    createCount: number;
     unmatchedCount: number;
+    missingContractDateCount: number;
     preview: Array<{
+      action: 'UPDATE' | 'CREATE';
+      oldEmployeeCode: string | null;
       employeeCode: string;
       fullName: string;
+      deptCode: string;
       contractDateYMD: string | null;
+      seniorityDays: number | null;
       annualEntitlement: number;
       carryOverDays: number;
     }>;
@@ -756,6 +765,7 @@ function LeaveImportModal({
       formData.append('file', file);
       formData.append('year', String(year));
       formData.append('dryRun', String(dryRun));
+      formData.append('createMissing', String(createMissing));
       const res = await http.post('/leave-ledger/import-excel', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
@@ -765,7 +775,9 @@ function LeaveImportModal({
       if (dryRun) {
         setPreview(data);
       } else {
-        toast.success(`Đã nhập thành công quỹ phép đầu năm ${year} cho ${data.matchedCount} nhân sự.`);
+        toast.success(
+          `Đã import thành công năm ${year}: cập nhật ${data.updateCount} NV, tạo mới ${data.createCount} NV (bỏ qua ${data.skippedCaddiesCount} caddie).`
+        );
         setPreview(null);
         setFile(null);
         onImported();
@@ -779,12 +791,12 @@ function LeaveImportModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={`Import Bảng Phép Đầu Năm ${year}`}
-      description="Hỗ trợ đọc trực tiếp cấu trúc sheet FULL từ file PHÉP NĂM (Mã NV, Ngày ký HĐLĐ, Phép năm, Phép tồn)."
-      maxWidth="max-w-2xl"
+      title={`Import Bảng Phép & Nhân sự Năm ${year}`}
+      description="Đọc sheet FULL từ PHÉP NĂM: đồng bộ Mã NV thật, Ngày ký HĐLĐ (tính thâm niên), Phép năm, Phép tồn (tối đa 2) và lọc riêng BP.Caddie chỉ giữ 2 quản lý."
+      maxWidth="max-w-3xl"
     >
       <div className="space-y-4 text-xs">
-        <div>
+        <div className="space-y-2">
           <Label>Chọn file Excel (.xlsx)</Label>
           <input
             type="file"
@@ -795,35 +807,62 @@ function LeaveImportModal({
             }}
             className="mt-1 block w-full text-xs text-zinc-600 file:mr-3 file:rounded-md file:border file:border-zinc-300 file:bg-zinc-50 file:px-3 file:py-1.5 file:text-xs file:font-medium hover:file:bg-zinc-100"
           />
+          <label className="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={createMissing}
+              onChange={(e) => setCreateMissing(e.target.checked)}
+            />
+            <span>Tạo mới nhân sự chưa có trong hệ thống (ngoài 67 caddie bỏ qua)</span>
+          </label>
         </div>
 
         {preview && (
           <div className="space-y-2">
-            <div className="flex gap-2">
-              <Badge tone="success">Khớp {preview.matchedCount} nhân sự</Badge>
-              {preview.unmatchedCount > 0 && (
-                <Badge tone="warning">Không khớp {preview.unmatchedCount} dòng</Badge>
+            <div className="flex flex-wrap gap-2">
+              <Badge tone="success">Cập nhật: {preview.updateCount} NV</Badge>
+              {preview.createCount > 0 && (
+                <Badge tone="info">Tạo mới: {preview.createCount} NV</Badge>
+              )}
+              {preview.skippedCaddiesCount > 0 && (
+                <Badge tone="neutral">Đã bỏ qua {preview.skippedCaddiesCount} caddie</Badge>
+              )}
+              {preview.missingContractDateCount > 0 && (
+                <Badge tone="warning">
+                  {preview.missingContractDateCount} NV thiếu ngày HĐLĐ
+                </Badge>
               )}
             </div>
-            <div className="max-h-56 overflow-auto rounded-md border border-zinc-200">
+            <div className="max-h-60 overflow-auto rounded-md border border-zinc-200">
               <table className="w-full border-collapse text-[11px]">
-                <thead className="bg-zinc-50 border-b border-zinc-200">
+                <thead className="bg-zinc-50 border-b border-zinc-200 sticky top-0">
                   <tr>
-                    <th className="px-2 py-1.5 text-left">Mã NV</th>
+                    <th className="px-2 py-1.5 text-left">Bộ phận</th>
+                    <th className="px-2 py-1.5 text-left">Mã cũ → Mã mới</th>
                     <th className="px-2 py-1.5 text-left">Họ và tên</th>
                     <th className="px-2 py-1.5 text-center">Ngày HĐLĐ</th>
-                    <th className="px-2 py-1.5 text-center">Phép năm</th>
-                    <th className="px-2 py-1.5 text-center">Phép tồn</th>
+                    <th className="px-2 py-1.5 text-center">Thâm niên</th>
+                    <th className="px-2 py-1.5 text-center">P.Năm</th>
+                    <th className="px-2 py-1.5 text-center">P.Tồn</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-200">
                   {preview.preview.map((p) => (
-                    <tr key={p.employeeCode}>
-                      <td className="px-2 py-1 font-mono">{p.employeeCode}</td>
+                    <tr key={`${p.deptCode}-${p.employeeCode}`}>
+                      <td className="px-2 py-1">{p.deptCode}</td>
+                      <td className="px-2 py-1 font-mono">
+                        {p.oldEmployeeCode ? `${p.oldEmployeeCode} → ` : '+ '}
+                        <strong>{p.employeeCode}</strong>
+                      </td>
                       <td className="px-2 py-1">{p.fullName}</td>
-                      <td className="px-2 py-1 text-center">{p.contractDateYMD || 'Giữ nguyên'}</td>
-                      <td className="px-2 py-1 text-center">{p.annualEntitlement}</td>
-                      <td className="px-2 py-1 text-center">{p.carryOverDays}</td>
+                      <td className="px-2 py-1 text-center tabular-nums">
+                        {p.contractDateYMD || 'Chưa có'}
+                      </td>
+                      <td className="px-2 py-1 text-center tabular-nums">
+                        {p.seniorityDays !== null ? `+${p.seniorityDays}` : '—'}
+                      </td>
+                      <td className="px-2 py-1 text-center tabular-nums">{p.annualEntitlement}</td>
+                      <td className="px-2 py-1 text-center tabular-nums">{p.carryOverDays}</td>
                     </tr>
                   ))}
                 </tbody>

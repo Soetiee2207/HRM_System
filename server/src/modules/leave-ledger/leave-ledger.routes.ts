@@ -13,6 +13,10 @@ import {
   calculateEmployeeLeaveLedger,
   getContractDateYMD,
 } from '../../utils/leaveBalance.util';
+import {
+  buildPhepNamImportPlan,
+  executePhepNamImportPlan,
+} from '../../utils/phepNamImport.util';
 import { formatDMY, formatYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
 
 const router = Router();
@@ -428,36 +432,6 @@ router.post(
   })
 );
 
-function getExcelCellString(cell: ExcelJS.Cell): string {
-  const val = cell.value;
-  if (val === null || val === undefined) return '';
-  if (typeof val === 'string') return val.trim();
-  if (typeof val === 'number') return String(val);
-  if (val instanceof Date) return formatYMD(val);
-  if (typeof val === 'object') {
-    if ('result' in val && val.result !== undefined && val.result !== null) {
-      if (val.result instanceof Date) return formatYMD(val.result);
-      return String(val.result).trim();
-    }
-    if ('richText' in val && Array.isArray(val.richText)) {
-      return val.richText.map((r) => r.text).join('').trim();
-    }
-    if ('text' in val && typeof val.text === 'string') return val.text.trim();
-  }
-  return String(val).trim();
-}
-
-function getExcelCellNumber(cell: ExcelJS.Cell): number | null {
-  const val = cell.value;
-  if (val === null || val === undefined || val === '') return null;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  if (typeof val === 'object' && 'result' in val && typeof val.result === 'number') {
-    return Number.isFinite(val.result) ? val.result : null;
-  }
-  const n = Number(getExcelCellString(cell));
-  return Number.isFinite(n) ? n : null;
-}
-
 router.post(
   '/import-excel',
   requireAdminOrHR,
@@ -468,101 +442,24 @@ router.post(
     }
     const year = Number(req.body.year) || 2027;
     const dryRun = req.body.dryRun === 'true' || req.body.dryRun === true;
+    const createMissing = req.body.createMissing !== 'false' && req.body.createMissing !== false;
 
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(req.file.buffer as unknown as ArrayBuffer);
 
-    const employees = await prisma.employee.findMany({
-      select: { id: true, employeeCode: true, fullName: true },
+    const plan = await buildPhepNamImportPlan({
+      prisma,
+      workbook: wb,
+      primaryYear: year,
+      syncYears: [year],
+      createMissing,
     });
-    const empByCode = new Map(employees.map((e) => [e.employeeCode.trim().toUpperCase(), e]));
-    const empByName = new Map(employees.map((e) => [e.fullName.trim().toLowerCase(), e]));
 
-    const sheet = wb.getWorksheet('FULL') || wb.worksheets[0];
-    if (!sheet) throw Errors.validation('Không tìm thấy sheet dữ liệu trong file Excel.');
-
-    const matched: Array<{
-      employeeId: string;
-      employeeCode: string;
-      fullName: string;
-      contractDateYMD: string | null;
-      annualEntitlement: number;
-      carryOverDays: number;
-    }> = [];
-    const unmatched: Array<{ row: number; code: string; fullName: string }> = [];
-
-    for (let r = 5; r <= sheet.rowCount; r++) {
-      const row = sheet.getRow(r);
-      const name = getExcelCellString(row.getCell(3)); // Cột C: HỌ VÀ TÊN
-      const code = getExcelCellString(row.getCell(4)); // Cột D: MÃ NV
-      if (!name && !code) continue;
-      if (name.toUpperCase().includes('HỌ') && name.toUpperCase().includes('TÊN')) continue;
-
-      const emp =
-        (code ? empByCode.get(code.toUpperCase()) : undefined) ||
-        (name ? empByName.get(name.toLowerCase()) : undefined);
-      if (!emp) {
-        if (name) unmatched.push({ row: r, code, fullName: name });
-        continue;
-      }
-
-      // Ngày ký HĐLĐ: thử lấy cột G/H/I (ngày/tháng/năm) hoặc cột J (date/formula)
-      let contractDateYMD: string | null = null;
-      const dayN = getExcelCellNumber(row.getCell(7));
-      const monthN = getExcelCellNumber(row.getCell(8));
-      const yearN = getExcelCellNumber(row.getCell(9));
-      if (dayN && monthN && yearN && yearN >= 1980 && yearN <= 2035) {
-        contractDateYMD = `${Math.trunc(yearN)}-${pad2(Math.trunc(monthN))}-${pad2(Math.trunc(dayN))}`;
-      } else {
-        const jStr = getExcelCellString(row.getCell(10));
-        if (/^\d{4}-\d{2}-\d{2}$/.test(jStr)) contractDateYMD = jStr;
-      }
-
-      const rawAnnual = getExcelCellNumber(row.getCell(12)); // Cột L: PHÉP NĂM
-      const rawCarryOver = getExcelCellNumber(row.getCell(14)); // Cột N: PHÉP TỒN
-      const annualEntitlement = rawAnnual !== null ? Math.max(0, Math.min(30, rawAnnual)) : 12;
-      const carryOverDays = rawCarryOver !== null ? Math.max(0, Math.min(2, rawCarryOver)) : 0;
-
-      matched.push({
-        employeeId: emp.id,
-        employeeCode: emp.employeeCode,
-        fullName: emp.fullName,
-        contractDateYMD,
-        annualEntitlement,
-        carryOverDays,
-      });
-    }
-
-    if (!dryRun && matched.length > 0) {
-      const expiryDate = buildDefaultCarryOverExpiry(year);
-      await prisma.$transaction(async (tx) => {
-        for (const item of matched) {
-          if (item.contractDateYMD) {
-            await tx.employee.update({
-              where: { id: item.employeeId },
-              data: { contractDate: parseYMD(item.contractDateYMD) },
-            });
-          }
-          await tx.employeeAnnualLeaveConfig.upsert({
-            where: {
-              uq_employee_leave_year: { employeeId: item.employeeId, year },
-            },
-            update: {
-              annualEntitlement: item.annualEntitlement,
-              carryOverDays: item.carryOverDays,
-              carryOverExpiryDate: expiryDate,
-              updatedById: req.user!.id,
-            },
-            create: {
-              employeeId: item.employeeId,
-              year,
-              annualEntitlement: item.annualEntitlement,
-              carryOverDays: item.carryOverDays,
-              carryOverExpiryDate: expiryDate,
-              updatedById: req.user!.id,
-            },
-          });
-        }
+    if (!dryRun) {
+      await executePhepNamImportPlan({
+        prisma,
+        plan,
+        updatedById: req.user!.id,
       });
     }
 
@@ -571,10 +468,30 @@ router.post(
       data: {
         dryRun,
         year,
-        matchedCount: matched.length,
-        unmatchedCount: unmatched.length,
-        preview: matched.slice(0, 50),
-        unmatched: unmatched.slice(0, 30),
+        sheetName: plan.sheetName,
+        totalDataRows: plan.totalDataRows,
+        skippedCaddiesCount: plan.skippedCaddiesCount,
+        matchedCount: plan.updateCount + plan.createCount,
+        updateCount: plan.updateCount,
+        createCount: plan.createCount,
+        unmatchedCount: plan.skippedMissingCodeCount + plan.unknownDepts.length,
+        duplicateCodesInFile: plan.duplicateCodesInFile,
+        missingContractDateCount: plan.missingContractDateRows.length,
+        preview: plan.actions
+          .filter((a) => a.action !== 'SKIP_MISSING_CODE')
+          .slice(0, 60)
+          .map((a) => ({
+            action: a.action,
+            oldEmployeeCode: a.oldEmployeeCode,
+            employeeCode: a.newEmployeeCode,
+            fullName: a.fullName,
+            deptCode: a.deptCode,
+            contractDateYMD: a.contractDateYMD,
+            seniorityDays: a.seniorityDays,
+            annualEntitlement: a.annualEntitlement,
+            carryOverDays: a.carryOverDays,
+          })),
+        unmatched: plan.missingCodeRows.slice(0, 20),
       },
     });
   })
