@@ -161,6 +161,50 @@ export interface PendingLeaveCell {
   status: LeaveRequestStatus;
 }
 
+export interface ApprovedLeaveCell {
+  id: string;
+  requestedShiftCode: string;
+  previousShiftCode: string | null;
+  reason: string;
+  hrReviewedAt: string | null;
+  hrReviewedByName: string | null;
+}
+
+export interface OvertimeCell {
+  id: string;
+  startTime: string;
+  endTime: string;
+  hours: number;
+  status: OvertimeStatus;
+  reason: string;
+}
+
+export type OvertimeStatus = 'PENDING_HR' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+export type OvertimeCompensationType = 'COMP_OFF' | 'PAID_OT';
+
+export interface OvertimeRecordItem {
+  id: string;
+  employeeId: string;
+  departmentId: string;
+  workDate: string;
+  year: number;
+  weekNumber: number;
+  startTime: string;
+  endTime: string;
+  hours: number;
+  multiplier: number;
+  compensationType: OvertimeCompensationType;
+  reason: string;
+  status: OvertimeStatus;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  createdAt: string;
+  employee: { id: string; employeeCode: string; fullName: string; position: string };
+  department: { id: string; code: string; name: string };
+  createdBy: { id: string; fullName: string; role: Role } | null;
+  reviewedBy: { id: string; fullName: string; role: Role } | null;
+}
+
 export interface WeeklyEmployeeRow {
   id: string;
   employeeCode: string;
@@ -173,6 +217,8 @@ export interface WeeklyEmployeeRow {
   includeInDinner: boolean;
   days: Record<string, DailyEntry>;
   pendingLeaves?: Record<string, PendingLeaveCell>;
+  approvedLeaves?: Record<string, ApprovedLeaveCell>;
+  overtimes?: Record<string, OvertimeCell[]>;
   weeklyMeta: {
     compOffText: string;
     annualLeaveText: string;
@@ -249,6 +295,7 @@ export interface MonthlyReportEmployeeRow {
   scheduledDays: number;
   workingDays: number;
   workUnits: number;
+  overtimeHours: number;
   annualLeaveDays: number;
   compOffDays: number;
   unpaidLeaveDays: number;
@@ -263,6 +310,7 @@ export interface MonthlyReportEmployeeRow {
 export interface MonthlyReportTotals {
   workingDays: number;
   workUnits: number;
+  overtimeHours: number;
   annualLeaveDays: number;
   compOffDays: number;
   unpaidLeaveDays: number;

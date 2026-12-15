@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { DailyEntry, PendingLeaveCell, ShiftRule } from '@/types';
+import type { ApprovedLeaveCell, DailyEntry, OvertimeCell, PendingLeaveCell, ShiftRule } from '@/types';
 import { getShiftCellTone } from '@/lib/shiftFormula';
 import { cn } from '@/lib/utils';
 
 interface ShiftCellEditorProps {
   entry?: DailyEntry;
   pendingLeave?: PendingLeaveCell;
+  approvedLeave?: ApprovedLeaveCell;
+  overtimes?: OvertimeCell[];
   shiftRules: ShiftRule[];
   isAdmin: boolean;
   canEdit: boolean;
@@ -23,6 +25,8 @@ interface ShiftCellEditorProps {
 export function ShiftCellEditor({
   entry,
   pendingLeave,
+  approvedLeave,
+  overtimes,
   shiftRules,
   isAdmin,
   canEdit,
@@ -249,35 +253,54 @@ export function ShiftCellEditor({
         onKeyDown={handleTriggerKeyDown}
         title={
           pendingLeave
-            ? `Đơn chờ ${pendingLeave.status === 'PENDING_HR' ? 'HCNS duyệt cuối' : 'TBP duyệt'}: ${pendingLeave.requestedShiftCode} — Lý do: ${pendingLeave.reason}`
-            : entry?.shiftCode
-              ? `${entry.shiftCode} · ${entry.isWorking ? 'Đi làm' : 'Nghỉ'}${entry.hasLunch ? ' · Ăn trưa' : ''}${entry.hasDinner ? ' · Ăn tối' : ''}${entry.cellNote ? ` · Lý do: ${entry.cellNote}` : ''}`
-              : canEdit
-                ? isAdmin
-                  ? 'Bấm hoặc gõ mã ca (Enter/Tab chuyển ô)'
-                  : 'Bấm để chọn mã ca/nghỉ chuẩn của bộ phận'
-                : 'Đã khóa chỉnh sửa'
+            ? `Chờ HCNS duyệt nghỉ: ${entry?.shiftCode || 'Trống'} → ${pendingLeave.requestedShiftCode} · Lý do: ${pendingLeave.reason}`
+            : approvedLeave
+              ? `Đã được HCNS duyệt (${approvedLeave.hrReviewedByName || 'HCNS'}): ${approvedLeave.requestedShiftCode} · Lý do: ${approvedLeave.reason}`
+              : entry?.shiftCode
+                ? `${entry.shiftCode} · ${entry.isWorking ? 'Đi làm' : 'Nghỉ'}${entry.hasLunch ? ' · Ăn trưa' : ''}${entry.hasDinner ? ' · Ăn tối' : ''}${entry.cellNote ? ` · Lý do: ${entry.cellNote}` : ''}`
+                : canEdit
+                  ? isAdmin
+                    ? 'Bấm hoặc gõ mã ca (Enter/Tab chuyển ô)'
+                    : 'Bấm để chọn mã ca/nghỉ chuẩn của bộ phận'
+                  : 'Đã khóa chỉnh sửa'
         }
         className={cn(
           'relative flex h-full min-h-[34px] w-full items-center justify-center px-1 text-[12px] leading-tight transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-600',
-          getShiftCellTone(entry?.shiftCode ?? ''),
-          pendingLeave && 'ring-1 ring-inset ring-amber-400/80',
+          pendingLeave
+            ? 'bg-red-600 text-white font-bold ring-2 ring-inset ring-red-800 hover:bg-red-700'
+            : approvedLeave
+              ? 'bg-emerald-600 text-white font-bold ring-2 ring-inset ring-emerald-800 hover:bg-emerald-700'
+              : getShiftCellTone(entry?.shiftCode ?? ''),
           canEdit
             ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-emerald-500'
             : 'cursor-default opacity-85'
         )}
       >
-        <span className="truncate max-w-[82px]">{entry?.shiftCode || ''}</span>
-        {pendingLeave && (
+        <span className="truncate max-w-[82px]">
+          {pendingLeave ? pendingLeave.requestedShiftCode : (entry?.shiftCode || '')}
+        </span>
+        {pendingLeave ? (
+          <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-red-900/80 px-1 text-[9px] font-semibold leading-tight text-white">
+            Chờ HCNS
+          </span>
+        ) : approvedLeave ? (
+          <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-emerald-900/75 px-1 text-[9px] font-semibold leading-tight text-white">
+            ✓
+          </span>
+        ) : null}
+        {overtimes && overtimes.length > 0 && (
           <span
+            title={overtimes
+              .map((o) => `Tăng ca ${o.startTime}-${o.endTime} (${o.hours}h): ${o.reason}`)
+              .join(' | ')}
             className={cn(
-              'pointer-events-none absolute top-0.5 left-0.5 rounded px-1 text-[9px] font-semibold leading-tight',
-              pendingLeave.status === 'PENDING_HR'
-                ? 'bg-sky-100 text-sky-800 border border-sky-300'
-                : 'bg-amber-100 text-amber-800 border border-amber-300'
+              'pointer-events-none absolute bottom-0.5 left-0.5 rounded px-1 text-[9px] font-bold leading-tight',
+              overtimes.some((o) => o.status === 'PENDING_HR')
+                ? 'bg-amber-200 text-amber-950'
+                : 'bg-violet-600 text-white'
             )}
           >
-            {pendingLeave.status === 'PENDING_HR' ? `Chờ HCNS:${pendingLeave.requestedShiftCode}` : `Chờ:${pendingLeave.requestedShiftCode}`}
+            +{overtimes.reduce((s, o) => s + o.hours, 0)}h
           </span>
         )}
         {(entry?.hasLunch || entry?.hasDinner) && (

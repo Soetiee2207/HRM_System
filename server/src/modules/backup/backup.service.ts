@@ -5,6 +5,8 @@ import {
   EmployeeStatus,
   EmploymentType,
   Gender,
+  OvertimeCompensationType,
+  OvertimeStatus,
   Prisma,
   Role,
   ShiftCategory,
@@ -112,6 +114,7 @@ export function parseAndValidateBackupBuffer(
     weeklyMetas: raw.data.weeklyMetas,
     weekLocks: raw.data.weekLocks,
     scheduleAuditLogs: raw.data.scheduleAuditLogs ?? [],
+    overtimeRecords: raw.data.overtimeRecords ?? [],
   };
 
   let checksumValid: boolean | null = null;
@@ -131,6 +134,7 @@ export function parseAndValidateBackupBuffer(
     weeklyMetas: data.weeklyMetas.length,
     weekLocks: data.weekLocks.length,
     scheduleAuditLogs: data.scheduleAuditLogs.length,
+    overtimeRecords: data.overtimeRecords?.length ?? 0,
   };
 
   return {
@@ -161,6 +165,7 @@ export async function createBackupSnapshot(
     weeklyMetas,
     weekLocks,
     scheduleAuditLogs,
+    overtimeRecords,
   ] = await Promise.all([
     prisma.department.findMany({ orderBy: { sortOrder: 'asc' } }),
     prisma.departmentShiftRule.findMany({ orderBy: { sortOrder: 'asc' } }),
@@ -193,6 +198,10 @@ export async function createBackupSnapshot(
           orderBy: { createdAt: 'asc' },
         })
       : Promise.resolve([]),
+    prisma.overtimeRecord.findMany({
+      where: { year },
+      orderBy: [{ workDate: 'asc' }, { createdAt: 'asc' }],
+    }),
   ]);
 
   const normalizedData = JSON.parse(
@@ -205,6 +214,7 @@ export async function createBackupSnapshot(
       weeklyMetas,
       weekLocks,
       scheduleAuditLogs,
+      overtimeRecords,
     })
   ) as BackupDataPayload;
 
@@ -228,6 +238,7 @@ export async function createBackupSnapshot(
       weeklyMetas: normalizedData.weeklyMetas.length,
       weekLocks: normalizedData.weekLocks.length,
       scheduleAuditLogs: normalizedData.scheduleAuditLogs.length,
+      overtimeRecords: normalizedData.overtimeRecords?.length ?? 0,
     },
     checksum,
     data: normalizedData,
@@ -245,6 +256,7 @@ export async function getCurrentDbCounts(year: number): Promise<BackupCounts> {
     weeklyMetas,
     weekLocks,
     scheduleAuditLogs,
+    overtimeRecords,
   ] = await Promise.all([
     prisma.department.count(),
     prisma.departmentShiftRule.count(),
@@ -254,6 +266,7 @@ export async function getCurrentDbCounts(year: number): Promise<BackupCounts> {
     prisma.weeklyEmployeeMeta.count({ where: { year } }),
     prisma.weekDepartmentLock.count({ where: { year } }),
     prisma.scheduleAuditLog.count({ where: { year } }),
+    prisma.overtimeRecord.count({ where: { year } }),
   ]);
 
   return {
@@ -265,6 +278,7 @@ export async function getCurrentDbCounts(year: number): Promise<BackupCounts> {
     weeklyMetas,
     weekLocks,
     scheduleAuditLogs,
+    overtimeRecords,
   };
 }
 
@@ -493,6 +507,7 @@ export async function executeBackupRestore(params: {
   const { startDate, endDate } = getYearScheduleDateRange(parsed.year);
   if (params.mode === 'REPLACE_YEAR') {
     await prisma.$transaction([
+      prisma.overtimeRecord.deleteMany({ where: { year: parsed.year } }),
       prisma.scheduleAuditLog.deleteMany({ where: { year: parsed.year } }),
       prisma.weekDepartmentLock.deleteMany({ where: { year: parsed.year } }),
       prisma.weeklyEmployeeMeta.deleteMany({ where: { year: parsed.year } }),
@@ -695,6 +710,65 @@ export async function executeBackupRestore(params: {
     restoredLogs += res.count;
   }
 
+  // 9. OvertimeRecords
+  let restoredOvertimes = 0;
+  const fallbackUserId = existingUsers[0]?.id;
+  if (fallbackUserId) {
+    const preparedOvertimes = (parsed.data.overtimeRecords ?? [])
+      .map((raw) => {
+        const srcEmpId = asString(raw.employeeId);
+        const employeeId = empIdMap.get(srcEmpId) ?? srcEmpId;
+        const srcDeptId = asString(raw.departmentId);
+        const departmentId = deptIdMap.get(srcDeptId) ?? srcDeptId;
+        const workDate = asDate(raw.workDate);
+        const year = asNumber(raw.year, parsed.year);
+        const weekNumber = asNumber(raw.weekNumber, 0);
+        const startTime = asString(raw.startTime);
+        const endTime = asString(raw.endTime);
+        if (!employeeId || !departmentId || !workDate || !weekNumber || !startTime || !endTime) {
+          return null;
+        }
+
+        const rawCreatedBy = asOptionalString(raw.createdById);
+        const createdById =
+          rawCreatedBy && existingUserIds.has(rawCreatedBy) ? rawCreatedBy : fallbackUserId;
+        const rawReviewedBy = asOptionalString(raw.reviewedById);
+        const reviewedById =
+          rawReviewedBy && existingUserIds.has(rawReviewedBy) ? rawReviewedBy : null;
+
+        return {
+          ...(asOptionalString(raw.id) ? { id: asString(raw.id) } : {}),
+          employeeId,
+          departmentId,
+          workDate,
+          year,
+          weekNumber,
+          startTime,
+          endTime,
+          hours: new Prisma.Decimal(asNumber(raw.hours, 1)),
+          multiplier: new Prisma.Decimal(asNumber(raw.multiplier, 1.5)),
+          compensationType:
+            (asString(raw.compensationType, 'COMP_OFF') as OvertimeCompensationType) || 'COMP_OFF',
+          reason: asString(raw.reason, 'Tăng ca'),
+          status: (asString(raw.status, 'PENDING_HR') as OvertimeStatus) || 'PENDING_HR',
+          createdById,
+          reviewedById,
+          reviewedAt: asDate(raw.reviewedAt),
+          reviewNote: asOptionalString(raw.reviewNote),
+          ...(asDate(raw.createdAt) ? { createdAt: asDate(raw.createdAt)! } : {}),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    for (const chunk of chunkArray(preparedOvertimes, 500)) {
+      const res = await prisma.overtimeRecord.createMany({
+        data: chunk,
+        skipDuplicates: true,
+      });
+      restoredOvertimes += res.count;
+    }
+  }
+
   // Reference Role so TypeScript unused import check is avoided if needed later
   void (undefined as unknown as Role | undefined);
 
@@ -711,6 +785,7 @@ export async function executeBackupRestore(params: {
       weeklyMetas: restoredMetas,
       weekLocks: restoredLocks,
       scheduleAuditLogs: restoredLogs,
+      overtimeRecords: restoredOvertimes,
     },
   };
 }

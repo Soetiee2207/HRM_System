@@ -6,6 +6,7 @@ import {
   CalendarDays,
   FileCheck2,
   CalendarRange,
+  Clock,
   BarChart3,
   Building2,
   Users,
@@ -45,15 +46,27 @@ export function AppShell() {
   const { data: leaveBadgeData } = useQuery<{ pendingForMeCount: number }>({
     queryKey: ['leave-requests-badge', user?.id],
     queryFn: async () => {
-      const res = await http.get('/leave-requests', { params: { status: 'PENDING_DEPT_MANAGER' } });
+      const res = await http.get('/leave-requests', { params: { status: 'PENDING_HR' } });
       return res.data.data;
     },
-    enabled: Boolean(user),
+    enabled: Boolean(user) && isAdminOrHR,
     staleTime: 30 * 1000,
     refetchInterval: 60 * 1000,
   });
 
-  const pendingBadgeCount = leaveBadgeData?.pendingForMeCount ?? 0;
+  const { data: overtimeBadgeData } = useQuery<{ pendingForMeCount: number }>({
+    queryKey: ['overtime-badge', user?.id],
+    queryFn: async () => {
+      const res = await http.get('/overtime', { params: { status: 'PENDING_HR' } });
+      return res.data.data;
+    },
+    enabled: Boolean(user) && isAdminOrHR,
+    staleTime: 30 * 1000,
+    refetchInterval: 60 * 1000,
+  });
+
+  const pendingBadgeCount = isAdminOrHR ? (leaveBadgeData?.pendingForMeCount ?? 0) : 0;
+  const pendingOvertimeCount = isAdminOrHR ? (overtimeBadgeData?.pendingForMeCount ?? 0) : 0;
 
   const navItems = [
     { to: '/dashboard', label: 'Tổng quan', icon: LayoutDashboard, visible: true, badge: 0 },
@@ -66,6 +79,7 @@ export function AppShell() {
       badge: pendingBadgeCount,
     },
     { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, visible: true, badge: 0 },
+    { to: '/overtime', label: 'Tăng ca', icon: Clock, visible: true, badge: pendingOvertimeCount },
     { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: true, badge: 0 },
     { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: true, badge: 0 },
     {
@@ -326,6 +340,7 @@ export function AppShell() {
             <div className="grid grid-cols-2 gap-2">
               {[
                 { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, show: true },
+                { to: '/overtime', label: 'Tăng ca', icon: Clock, show: true },
                 { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, show: true },
                 { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, show: true },
                 {

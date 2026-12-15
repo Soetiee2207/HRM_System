@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculateOvertimeHours,
+  hasOvertimeOverlap,
+  parseHHMMToMinutes,
+} from './overtime.util';
+
+test('parseHHMMToMinutes parses valid 24h times and rejects invalid strings', () => {
+  assert.equal(parseHHMMToMinutes('00:00'), 0);
+  assert.equal(parseHHMMToMinutes('17:30'), 17 * 60 + 30);
+  assert.equal(parseHHMMToMinutes('23:59'), 23 * 60 + 59);
+
+  assert.throws(() => parseHHMMToMinutes('24:00'));
+  assert.throws(() => parseHHMMToMinutes('17:65'));
+  assert.throws(() => parseHHMMToMinutes('5pm'));
+});
+
+test('calculateOvertimeHours handles same-day and overnight shifts accurately', () => {
+  assert.equal(calculateOvertimeHours('17:30', '20:00'), 2.5);
+  assert.equal(calculateOvertimeHours('18:00', '19:45'), 1.75);
+  assert.equal(calculateOvertimeHours('22:00', '01:30'), 3.5);
+});
+
+test('calculateOvertimeHours rejects equal times or >16 hour sessions', () => {
+  assert.throws(() => calculateOvertimeHours('17:30', '17:30'));
+  assert.throws(() => calculateOvertimeHours('06:00', '23:00')); // 17 hours
+});
+
+test('hasOvertimeOverlap detects overlapping intervals including overnight shifts', () => {
+  const existing = [{ startTime: '17:30', endTime: '20:00' }];
+  assert.equal(hasOvertimeOverlap(existing, '19:00', '21:00'), true);
+  assert.equal(hasOvertimeOverlap(existing, '16:00', '18:00'), true);
+  // Touching boundary 20:00 -> 22:00 is allowed (no overlap)
+  assert.equal(hasOvertimeOverlap(existing, '20:00', '22:00'), false);
+
+  const overnightExisting = [{ startTime: '22:00', endTime: '01:30' }];
+  assert.equal(hasOvertimeOverlap(overnightExisting, '23:00', '02:00'), true);
+  assert.equal(hasOvertimeOverlap(overnightExisting, '17:30', '22:00'), false);
+});

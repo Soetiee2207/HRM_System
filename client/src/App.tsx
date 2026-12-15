@@ -5,6 +5,7 @@ import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from '@/stores/auth.context';
 import { AppShell } from '@/components/layout/AppShell';
 import { LoginPage } from '@/features/auth/LoginPage';
+import { FEATURES } from '@/config/features';
 
 const DashboardPage = lazy(() =>
   import('@/features/dashboard/DashboardPage').then((m) => ({ default: m.DashboardPage }))
@@ -19,6 +20,9 @@ const LeaveApprovalsPage = lazy(() =>
 );
 const LeaveLedgerPage = lazy(() =>
   import('@/features/leave-ledger/LeaveLedgerPage').then((m) => ({ default: m.LeaveLedgerPage }))
+);
+const OvertimePage = lazy(() =>
+  import('@/features/overtime/OvertimePage').then((m) => ({ default: m.OvertimePage }))
 );
 const ReportsPage = lazy(() =>
   import('@/features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage }))
@@ -83,13 +87,16 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 function NonCaddieRoute({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   if (user?.role === 'CADDIE') {
-    return <Navigate to="/caddie" replace />;
+    return <Navigate to={FEATURES.ENABLE_CADDIE_PORTAL ? '/caddie' : '/login'} replace />;
   }
   return <>{children}</>;
 }
 
 function CaddieOnlyRoute({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  if (!FEATURES.ENABLE_CADDIE_PORTAL) {
+    return <Navigate to={user?.role && user.role !== 'CADDIE' ? '/dashboard' : '/login'} replace />;
+  }
   if (user?.role !== 'CADDIE') {
     return <Navigate to="/dashboard" replace />;
   }
@@ -150,6 +157,7 @@ export function App() {
                 <Route path="schedules" element={<SchedulesPage />} />
                 <Route path="leave-approvals" element={<LeaveApprovalsPage />} />
                 <Route path="leave-ledger" element={<LeaveLedgerPage />} />
+                <Route path="overtime" element={<OvertimePage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="employees" element={<EmployeesPage />} />
                 <Route

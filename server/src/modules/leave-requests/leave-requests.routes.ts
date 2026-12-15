@@ -143,12 +143,9 @@ router.get(
       }),
     ]);
 
-    const pendingForMeCount =
-      req.user!.role === 'DEPARTMENT_MANAGER'
-        ? pendingDeptCount
-        : req.user!.role === 'HR_MANAGER'
-          ? pendingHrCount
-          : pendingDeptCount + pendingHrCount;
+    const pendingForMeCount = isAdminOrHR(req.user!.role)
+      ? pendingHrCount + pendingDeptCount
+      : 0;
 
     res.json({
       success: true,
@@ -212,7 +209,7 @@ router.post(
     const normalizedCode = normalizeShiftCode(body.requestedShiftCode);
     if (!requiresLeaveApprovalCode(normalizedCode)) {
       throw Errors.validation(
-        `Mã "${normalizedCode}" không thuộc nhóm mã nghỉ cần duyệt 2 cấp (NT được điền trực tiếp trên bảng tuần).`
+        `Mã "${normalizedCode}" không thuộc nhóm mã nghỉ cần Phòng HCNS duyệt (NT được điền trực tiếp trên bảng tuần).`
       );
     }
 
@@ -367,8 +364,11 @@ router.post(
         requestedShiftCode: canonicalCode,
         previousShiftCode: existingSchedule?.shiftCode ?? null,
         reason: body.reason.trim(),
-        status: 'PENDING_DEPT_MANAGER',
+        status: 'PENDING_HR',
         requestedById: req.user!.id,
+        deptReviewedById: req.user!.id,
+        deptReviewedAt: new Date(),
+        deptReviewNote: 'Tổ trưởng/TBP tạo trực tiếp trên lịch',
       },
       include: {
         employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
@@ -441,10 +441,8 @@ router.patch(
     });
     if (!existing) throw Errors.notFound('Không tìm thấy đơn xin nghỉ.');
 
-    if (existing.status !== 'PENDING_HR') {
-      if (!(req.user!.role === 'ADMIN' && existing.status === 'PENDING_DEPT_MANAGER')) {
-        throw Errors.validation('Đơn nghỉ phải được Trưởng bộ phận duyệt (Cấp 1) trước khi Phòng HCNS duyệt cuối.');
-      }
+    if (existing.status !== 'PENDING_HR' && existing.status !== 'PENDING_DEPT_MANAGER') {
+      throw Errors.validation('Đơn nghỉ này đã được xử lý trước đó.');
     }
 
     const workDateYMD = formatYMD(existing.workDate);
@@ -570,35 +568,9 @@ router.patch(
     const existing = await prisma.leaveRequest.findUnique({ where: { id } });
     if (!existing) throw Errors.notFound('Không tìm thấy đơn xin nghỉ.');
 
-    if (existing.status === 'PENDING_DEPT_MANAGER') {
-      const canReject =
-        req.user!.role === 'ADMIN' ||
-        (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
-      if (!canReject) {
-        throw Errors.forbiddenDepartment('Bạn chỉ có thể từ chối đơn thuộc bộ phận mình.');
-      }
-      const updated = await prisma.leaveRequest.update({
-        where: { id },
-        data: {
-          status: 'REJECTED',
-          deptReviewedById: req.user!.id,
-          deptReviewedAt: new Date(),
-          deptReviewNote: body.reviewNote.trim(),
-        },
-        include: {
-          employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-          department: { select: { id: true, code: true, name: true } },
-          requestedBy: { select: { id: true, fullName: true, role: true } },
-          deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-          hrReviewedBy: { select: { id: true, fullName: true, role: true } },
-        },
-      });
-      return res.json({ success: true, data: serializeLeaveRequest(updated) });
-    }
-
-    if (existing.status === 'PENDING_HR') {
+    if (existing.status === 'PENDING_DEPT_MANAGER' || existing.status === 'PENDING_HR') {
       if (!isAdminOrHR(req.user!.role)) {
-        throw Errors.forbiddenRole('Chỉ Phòng HCNS hoặc Admin mới có quyền từ chối đơn ở bước duyệt cuối.');
+        throw Errors.forbiddenRole('Chỉ Phòng HCNS hoặc Admin mới có quyền từ chối đơn xin nghỉ.');
       }
       const updated = await prisma.leaveRequest.update({
         where: { id },
@@ -638,8 +610,7 @@ router.patch(
       isAdminOrHR(req.user!.role) ||
       existing.requestedById === req.user!.id ||
       (req.user!.role === 'DEPARTMENT_MANAGER' &&
-        req.user!.departmentId === existing.departmentId &&
-        existing.status === 'PENDING_DEPT_MANAGER');
+        req.user!.departmentId === existing.departmentId);
 
     if (!canCancel) {
       throw Errors.forbiddenRole('Bạn không có quyền hủy đơn xin nghỉ này.');

@@ -158,7 +158,7 @@ router.get(
       typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    const [departments, locks, pendingLeaves] = await Promise.all([
+    const [departments, locks, pendingLeaves, approvedLeaves, overtimeRows] = await Promise.all([
       prisma.department.findMany({
         where: {
           isActive: true,
@@ -229,6 +229,43 @@ router.get(
           status: true,
         },
       }),
+      prisma.leaveRequest.findMany({
+        where: {
+          year,
+          weekNumber: week.weekNumber,
+          status: 'APPROVED',
+          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+        },
+        select: {
+          id: true,
+          employeeId: true,
+          workDate: true,
+          requestedShiftCode: true,
+          previousShiftCode: true,
+          reason: true,
+          hrReviewedAt: true,
+          hrReviewedBy: { select: { fullName: true } },
+        },
+      }),
+      prisma.overtimeRecord.findMany({
+        where: {
+          year,
+          weekNumber: week.weekNumber,
+          status: { in: ['PENDING_HR', 'APPROVED'] },
+          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+        },
+        select: {
+          id: true,
+          employeeId: true,
+          workDate: true,
+          startTime: true,
+          endTime: true,
+          hours: true,
+          status: true,
+          reason: true,
+        },
+        orderBy: { startTime: 'asc' },
+      }),
     ]);
 
     const pendingByEmpDate = new Map<
@@ -247,6 +284,53 @@ router.get(
         reason: lr.reason,
         status: lr.status,
       });
+    }
+
+    const approvedByEmpDate = new Map<
+      string,
+      {
+        id: string;
+        requestedShiftCode: string;
+        previousShiftCode: string | null;
+        reason: string;
+        hrReviewedAt: string | null;
+        hrReviewedByName: string | null;
+      }
+    >();
+    for (const lr of approvedLeaves) {
+      approvedByEmpDate.set(`${lr.employeeId}_${formatYMD(lr.workDate)}`, {
+        id: lr.id,
+        requestedShiftCode: lr.requestedShiftCode,
+        previousShiftCode: lr.previousShiftCode,
+        reason: lr.reason,
+        hrReviewedAt: lr.hrReviewedAt ? lr.hrReviewedAt.toISOString() : null,
+        hrReviewedByName: lr.hrReviewedBy?.fullName ?? null,
+      });
+    }
+
+    const overtimesByEmpDate = new Map<
+      string,
+      Array<{
+        id: string;
+        startTime: string;
+        endTime: string;
+        hours: number;
+        status: string;
+        reason: string;
+      }>
+    >();
+    for (const ot of overtimeRows) {
+      const key = `${ot.employeeId}_${formatYMD(ot.workDate)}`;
+      const list = overtimesByEmpDate.get(key) ?? [];
+      list.push({
+        id: ot.id,
+        startTime: ot.startTime,
+        endTime: ot.endTime,
+        hours: Number(ot.hours),
+        status: ot.status,
+        reason: ot.reason,
+      });
+      overtimesByEmpDate.set(key, list);
     }
 
     const lockByDeptId = new Map(locks.map((l) => [l.departmentId, l]));
@@ -318,9 +402,35 @@ router.get(
               status: string;
             }
           > = {};
+          const approvedLeavesMap: Record<
+            string,
+            {
+              id: string;
+              requestedShiftCode: string;
+              previousShiftCode: string | null;
+              reason: string;
+              hrReviewedAt: string | null;
+              hrReviewedByName: string | null;
+            }
+          > = {};
+          const overtimesMap: Record<
+            string,
+            Array<{
+              id: string;
+              startTime: string;
+              endTime: string;
+              hours: number;
+              status: string;
+              reason: string;
+            }>
+          > = {};
           for (const d of week.days) {
             const p = pendingByEmpDate.get(`${emp.id}_${d.date}`);
             if (p) pendingLeavesMap[d.date] = p;
+            const a = approvedByEmpDate.get(`${emp.id}_${d.date}`);
+            if (a) approvedLeavesMap[d.date] = a;
+            const otList = overtimesByEmpDate.get(`${emp.id}_${d.date}`);
+            if (otList && otList.length > 0) overtimesMap[d.date] = otList;
           }
 
           return {
@@ -335,6 +445,8 @@ router.get(
             includeInDinner: emp.includeInDinner,
             days: daysMap,
             pendingLeaves: pendingLeavesMap,
+            approvedLeaves: approvedLeavesMap,
+            overtimes: overtimesMap,
             weeklyMeta: {
               compOffText: meta?.compOffText ?? '',
               annualLeaveText: meta?.annualLeaveText ?? '',
@@ -565,10 +677,10 @@ router.put(
       throw Errors.forbiddenRole('Chỉ Admin hoặc Phòng HCNS mới có quyền tùy chỉnh suất ăn ngoại lệ.');
     }
 
-    // 4. Ngoài Nghỉ tuần (NT), các mã nghỉ còn lại phải đi qua quy trình nhập lý do & duyệt 2 cấp
+    // 4. Ngoài Nghỉ tuần (NT), các mã nghỉ còn lại phải đi qua quy trình nhập lý do & gửi Phòng HCNS duyệt
     if (!isPrivileged && trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
       throw Errors.validation(
-        `Mã nghỉ "${trimmedCode}" bắt buộc phải nhập lý do và gửi duyệt 2 cấp (Trưởng bộ phận -> Phòng HCNS).`
+        `Mã nghỉ "${trimmedCode}" bắt buộc phải nhập lý do và gửi Phòng HCNS duyệt.`
       );
     }
 

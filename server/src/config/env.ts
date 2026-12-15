@@ -19,6 +19,7 @@ const envSchema = z.object({
   CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
   COMPANY_TIMEZONE: z.string().default('Asia/Ho_Chi_Minh'),
   SERVE_STATIC: z.string().optional(),
+  ENABLE_CADDIE_PORTAL: z.string().default('false'),
   VERCEL_URL: z.string().optional(),
   VERCEL_PROJECT_PRODUCTION_URL: z.string().optional(),
   BACKUP_CRON_SECRET: z.string().optional(),

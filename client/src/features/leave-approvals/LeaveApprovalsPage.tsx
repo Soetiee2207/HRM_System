@@ -17,14 +17,14 @@ import { OFF_CODE_LABELS } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
-type TabKey = 'MY_QUEUE' | 'PENDING_HR' | 'APPROVED' | 'HISTORY';
+type TabKey = 'PENDING_HR' | 'APPROVED' | 'HISTORY';
 
 const STATUS_META: Record<
   LeaveRequestStatus,
   { label: string; tone: 'warning' | 'info' | 'success' | 'danger' | 'neutral' }
 > = {
-  PENDING_DEPT_MANAGER: { label: 'Chờ Trưởng BP duyệt', tone: 'warning' },
-  PENDING_HR: { label: 'Chờ HCNS duyệt cuối', tone: 'info' },
+  PENDING_DEPT_MANAGER: { label: 'Chờ HCNS duyệt', tone: 'danger' },
+  PENDING_HR: { label: 'Chờ HCNS duyệt', tone: 'danger' },
   APPROVED: { label: 'Đã duyệt chính thức', tone: 'success' },
   REJECTED: { label: 'Từ chối', tone: 'danger' },
   CANCELLED: { label: 'Đã hủy', tone: 'neutral' },
@@ -53,7 +53,7 @@ export function LeaveApprovalsPage() {
   const isHR = user?.role === 'HR_MANAGER';
   const isAdminOrHR = isAdmin || isHR;
 
-  const [tab, setTab] = useState<TabKey>('MY_QUEUE');
+  const [tab, setTab] = useState<TabKey>('PENDING_HR');
   const [departmentId, setDepartmentId] = useState('');
   const [search, setSearch] = useState('');
   const [rejectTarget, setRejectTarget] = useState<LeaveRequestItem | null>(null);
@@ -69,17 +69,11 @@ export function LeaveApprovalsPage() {
   });
 
   const statusParam =
-    tab === 'MY_QUEUE'
-      ? isHR
-        ? 'PENDING_HR'
-        : isAdmin
-          ? undefined
-          : 'PENDING_DEPT_MANAGER'
-      : tab === 'PENDING_HR'
-        ? 'PENDING_HR'
-        : tab === 'APPROVED'
-          ? 'APPROVED'
-          : undefined;
+    tab === 'PENDING_HR'
+      ? undefined
+      : tab === 'APPROVED'
+        ? 'APPROVED'
+        : undefined;
 
   const { data, isLoading } = useQuery<{
     items: LeaveRequestItem[];
@@ -101,14 +95,14 @@ export function LeaveApprovalsPage() {
 
   const filteredItems = useMemo(() => {
     const raw = data?.items ?? [];
-    if (tab === 'MY_QUEUE' && isAdmin) {
-      return raw.filter((r) => r.status === 'PENDING_DEPT_MANAGER' || r.status === 'PENDING_HR');
+    if (tab === 'PENDING_HR') {
+      return raw.filter((r) => r.status === 'PENDING_HR' || r.status === 'PENDING_DEPT_MANAGER');
     }
     if (tab === 'HISTORY') {
       return raw.filter((r) => r.status === 'REJECTED' || r.status === 'CANCELLED');
     }
     return raw;
-  }, [data?.items, tab, isAdmin]);
+  }, [data?.items, tab]);
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
@@ -118,23 +112,12 @@ export function LeaveApprovalsPage() {
     queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
   };
 
-  const deptApproveMutation = useMutation({
-    mutationFn: async (id: string) => {
-      await http.patch(`/leave-requests/${id}/dept-approve`, {});
-    },
-    onSuccess: () => {
-      toast.success('Đã duyệt Cấp 1 và đẩy lên Phòng HCNS duyệt cuối.');
-      invalidateAll();
-    },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
-  });
-
   const hrApproveMutation = useMutation({
     mutationFn: async (id: string) => {
       await http.patch(`/leave-requests/${id}/hr-approve`, {});
     },
     onSuccess: () => {
-      toast.success('Phòng HCNS đã duyệt cuối. Lịch nghỉ đã hiển thị chính thức trên hệ thống.');
+      toast.success('Phòng HCNS đã duyệt. Ô lịch nghỉ đã chuyển màu xanh lá chính thức.');
       invalidateAll();
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
@@ -167,22 +150,17 @@ export function LeaveApprovalsPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
-  const canDeptApprove = (item: LeaveRequestItem) =>
-    item.status === 'PENDING_DEPT_MANAGER' &&
-    (isAdmin || (user?.departmentId !== null && user?.departmentId === item.departmentId));
-
   const canHrApprove = (item: LeaveRequestItem) =>
-    isAdminOrHR &&
-    (item.status === 'PENDING_HR' || (isAdmin && item.status === 'PENDING_DEPT_MANAGER'));
+    isAdminOrHR && (item.status === 'PENDING_HR' || item.status === 'PENDING_DEPT_MANAGER');
 
   const canReject = (item: LeaveRequestItem) =>
-    (item.status === 'PENDING_DEPT_MANAGER' &&
-      (isAdmin || (user?.departmentId !== null && user?.departmentId === item.departmentId))) ||
-    (item.status === 'PENDING_HR' && isAdminOrHR);
+    isAdminOrHR && (item.status === 'PENDING_HR' || item.status === 'PENDING_DEPT_MANAGER');
 
   const canCancel = (item: LeaveRequestItem) =>
     (item.status === 'PENDING_DEPT_MANAGER' || item.status === 'PENDING_HR') &&
-    (isAdminOrHR || item.requestedBy?.id === user?.id);
+    (isAdminOrHR ||
+      item.requestedBy?.id === user?.id ||
+      (user?.departmentId !== null && user?.departmentId === item.departmentId));
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-zinc-50/40">
@@ -190,15 +168,15 @@ export function LeaveApprovalsPage() {
         <div>
           <h1 className="text-base font-semibold tracking-tight text-zinc-950 flex items-center gap-2">
             <FileCheck2 className="h-4 w-4 text-emerald-700" />
-            <span>Duyệt Lịch Nghỉ 2 Cấp</span>
-            {(data?.pendingForMeCount ?? 0) > 0 && (
-              <Badge tone="warning" className="tabular-nums">
-                {data?.pendingForMeCount} chờ bạn duyệt
+            <span>{isAdminOrHR ? 'Duyệt Lịch Nghỉ (Phòng HCNS)' : 'Theo Dõi Đơn Xin Nghỉ Bộ Phận'}</span>
+            {isAdminOrHR && (data?.pendingForMeCount ?? 0) > 0 && (
+              <Badge tone="danger" className="tabular-nums">
+                {data?.pendingForMeCount} chờ HCNS duyệt
               </Badge>
             )}
           </h1>
           <p className="text-xs text-zinc-500">
-            Luồng xử lý: Lý do bắt buộc → Trưởng bộ phận duyệt (Cấp 1) → Phòng HCNS duyệt cuối (Cấp 2) → Hiển thị lên hệ thống.
+            Tổ trưởng / Bộ phận sửa lịch sang nghỉ → Ô màu đỏ (Chờ HCNS) → Phòng HCNS duyệt → Ô màu xanh lá chính thức.
           </p>
         </div>
 
@@ -233,14 +211,9 @@ export function LeaveApprovalsPage() {
       <div className="flex items-center gap-1.5 overflow-x-auto border-b border-zinc-200 bg-white px-4 py-2 sm:px-6 shrink-0">
         {[
           {
-            key: 'MY_QUEUE' as TabKey,
-            label: 'Chờ tôi duyệt',
-            count: data?.pendingForMeCount ?? 0,
-          },
-          {
             key: 'PENDING_HR' as TabKey,
-            label: 'Đang chờ HCNS duyệt',
-            count: data?.counts.pendingHr ?? 0,
+            label: isAdminOrHR ? 'Chờ HCNS duyệt' : 'Đang chờ HCNS duyệt',
+            count: (data?.counts.pendingHr ?? 0) + (data?.counts.pendingDept ?? 0),
           },
           {
             key: 'APPROVED' as TabKey,
@@ -295,8 +268,6 @@ export function LeaveApprovalsPage() {
               const meta = STATUS_META[item.status];
               const codeLabel =
                 OFF_CODE_LABELS[item.requestedShiftCode.toUpperCase()] ?? item.requestedShiftCode;
-              const step1Done =
-                item.status === 'PENDING_HR' || item.status === 'APPROVED';
               const step2Done = item.status === 'APPROVED';
 
               return (
@@ -341,16 +312,6 @@ export function LeaveApprovalsPage() {
 
                     {/* Action buttons */}
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {canDeptApprove(item) && (
-                        <Button
-                          size="sm"
-                          disabled={deptApproveMutation.isPending}
-                          onClick={() => deptApproveMutation.mutate(item.id)}
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>Duyệt → Chuyển HCNS</span>
-                        </Button>
-                      )}
                       {canHrApprove(item) && (
                         <Button
                           size="sm"
@@ -359,11 +320,7 @@ export function LeaveApprovalsPage() {
                           onClick={() => hrApproveMutation.mutate(item.id)}
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>
-                            {item.status === 'PENDING_DEPT_MANAGER'
-                              ? 'Admin duyệt áp dụng ngay'
-                              : 'HCNS Duyệt cuối'}
-                          </span>
+                          <span>HCNS Duyệt</span>
                         </Button>
                       )}
                       {canReject(item) && (
@@ -405,25 +362,17 @@ export function LeaveApprovalsPage() {
                     {item.reason}
                   </div>
 
-                  {/* 2-step timeline */}
+                  {/* 1-step HR timeline */}
                   <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
                     <span>
                       Tạo bởi <strong>{item.requestedBy?.fullName ?? 'Hệ thống'}</strong> ({formatDateTimeVN(item.createdAt)})
                     </span>
                     <ArrowRight className="h-3 w-3 text-zinc-400" />
-                    <span className={step1Done ? 'text-emerald-700 font-medium' : ''}>
-                      Cấp 1 (TBP):{' '}
-                      {item.deptReviewedBy
-                        ? `${item.deptReviewedBy.fullName} (${formatDateTimeVN(item.deptReviewedAt)})`
-                        : 'Đang chờ'}
-                      {item.deptReviewNote ? ` — "${item.deptReviewNote}"` : ''}
-                    </span>
-                    <ArrowRight className="h-3 w-3 text-zinc-400" />
-                    <span className={step2Done ? 'text-emerald-700 font-medium' : ''}>
-                      Cấp 2 (HCNS):{' '}
+                    <span className={step2Done ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
+                      HCNS duyệt:{' '}
                       {item.hrReviewedBy
                         ? `${item.hrReviewedBy.fullName} (${formatDateTimeVN(item.hrReviewedAt)})`
-                        : 'Đang chờ'}
+                        : 'Đang chờ duyệt (ô lịch màu đỏ)'}
                       {item.hrReviewNote ? ` — "${item.hrReviewNote}"` : ''}
                     </span>
                   </div>

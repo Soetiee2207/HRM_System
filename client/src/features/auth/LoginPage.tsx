@@ -4,6 +4,7 @@ import { Eye, EyeOff, Flag, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/stores/auth.context';
 import { http, getApiErrorMessage } from '@/api/http';
+import { FEATURES } from '@/config/features';
 import { Button, Input, Label, Select } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
@@ -37,7 +38,12 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
 
   if (user) {
-    return <Navigate to={user.role === 'CADDIE' ? '/caddie' : '/dashboard'} replace />;
+    if (user.role === 'CADDIE' && FEATURES.ENABLE_CADDIE_PORTAL) {
+      return <Navigate to="/caddie" replace />;
+    }
+    if (user.role !== 'CADDIE') {
+      return <Navigate to="/dashboard" replace />;
+    }
   }
 
   const handleStaffSubmit = async (e: React.FormEvent) => {
@@ -141,36 +147,38 @@ export function LoginPage() {
           </div>
 
           {/* 2 Main Portal Tabs */}
-          <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl bg-zinc-100 p-1">
-            <button
-              type="button"
-              onClick={() => setPortalTab('STAFF')}
-              className={cn(
-                'flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer',
-                portalTab === 'STAFF'
-                  ? 'bg-white text-emerald-900 shadow-xs'
-                  : 'text-zinc-600 hover:text-zinc-900'
-              )}
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>Quản lý / Văn phòng</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPortalTab('CADDIE')}
-              className={cn(
-                'flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer',
-                portalTab === 'CADDIE'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-zinc-600 hover:text-zinc-900'
-              )}
-            >
-              <Flag className="h-3.5 w-3.5" />
-              <span>Dành cho Caddie</span>
-            </button>
-          </div>
+          {FEATURES.ENABLE_CADDIE_PORTAL && (
+            <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl bg-zinc-100 p-1">
+              <button
+                type="button"
+                onClick={() => setPortalTab('STAFF')}
+                className={cn(
+                  'flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer',
+                  portalTab === 'STAFF'
+                    ? 'bg-white text-emerald-900 shadow-xs'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                )}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Quản lý / Văn phòng</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPortalTab('CADDIE')}
+                className={cn(
+                  'flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer',
+                  portalTab === 'CADDIE'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                )}
+              >
+                <Flag className="h-3.5 w-3.5" />
+                <span>Dành cho Caddie</span>
+              </button>
+            </div>
+          )}
 
-          {portalTab === 'STAFF' ? (
+          {!FEATURES.ENABLE_CADDIE_PORTAL || portalTab === 'STAFF' ? (
             <form onSubmit={handleStaffSubmit} className="space-y-4">
               <div>
                 <Label htmlFor="login-email">Email</Label>
@@ -202,17 +210,23 @@ export function LoginPage() {
                 {submitting ? 'Đang xác thực...' : 'Đăng nhập hệ thống'}
               </Button>
 
-              <p className="border-t border-zinc-100 pt-3 text-center text-[11px] text-slate-400">
-                Tài khoản quản lý do Admin cấp. Caddie vui lòng chọn tab{' '}
-                <button
-                  type="button"
-                  onClick={() => setPortalTab('CADDIE')}
-                  className="font-semibold text-emerald-700 hover:underline cursor-pointer"
-                >
-                  Dành cho Caddie
-                </button>
-                .
-              </p>
+              {FEATURES.ENABLE_CADDIE_PORTAL ? (
+                <p className="border-t border-zinc-100 pt-3 text-center text-[11px] text-slate-400">
+                  Tài khoản quản lý do Admin cấp. Caddie vui lòng chọn tab{' '}
+                  <button
+                    type="button"
+                    onClick={() => setPortalTab('CADDIE')}
+                    className="font-semibold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Dành cho Caddie
+                  </button>
+                  .
+                </p>
+              ) : (
+                <p className="border-t border-zinc-100 pt-3 text-center text-[11px] text-slate-400">
+                  Hệ thống nội bộ — Sử dụng tài khoản do Admin / Phòng HCNS cấp.
+                </p>
+              )}
             </form>
           ) : (
             <div className="space-y-4">

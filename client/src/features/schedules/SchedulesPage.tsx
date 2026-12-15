@@ -662,6 +662,12 @@ export function SchedulesPage() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1 font-medium text-red-700">
+            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-red-600" /> Chờ HCNS duyệt nghỉ
+          </span>
+          <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
+            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-600" /> HCNS đã duyệt ✓
+          </span>
           <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
             <span className="inline-block h-2 w-2 rounded-xs bg-emerald-400" /> Ca sáng A
           </span>
@@ -1216,6 +1222,8 @@ function DepartmentSection({
                   <ShiftCellEditor
                     entry={emp.days[d.date]}
                     pendingLeave={emp.pendingLeaves?.[d.date]}
+                    approvedLeave={emp.approvedLeaves?.[d.date]}
+                    overtimes={emp.overtimes?.[d.date]}
                     shiftRules={dept.shiftRules}
                     isAdmin={isAdmin}
                     canEdit={canEdit}

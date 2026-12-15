@@ -208,14 +208,19 @@ export function ReportsPage() {
                   <th className="border-r border-zinc-200 bg-emerald-50/60 px-2 py-2 text-center text-emerald-900">
                     Bữa trưa
                   </th>
-                  <th className="bg-blue-50/60 px-2 py-2 text-center text-blue-900">Bữa tối</th>
+                  <th className="border-r border-zinc-200 bg-blue-50/60 px-2 py-2 text-center text-blue-900">
+                    Bữa tối
+                  </th>
+                  <th className="bg-violet-50/60 px-2 py-2 text-center text-violet-900">
+                    Tăng ca (giờ)
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {filteredDepartments.map((dept) => (
                   <>
                     <tr key={`h-${dept.departmentId}`} className="border-t-2 border-b border-zinc-200 bg-zinc-50">
-                      <td colSpan={15} className="px-3 py-1.5 text-xs font-semibold text-zinc-950">
+                      <td colSpan={16} className="px-3 py-1.5 text-xs font-semibold text-zinc-950">
                         {dept.code}{' '}
                         <span className="font-normal text-zinc-500">— {dept.name}</span>
                         <Badge tone="neutral" className="ml-2 tabular-nums">
@@ -276,8 +281,11 @@ export function ReportsPage() {
                         <td className="border-r border-zinc-200 bg-emerald-50/30 px-2 py-1.5 text-center font-medium text-emerald-800 tabular-nums">
                           {emp.lunches}
                         </td>
-                        <td className="bg-blue-50/30 px-2 py-1.5 text-center font-medium text-blue-800 tabular-nums">
+                        <td className="border-r border-zinc-200 bg-blue-50/30 px-2 py-1.5 text-center font-medium text-blue-800 tabular-nums">
                           {emp.dinners}
+                        </td>
+                        <td className="bg-violet-50/30 px-2 py-1.5 text-center font-medium text-violet-800 tabular-nums">
+                          {emp.overtimeHours > 0 ? emp.overtimeHours.toFixed(1) : '—'}
                         </td>
                       </tr>
                     ))}
@@ -318,8 +326,11 @@ export function ReportsPage() {
                       <td className="border-r border-zinc-200 bg-emerald-50 px-2 py-1.5 text-center text-emerald-900 tabular-nums">
                         {dept.totals.lunches}
                       </td>
-                      <td className="bg-blue-50 px-2 py-1.5 text-center text-blue-900 tabular-nums">
+                      <td className="border-r border-zinc-200 bg-blue-50 px-2 py-1.5 text-center text-blue-900 tabular-nums">
                         {dept.totals.dinners}
+                      </td>
+                      <td className="bg-violet-50 px-2 py-1.5 text-center text-violet-900 tabular-nums">
+                        {dept.totals.overtimeHours.toFixed(1)}
                       </td>
                     </tr>
                   </>

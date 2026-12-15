@@ -69,6 +69,18 @@ enum LeaveRequestStatus {
   CANCELLED
 }
 
+enum OvertimeStatus {
+  PENDING_HR
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum OvertimeCompensationType {
+  COMP_OFF
+  PAID_OT
+}
+
 model Department {
   id                String   @id @default(uuid()) @db.Uuid
   code              String   @unique @db.VarChar(40)
@@ -81,11 +93,12 @@ model Department {
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
-  employees     Employee[]
-  managers      User[]
-  shiftRules    DepartmentShiftRule[]
-  weekLocks     WeekDepartmentLock[]
-  leaveRequests LeaveRequest[]
+  employees       Employee[]
+  managers        User[]
+  shiftRules      DepartmentShiftRule[]
+  weekLocks       WeekDepartmentLock[]
+  leaveRequests   LeaveRequest[]
+  overtimeRecords OvertimeRecord[]
 
   @@index([sortOrder])
   @@map("departments")
@@ -134,6 +147,8 @@ model User {
   deptReviewedLeaves     LeaveRequest[]              @relation("LeaveDeptReviewedBy")
   hrReviewedLeaves       LeaveRequest[]              @relation("LeaveHrReviewedBy")
   updatedLeaveConfigs    EmployeeAnnualLeaveConfig[] @relation("LeaveConfigUpdatedBy")
+  createdOvertimes       OvertimeRecord[]            @relation("OvertimeCreatedBy")
+  reviewedOvertimes      OvertimeRecord[]            @relation("OvertimeReviewedBy")
 
   @@index([departmentId])
   @@map("users")
@@ -174,6 +189,7 @@ model Employee {
   auditLogs          ScheduleAuditLog[]
   leaveRequests      LeaveRequest[]
   annualLeaveConfigs EmployeeAnnualLeaveConfig[]
+  overtimeRecords    OvertimeRecord[]
 
   @@index([departmentId, sortOrder])
   @@index([status])
@@ -320,4 +336,39 @@ model EmployeeAnnualLeaveConfig {
   @@unique([employeeId, year], name: "uq_employee_leave_year")
   @@index([year])
   @@map("employee_annual_leave_configs")
+}
+
+model OvertimeRecord {
+  id               String                   @id @default(uuid()) @db.Uuid
+  employeeId       String                   @map("employee_id") @db.Uuid
+  departmentId     String                   @map("department_id") @db.Uuid
+  workDate         DateTime                 @map("work_date") @db.Date
+  year             Int                      @default(2027)
+  weekNumber       Int                      @map("week_number")
+  startTime        String                   @map("start_time") @db.VarChar(5)
+  endTime          String                   @map("end_time") @db.VarChar(5)
+  hours            Decimal                  @db.Decimal(4, 2)
+  multiplier       Decimal                  @default(1.5) @db.Decimal(3, 1)
+  compensationType OvertimeCompensationType @default(COMP_OFF) @map("compensation_type")
+  reason           String                   @db.Text
+  status           OvertimeStatus           @default(PENDING_HR)
+
+  createdById  String    @map("created_by_id") @db.Uuid
+  reviewedById String?   @map("reviewed_by_id") @db.Uuid
+  reviewedAt   DateTime? @map("reviewed_at")
+  reviewNote   String?   @map("review_note") @db.VarChar(255)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  employee   Employee   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  createdBy  User       @relation("OvertimeCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy User?      @relation("OvertimeReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([departmentId, workDate])
+  @@index([employeeId, workDate])
+  @@index([status, workDate])
+  @@index([year, weekNumber])
+  @@map("overtime_records")
 }

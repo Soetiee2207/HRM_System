@@ -79,6 +79,16 @@ async function computeMonthlyReport(params: {
               },
             },
           },
+          overtimeRecords: {
+            where: {
+              status: 'APPROVED',
+              workDate: {
+                gte: parseYMD(startStr),
+                lte: parseYMD(endStr),
+              },
+            },
+            select: { hours: true },
+          },
         },
         orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
       },
@@ -125,6 +135,11 @@ async function computeMonthlyReport(params: {
         weeklyOffDays +
         holidayDays;
 
+      const overtimeHours =
+        Math.round(
+          emp.overtimeRecords.reduce((sum, ot) => sum + Number(ot.hours), 0) * 100
+        ) / 100;
+
       return {
         employeeId: emp.id,
         employeeCode: emp.employeeCode,
@@ -135,6 +150,7 @@ async function computeMonthlyReport(params: {
         scheduledDays: emp.schedules.length,
         workingDays,
         workUnits,
+        overtimeHours,
         annualLeaveDays,
         compOffDays,
         unpaidLeaveDays,
@@ -154,6 +170,7 @@ async function computeMonthlyReport(params: {
       (acc, r) => ({
         workingDays: acc.workingDays + r.workingDays,
         workUnits: acc.workUnits + r.workUnits,
+        overtimeHours: Math.round((acc.overtimeHours + r.overtimeHours) * 100) / 100,
         annualLeaveDays: acc.annualLeaveDays + r.annualLeaveDays,
         compOffDays: acc.compOffDays + r.compOffDays,
         unpaidLeaveDays: acc.unpaidLeaveDays + r.unpaidLeaveDays,
@@ -167,6 +184,7 @@ async function computeMonthlyReport(params: {
       {
         workingDays: 0,
         workUnits: 0,
+        overtimeHours: 0,
         annualLeaveDays: 0,
         compOffDays: 0,
         unpaidLeaveDays: 0,
@@ -196,6 +214,7 @@ async function computeMonthlyReport(params: {
       employeeCount: acc.employeeCount + d.employeeCount,
       workingDays: acc.workingDays + d.totals.workingDays,
       workUnits: acc.workUnits + d.totals.workUnits,
+      overtimeHours: Math.round((acc.overtimeHours + d.totals.overtimeHours) * 100) / 100,
       annualLeaveDays: acc.annualLeaveDays + d.totals.annualLeaveDays,
       compOffDays: acc.compOffDays + d.totals.compOffDays,
       unpaidLeaveDays: acc.unpaidLeaveDays + d.totals.unpaidLeaveDays,
@@ -210,6 +229,7 @@ async function computeMonthlyReport(params: {
       employeeCount: 0,
       workingDays: 0,
       workUnits: 0,
+      overtimeHours: 0,
       annualLeaveDays: 0,
       compOffDays: 0,
       unpaidLeaveDays: 0,
@@ -294,6 +314,7 @@ router.get(
       { width: 11 },
       { width: 11 },
       { width: 11 },
+      { width: 12 },
     ];
 
     const border: Partial<ExcelJS.Borders> = {
@@ -303,7 +324,7 @@ router.get(
       right: { style: 'thin', color: { argb: 'FFD4D4D8' } },
     };
 
-    ws.mergeCells('A1:P1');
+    ws.mergeCells('A1:Q1');
     ws.getCell('A1').value = `BẢNG TỔNG HỢP CÔNG & SUẤT ĂN THÁNG ${pad2(month)}/${year}`;
     ws.getCell('A1').font = { name: 'Arial', size: 13, bold: true };
     ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -325,6 +346,7 @@ router.get(
       'TỔNG NGHỈ',
       'BỮA TRƯA',
       'BỮA TỐI',
+      'TĂNG CA (GIỜ)',
     ];
     const hRow = ws.getRow(3);
     hRow.height = 24;
@@ -363,6 +385,7 @@ router.get(
           { formula: `SUM(H${rIdx}:M${rIdx})`, result: emp.totalOffDays },
           emp.lunches,
           emp.dinners,
+          emp.overtimeHours,
         ];
         vals.forEach((v, cIdx) => {
           const cell = row.getCell(cIdx + 1);
@@ -384,7 +407,7 @@ router.get(
       dRow.height = 20;
       dRow.getCell(1).value = `CỘNG ${dept.code} (${dept.employeeCount} NV)`;
 
-      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'];
+      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q'];
       numCols.forEach((colLetter, idx) => {
         const c = dRow.getCell(6 + idx);
         let extra = 0;
@@ -395,7 +418,7 @@ router.get(
         };
       });
 
-      for (let c = 1; c <= 16; c++) {
+      for (let c = 1; c <= 17; c++) {
         const cell = dRow.getCell(c);
         cell.font = { name: 'Arial', size: 10, bold: true };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFAFAFA' } };
@@ -412,13 +435,13 @@ router.get(
       const gRow = ws.getRow(rIdx);
       gRow.height = 22;
       gRow.getCell(1).value = 'TỔNG CỘNG TOÀN CÔNG TY';
-      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'];
+      const numCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q'];
       numCols.forEach((colLetter, idx) => {
         gRow.getCell(6 + idx).value = {
           formula: deptTotalRows.map((tr) => `${colLetter}${tr}`).join('+'),
         };
       });
-      for (let c = 1; c <= 16; c++) {
+      for (let c = 1; c <= 17; c++) {
         const cell = gRow.getCell(c);
         cell.font = { name: 'Arial', size: 10, bold: true };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE4E4E7' } };

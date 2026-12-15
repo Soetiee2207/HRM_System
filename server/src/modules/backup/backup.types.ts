@@ -18,6 +18,7 @@ export interface BackupCounts {
   weeklyMetas: number;
   weekLocks: number;
   scheduleAuditLogs: number;
+  overtimeRecords: number;
 }
 
 export interface BackupDataPayload {
@@ -29,6 +30,7 @@ export interface BackupDataPayload {
   weeklyMetas: Array<Record<string, unknown>>;
   weekLocks: Array<Record<string, unknown>>;
   scheduleAuditLogs: Array<Record<string, unknown>>;
+  overtimeRecords?: Array<Record<string, unknown>>;
 }
 
 export interface BackupPayloadV2 {
@@ -96,5 +98,6 @@ export const backupFileSchema = z.object({
     weeklyMetas: recordArraySchema,
     weekLocks: recordArraySchema,
     scheduleAuditLogs: recordArraySchema.optional().default([]),
+    overtimeRecords: recordArraySchema.optional().default([]),
   }),
 });

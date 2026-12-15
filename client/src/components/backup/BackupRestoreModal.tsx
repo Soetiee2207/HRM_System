@@ -22,6 +22,7 @@ interface BackupCounts {
   weeklyMetas: number;
   weekLocks: number;
   scheduleAuditLogs: number;
+  overtimeRecords?: number;
 }
 
 interface RestorePreviewData {
@@ -49,6 +50,7 @@ const COUNT_LABELS: Array<{ key: keyof BackupCounts; label: string }> = [
   { key: 'weeklyMetas', label: 'Ghi chú / Meta tuần' },
   { key: 'weekLocks', label: 'Khóa tuần bộ phận' },
   { key: 'scheduleAuditLogs', label: 'Nhật ký chỉnh sửa (Audit Log)' },
+  { key: 'overtimeRecords', label: 'Phiếu tăng ca làm việc' },
 ];
 
 export function BackupRestoreModal({
@@ -349,10 +351,10 @@ export function BackupRestoreModal({
                         <tr key={item.key}>
                           <td className="px-2.5 py-1 text-zinc-700">{item.label}</td>
                           <td className="px-2.5 py-1 text-right font-medium text-zinc-900 tabular-nums">
-                            {preview.fileCounts[item.key].toLocaleString('vi-VN')}
+                            {(preview.fileCounts[item.key] ?? 0).toLocaleString('vi-VN')}
                           </td>
                           <td className="px-2.5 py-1 text-right text-zinc-500 tabular-nums">
-                            {preview.currentDbCounts[item.key].toLocaleString('vi-VN')}
+                            {(preview.currentDbCounts[item.key] ?? 0).toLocaleString('vi-VN')}
                           </td>
                         </tr>
                       ))}

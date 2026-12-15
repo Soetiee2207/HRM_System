@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
+import { env } from '../../config/env';
 import { requireRoles } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
@@ -17,6 +18,12 @@ import { formatYMD, getActiveWeekNumber, getTodayVN, getWeekByDate, parseYMD } f
 import { getDamVacWeather } from '../dashboard/dashboard.routes';
 
 const router = Router();
+router.use((_req, _res, next) => {
+  if (env.ENABLE_CADDIE_PORTAL !== 'true') {
+    return next(Errors.forbiddenRole('Cổng Caddie đang tạm đóng.'));
+  }
+  return next();
+});
 router.use(authenticate, requireRoles('CADDIE'));
 
 const CADDIE_ALLOWED_LEAVE_CODES = new Set(['NP', '1/2P', 'NT', 'NKL', 'NỐ', 'NCỐ', 'NBT', 'NBG']);

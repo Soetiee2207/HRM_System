@@ -58,7 +58,7 @@ export function LeaveReasonModal({
       if (isPrivileged && applyImmediately) {
         toast.success('Đã ghi nhận lý do & áp dụng lịch nghỉ chính thức.');
       } else {
-        toast.success('Đã gửi yêu cầu nghỉ chờ Trưởng bộ phận duyệt.');
+        toast.success('Đã gửi đơn xin nghỉ tới Phòng HCNS duyệt (ô lịch chuyển màu đỏ chờ duyệt).');
       }
       queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
       queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
@@ -131,9 +131,9 @@ export function LeaveReasonModal({
           </div>
 
           {!applyImmediately && (
-            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-              Quy trình duyệt: <strong>1. Trưởng bộ phận duyệt</strong> →{' '}
-              <strong>2. Phòng HCNS duyệt cuối</strong> → Sau khi HCNS duyệt cuối mới hiển thị chính thức trên hệ thống.
+            <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-900">
+              Quy trình duyệt: Sau khi gửi, ô lịch sẽ chuyển <strong>màu đỏ (Chờ HCNS duyệt)</strong> → Khi{' '}
+              <strong>Phòng HCNS duyệt</strong>, ô lịch sẽ tự động chuyển sang <strong>màu xanh lá chính thức</strong>.
             </div>
           )}
 
@@ -157,7 +157,7 @@ export function LeaveReasonModal({
                 ? 'Đang gửi...'
                 : isPrivileged && applyImmediately
                   ? 'Lưu & Áp dụng ngay'
-                  : 'Gửi chờ TBP duyệt'}
+                  : 'Gửi chờ HCNS duyệt'}
             </Button>
           </div>
         </form>

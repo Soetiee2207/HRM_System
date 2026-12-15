@@ -20,6 +20,12 @@ import {
 
 const router = Router();
 
+function ensureCaddiePortalEnabled() {
+  if (env.ENABLE_CADDIE_PORTAL !== 'true') {
+    throw Errors.forbiddenRole('Cổng đăng nhập Caddie đang tạm đóng.');
+  }
+}
+
 const loginSchema = z.object({
   email: z.string().email('Email không đúng định dạng.'),
   password: z.string().min(1, 'Vui lòng nhập mật khẩu.'),
@@ -200,6 +206,7 @@ router.patch(
 router.post(
   '/caddie/check',
   asyncHandler(async (req, res) => {
+    ensureCaddiePortalEnabled();
     const { caddieNumber } = caddieCheckSchema.parse(req.body);
     const normCad = normalizeCaddieNumber(caddieNumber);
     const emp = await prisma.employee.findUnique({
@@ -232,6 +239,7 @@ router.post(
 router.post(
   '/caddie/register',
   asyncHandler(async (req, res) => {
+    ensureCaddiePortalEnabled();
     const body = caddieRegisterSchema.parse(req.body);
     const normCad = normalizeCaddieNumber(body.caddieNumber);
     const rateKey = `caddie-reg:${normCad}`;
@@ -322,6 +330,7 @@ router.post(
 router.post(
   '/caddie/login',
   asyncHandler(async (req, res) => {
+    ensureCaddiePortalEnabled();
     const body = caddieLoginSchema.parse(req.body);
     const normCad = normalizeCaddieNumber(body.caddieNumber);
     const rateKey = `caddie-login:${normCad}`;
@@ -395,6 +404,7 @@ router.patch(
   '/caddie/change-pin',
   authenticate,
   asyncHandler(async (req, res) => {
+    ensureCaddiePortalEnabled();
     if (req.user!.role !== 'CADDIE') {
       throw Errors.forbiddenRole('Chỉ tài khoản Caddie mới dùng chức năng đổi PIN này.');
     }

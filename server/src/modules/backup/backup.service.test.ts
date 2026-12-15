@@ -19,6 +19,7 @@ function makeSampleData(): BackupDataPayload {
     weeklyMetas: [{ id: 'meta-1', employeeId: 'emp-1', year: 2027, weekNumber: 1, note: 'OK' }],
     weekLocks: [{ id: 'lock-1', year: 2027, weekNumber: 1, departmentId: 'dept-1', status: 'LOCKED' }],
     scheduleAuditLogs: [{ id: 'log-1', employeeId: 'emp-1', year: 2027, weekNumber: 1, action: 'CELL_UPDATE' }],
+    overtimeRecords: [],
   };
 }
 
@@ -39,6 +40,7 @@ function makeSamplePayloadV2(): BackupPayloadV2 {
       weeklyMetas: 1,
       weekLocks: 1,
       scheduleAuditLogs: 1,
+      overtimeRecords: 0,
     },
     checksum: computeBackupChecksum(data),
     data,
@@ -103,6 +105,7 @@ test('parseAndValidateBackupBuffer maintains backward compatibility with v1 back
   assert.equal(parsed.schemaVersion, 1);
   assert.equal(parsed.checksumValid, null);
   assert.equal(parsed.counts.scheduleAuditLogs, 0);
+  assert.equal(parsed.counts.overtimeRecords, 0);
   assert.equal(parsed.counts.schedules, 1);
 });
 

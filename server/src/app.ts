@@ -17,6 +17,7 @@ import { schedulesRouter } from './modules/schedules/schedules.routes';
 import { excelRouter } from './modules/excel/excel.routes';
 import { reportsRouter } from './modules/reports/reports.routes';
 import { backupRouter } from './modules/backup/backup.routes';
+import { overtimeRouter } from './modules/overtime/overtime.routes';
 import { leaveRequestsRouter } from './modules/leave-requests/leave-requests.routes';
 import { leaveLedgerRouter } from './modules/leave-ledger/leave-ledger.routes';
 import { dashboardRouter } from './modules/dashboard/dashboard.routes';
@@ -72,6 +73,7 @@ export function createApp() {
   app.use('/api/v1/excel', excelRouter);
   app.use('/api/v1/reports', reportsRouter);
   app.use('/api/v1/backup', backupRouter);
+  app.use('/api/v1/overtime', overtimeRouter);
   app.use('/api/v1/leave-requests', leaveRequestsRouter);
   app.use('/api/v1/leave-ledger', leaveLedgerRouter);
   app.use('/api/v1/dashboard', dashboardRouter);
