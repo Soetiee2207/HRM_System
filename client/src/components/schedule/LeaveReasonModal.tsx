@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Clock } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import { OFF_CODE_LABELS } from '@/lib/shiftFormula';
-import { Badge, Button, Label, Modal } from '@/components/ui/primitives';
+import type { CompOffSession, EmployeeCompOffBalance } from '@/types';
+import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
+import { cn } from '@/lib/utils';
 
 export interface LeaveReasonTarget {
   employeeId: string;
@@ -15,6 +18,12 @@ export interface LeaveReasonTarget {
   shiftCode: string;
   previousShiftCode?: string;
 }
+
+const SESSION_OPTIONS: Array<{ value: CompOffSession; label: string }> = [
+  { value: 'MORNING', label: 'Buổi sáng' },
+  { value: 'AFTERNOON', label: 'Buổi chiều' },
+  { value: 'FULL_DAY', label: 'Cả ngày (8h)' },
+];
 
 export function LeaveReasonModal({
   target,
@@ -30,13 +39,33 @@ export function LeaveReasonModal({
   const queryClient = useQueryClient();
   const [reason, setReason] = useState('');
   const [applyImmediately, setApplyImmediately] = useState(false);
+  const [compOffHours, setCompOffHours] = useState<string>('4');
+  const [compOffSession, setCompOffSession] = useState<CompOffSession>('MORNING');
+
+  const isNbg = target?.shiftCode.trim().toUpperCase() === 'NBG';
 
   useEffect(() => {
     if (target) {
       setReason('');
       setApplyImmediately(false);
+      setCompOffHours('4');
+      setCompOffSession('MORNING');
     }
   }, [target]);
+
+  const { data: balanceData, isLoading: loadingBalance } = useQuery<EmployeeCompOffBalance>({
+    queryKey: ['comp-off-balance', target?.employeeId],
+    queryFn: async () => {
+      const res = await http.get(`/overtime/comp-off-balance/${target!.employeeId}`);
+      return res.data.data;
+    },
+    enabled: Boolean(target && isNbg),
+  });
+
+  const parsedHours = Number(compOffHours) || 0;
+  const availableHours = balanceData?.availableHours ?? 0;
+  const isNbgOverBalance = isNbg && !loadingBalance && parsedHours > availableHours;
+  const isNbgInvalidHours = isNbg && (parsedHours < 0.5 || parsedHours > 12);
 
   const submitMutation = useMutation({
     mutationFn: async () => {
@@ -45,10 +74,22 @@ export function LeaveReasonModal({
       if (trimmed.length < 3) {
         throw new Error('Vui lòng nhập lý do nghỉ (tối thiểu 3 ký tự).');
       }
+      if (isNbg) {
+        if (parsedHours < 0.5 || parsedHours > 12) {
+          throw new Error('Số giờ nghỉ bù phải từ 0.5 đến 12 giờ.');
+        }
+        if (balanceData && parsedHours > balanceData.availableHours) {
+          throw new Error(
+            `Nhân sự chỉ còn ${balanceData.availableHours}h nghỉ bù khả dụng (không đủ để nghỉ ${parsedHours}h).`
+          );
+        }
+      }
+
       const res = await http.post('/leave-requests', {
         employeeId: target.employeeId,
         workDate: target.workDate,
         requestedShiftCode: target.shiftCode,
+        ...(isNbg ? { compOffHours: parsedHours, compOffSession } : {}),
         reason: trimmed,
         applyImmediately: isPrivileged ? applyImmediately : false,
       });
@@ -64,6 +105,9 @@ export function LeaveReasonModal({
       queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
       queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-today'] });
+      queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
+      queryClient.invalidateQueries({ queryKey: ['overtime-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
       onSubmitted();
       onClose();
     },
@@ -83,7 +127,7 @@ export function LeaveReasonModal({
     <Modal
       open={Boolean(target)}
       onClose={onClose}
-      title="Nhập lý do nghỉ (Bắt buộc)"
+      title={isNbg ? 'Đăng ký Nghỉ Bù Giờ (NBG)' : 'Nhập lý do nghỉ (Bắt buộc)'}
       description="Nếu không nhập lý do hoặc bấm Hủy, thay đổi lịch nghỉ sẽ bị vô hiệu."
       maxWidth="max-w-md"
     >
@@ -114,6 +158,110 @@ export function LeaveReasonModal({
             </div>
           </div>
 
+          {isNbg && (
+            <div className="space-y-2.5 rounded-md border border-violet-200 bg-violet-50/60 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold text-violet-950">
+                  <Clock className="h-3.5 w-3.5 text-violet-700" />
+                  Quỹ giờ nghỉ bù từ tăng ca
+                </span>
+                {loadingBalance ? (
+                  <span className="text-[11px] text-zinc-500">Đang kiểm tra...</span>
+                ) : (
+                  <Badge tone={availableHours > 0 ? 'success' : 'danger'} className="tabular-nums">
+                    Còn lại khả dụng: {availableHours}h
+                  </Badge>
+                )}
+              </div>
+
+              {balanceData && (
+                <div className="grid grid-cols-2 gap-1.5 rounded bg-white/80 px-2.5 py-1.5 text-[11px] text-zinc-700 border border-violet-100">
+                  <div>
+                    Tích lũy tăng ca (duyệt): <strong>{balanceData.earnedApprovedHours}h</strong>
+                    {balanceData.earnedPendingHours > 0 && (
+                      <span className="text-zinc-400"> (+{balanceData.earnedPendingHours}h chờ)</span>
+                    )}
+                  </div>
+                  <div>
+                    Đã dùng / Chờ NBG:{' '}
+                    <strong>
+                      {balanceData.usedApprovedHours}h / {balanceData.usedPendingHours}h
+                    </strong>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <Label htmlFor="nbg-hours-input">Số giờ nghỉ bù *</Label>
+                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                  {[1, 2, 3, 4, 8].map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => {
+                        setCompOffHours(String(h));
+                        if (h === 8) setCompOffSession('FULL_DAY');
+                        else if (compOffSession === 'FULL_DAY') setCompOffSession('MORNING');
+                      }}
+                      className={cn(
+                        'rounded border px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer',
+                        Number(compOffHours) === h
+                          ? 'border-violet-600 bg-violet-600 text-white'
+                          : 'border-zinc-200 bg-white text-zinc-700 hover:bg-violet-100'
+                      )}
+                    >
+                      {h}h
+                    </button>
+                  ))}
+                  <Input
+                    id="nbg-hours-input"
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="12"
+                    required
+                    value={compOffHours}
+                    onChange={(e) => {
+                      setCompOffHours(e.target.value);
+                      if (Number(e.target.value) >= 8) setCompOffSession('FULL_DAY');
+                    }}
+                    className="h-7 w-20 text-xs font-mono text-center"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <Label>Buổi nghỉ bù *</Label>
+                <div className="grid grid-cols-3 gap-1.5 mt-1">
+                  {SESSION_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        setCompOffSession(opt.value);
+                        if (opt.value === 'FULL_DAY') setCompOffHours('8');
+                      }}
+                      className={cn(
+                        'rounded border py-1.5 text-[11px] font-semibold transition-colors cursor-pointer',
+                        compOffSession === opt.value
+                          ? 'border-violet-600 bg-violet-600 text-white'
+                          : 'border-zinc-200 bg-white text-zinc-700 hover:bg-violet-100'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {isNbgOverBalance && (
+                <div className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-700">
+                  Không đủ quỹ giờ nghỉ bù! Nhân sự chỉ còn <strong>{availableHours}h</strong> khả dụng (không thể đăng ký {parsedHours}h).
+                </div>
+              )}
+            </div>
+          )}
+
           <div>
             <Label htmlFor="leave-reason-input">Lý do nghỉ *</Label>
             <textarea
@@ -122,10 +270,10 @@ export function LeaveReasonModal({
               minLength={3}
               maxLength={500}
               rows={3}
-              autoFocus
+              autoFocus={!isNbg}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="VD: Xin nghỉ phép về quê giải quyết việc gia đình / Khám bệnh theo lịch hẹn..."
+              placeholder="VD: Xin nghỉ phép về quê giải quyết việc gia đình / Nghỉ bù giờ tăng ca cuối tuần..."
               className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
             />
           </div>
@@ -152,7 +300,16 @@ export function LeaveReasonModal({
             <Button variant="outline" onClick={onClose}>
               Hủy thay đổi
             </Button>
-            <Button type="submit" disabled={submitMutation.isPending || reason.trim().length < 3}>
+            <Button
+              type="submit"
+              disabled={
+                submitMutation.isPending ||
+                reason.trim().length < 3 ||
+                isNbgOverBalance ||
+                isNbgInvalidHours ||
+                (isNbg && loadingBalance)
+              }
+            >
               {submitMutation.isPending
                 ? 'Đang gửi...'
                 : isPrivileged && applyImmediately

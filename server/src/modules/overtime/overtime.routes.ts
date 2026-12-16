@@ -13,7 +13,12 @@ import {
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
-import { calculateOvertimeHours, hasOvertimeOverlap } from './overtime.util';
+import {
+  aggregateOvertimeByEmployee,
+  calculateOvertimeHours,
+  groupCompOffIncrements,
+  hasOvertimeOverlap,
+} from './overtime.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -46,6 +51,16 @@ const approveNoteSchema = z.object({
 });
 
 const rejectNoteSchema = z.object({
+  reviewNote: z.string().trim().min(3, 'Vui lòng nhập lý do từ chối (tối thiểu 3 ký tự).').max(255),
+});
+
+const batchApproveSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, 'Vui lòng chọn ít nhất 1 phiếu tăng ca.').max(100),
+  reviewNote: z.string().trim().max(255).optional().nullable(),
+});
+
+const batchRejectSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, 'Vui lòng chọn ít nhất 1 phiếu tăng ca.').max(100),
   reviewNote: z.string().trim().min(3, 'Vui lòng nhập lý do từ chối (tối thiểu 3 ký tự).').max(255),
 });
 
@@ -211,6 +226,425 @@ router.get(
           compOffHours: Math.round(compOffHours * 100) / 100,
           paidOtHours: Math.round(paidOtHours * 100) / 100,
         },
+      },
+    });
+  })
+);
+
+function round2(n: number) {
+  return Math.round(n * 100) / 100;
+}
+
+async function buildOvertimeSummaryData(params: {
+  year: number;
+  month?: number;
+  scopedDeptId?: string;
+  onlyWithActivity?: boolean;
+  search?: string;
+}) {
+  const search = params.search?.trim() ?? '';
+  let dateFilter: { gte?: Date; lte?: Date } | undefined;
+  if (params.month && params.month >= 1 && params.month <= 12) {
+    const daysInMonth = new Date(Date.UTC(params.year, params.month, 0)).getUTCDate();
+    dateFilter = {
+      gte: parseYMD(`${params.year}-${pad2(params.month)}-01`),
+      lte: parseYMD(`${params.year}-${pad2(params.month)}-${pad2(daysInMonth)}`),
+    };
+  }
+
+  const [departments, otRecords, nbgLeaves] = await Promise.all([
+    prisma.department.findMany({
+      where: {
+        isActive: true,
+        ...(params.scopedDeptId ? { id: params.scopedDeptId } : {}),
+      },
+      include: {
+        employees: {
+          where: {
+            status: 'ACTIVE',
+            ...(search
+              ? {
+                  OR: [
+                    { fullName: { contains: search, mode: 'insensitive' } },
+                    { employeeCode: { contains: search, mode: 'insensitive' } },
+                    { position: { contains: search, mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
+          },
+          select: {
+            id: true,
+            employeeCode: true,
+            fullName: true,
+            position: true,
+            compOffBalance: true,
+          },
+          orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
+        },
+      },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    }),
+    prisma.overtimeRecord.findMany({
+      where: {
+        year: params.year,
+        ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
+        ...(dateFilter ? { workDate: dateFilter } : {}),
+        status: { in: ['PENDING_HR', 'APPROVED'] },
+      },
+      select: {
+        employeeId: true,
+        hours: true,
+        multiplier: true,
+        compensationType: true,
+        status: true,
+      },
+    }),
+    prisma.leaveRequest.findMany({
+      where: {
+        year: params.year,
+        ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
+        ...(dateFilter ? { workDate: dateFilter } : {}),
+        requestedShiftCode: 'NBG',
+        status: 'APPROVED',
+      },
+      select: {
+        employeeId: true,
+        compOffHours: true,
+      },
+    }),
+  ]);
+
+  const aggMap = aggregateOvertimeByEmployee(
+    otRecords.map((r) => ({
+      employeeId: r.employeeId,
+      hours: Number(r.hours),
+      multiplier: Number(r.multiplier),
+      compensationType: r.compensationType,
+      status: r.status,
+    }))
+  );
+
+  const usedNbgByEmp = new Map<string, number>();
+  for (const lr of nbgLeaves) {
+    const h = lr.compOffHours ? Number(lr.compOffHours) : 0;
+    if (h > 0) {
+      usedNbgByEmp.set(lr.employeeId, round2((usedNbgByEmp.get(lr.employeeId) ?? 0) + h));
+    }
+  }
+
+  const companyTotals = {
+    employeeCount: 0,
+    approvedCount: 0,
+    pendingCount: 0,
+    hours15x: 0,
+    hours20x: 0,
+    hours30x: 0,
+    compOffHours: 0,
+    paidOtHours: 0,
+    totalApprovedHours: 0,
+    pendingHours: 0,
+    usedCompOffHoursInPeriod: 0,
+    remainingCompOffBalance: 0,
+  };
+
+  const deptRows = departments
+    .map((dept) => {
+      const empRows = dept.employees
+        .map((emp) => {
+          const agg = aggMap.get(emp.id) ?? {
+            approvedCount: 0,
+            pendingCount: 0,
+            hours15x: 0,
+            hours20x: 0,
+            hours30x: 0,
+            compOffHours: 0,
+            paidOtHours: 0,
+            totalApprovedHours: 0,
+            pendingHours: 0,
+          };
+          const usedCompOffHoursInPeriod = usedNbgByEmp.get(emp.id) ?? 0;
+          const remainingCompOffBalance = round2(Number(emp.compOffBalance));
+
+          return {
+            employeeId: emp.id,
+            employeeCode: emp.employeeCode,
+            fullName: emp.fullName,
+            position: emp.position,
+            departmentCode: dept.code,
+            ...agg,
+            usedCompOffHoursInPeriod,
+            remainingCompOffBalance,
+          };
+        })
+        .filter((row) => {
+          if (!params.onlyWithActivity) return true;
+          return (
+            row.approvedCount > 0 ||
+            row.pendingCount > 0 ||
+            row.usedCompOffHoursInPeriod > 0 ||
+            row.remainingCompOffBalance > 0
+          );
+        });
+
+      const deptTotals = empRows.reduce(
+        (acc, r) => ({
+          approvedCount: acc.approvedCount + r.approvedCount,
+          pendingCount: acc.pendingCount + r.pendingCount,
+          hours15x: round2(acc.hours15x + r.hours15x),
+          hours20x: round2(acc.hours20x + r.hours20x),
+          hours30x: round2(acc.hours30x + r.hours30x),
+          compOffHours: round2(acc.compOffHours + r.compOffHours),
+          paidOtHours: round2(acc.paidOtHours + r.paidOtHours),
+          totalApprovedHours: round2(acc.totalApprovedHours + r.totalApprovedHours),
+          pendingHours: round2(acc.pendingHours + r.pendingHours),
+          usedCompOffHoursInPeriod: round2(
+            acc.usedCompOffHoursInPeriod + r.usedCompOffHoursInPeriod
+          ),
+          remainingCompOffBalance: round2(acc.remainingCompOffBalance + r.remainingCompOffBalance),
+        }),
+        {
+          approvedCount: 0,
+          pendingCount: 0,
+          hours15x: 0,
+          hours20x: 0,
+          hours30x: 0,
+          compOffHours: 0,
+          paidOtHours: 0,
+          totalApprovedHours: 0,
+          pendingHours: 0,
+          usedCompOffHoursInPeriod: 0,
+          remainingCompOffBalance: 0,
+        }
+      );
+
+      companyTotals.employeeCount += empRows.length;
+      companyTotals.approvedCount += deptTotals.approvedCount;
+      companyTotals.pendingCount += deptTotals.pendingCount;
+      companyTotals.hours15x = round2(companyTotals.hours15x + deptTotals.hours15x);
+      companyTotals.hours20x = round2(companyTotals.hours20x + deptTotals.hours20x);
+      companyTotals.hours30x = round2(companyTotals.hours30x + deptTotals.hours30x);
+      companyTotals.compOffHours = round2(companyTotals.compOffHours + deptTotals.compOffHours);
+      companyTotals.paidOtHours = round2(companyTotals.paidOtHours + deptTotals.paidOtHours);
+      companyTotals.totalApprovedHours = round2(
+        companyTotals.totalApprovedHours + deptTotals.totalApprovedHours
+      );
+      companyTotals.pendingHours = round2(companyTotals.pendingHours + deptTotals.pendingHours);
+      companyTotals.usedCompOffHoursInPeriod = round2(
+        companyTotals.usedCompOffHoursInPeriod + deptTotals.usedCompOffHoursInPeriod
+      );
+      companyTotals.remainingCompOffBalance = round2(
+        companyTotals.remainingCompOffBalance + deptTotals.remainingCompOffBalance
+      );
+
+      return {
+        departmentId: dept.id,
+        code: dept.code,
+        name: dept.name,
+        totals: deptTotals,
+        employees: empRows,
+      };
+    })
+    .filter((d) => d.employees.length > 0);
+
+  return {
+    year: params.year,
+    month: params.month ?? 0,
+    departments: deptRows,
+    companyTotals,
+  };
+}
+
+router.get(
+  '/summary',
+  asyncHandler(async (req, res) => {
+    const year = Number(req.query.year) || 2027;
+    const month = req.query.month ? Number(req.query.month) : 0;
+    const requestedDeptId =
+      typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
+    const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
+    const onlyWithActivity = req.query.onlyWithActivity === 'true';
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+
+    const data = await buildOvertimeSummaryData({
+      year,
+      month,
+      scopedDeptId,
+      onlyWithActivity,
+      search,
+    });
+
+    res.json({ success: true, data });
+  })
+);
+
+router.get(
+  '/comp-off-balance/:employeeId',
+  asyncHandler(async (req, res) => {
+    const employeeId = String(req.params.employeeId);
+    const employee = await prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        id: true,
+        employeeCode: true,
+        fullName: true,
+        departmentId: true,
+        compOffBalance: true,
+      },
+    });
+    if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
+
+    resolveScopedDepartmentId(req, employee.departmentId);
+
+    const [otRows, nbgRequests] = await Promise.all([
+      prisma.overtimeRecord.findMany({
+        where: {
+          employeeId,
+          compensationType: 'COMP_OFF',
+          status: { in: ['APPROVED', 'PENDING_HR'] },
+        },
+        select: { hours: true, status: true },
+      }),
+      prisma.leaveRequest.findMany({
+        where: {
+          employeeId,
+          requestedShiftCode: 'NBG',
+          status: { in: ['APPROVED', 'PENDING_DEPT_MANAGER', 'PENDING_HR'] },
+        },
+        select: { compOffHours: true, status: true },
+      }),
+    ]);
+
+    let earnedApprovedHours = 0;
+    let earnedPendingHours = 0;
+    for (const r of otRows) {
+      if (r.status === 'APPROVED') earnedApprovedHours += Number(r.hours);
+      else earnedPendingHours += Number(r.hours);
+    }
+
+    let usedApprovedHours = 0;
+    let usedPendingHours = 0;
+    for (const lr of nbgRequests) {
+      const h = lr.compOffHours ? Number(lr.compOffHours) : 0;
+      if (lr.status === 'APPROVED') usedApprovedHours += h;
+      else usedPendingHours += h;
+    }
+
+    const currentBalance = round2(Number(employee.compOffBalance));
+    const availableHours = Math.max(0, round2(currentBalance - usedPendingHours));
+
+    res.json({
+      success: true,
+      data: {
+        employeeId: employee.id,
+        employeeCode: employee.employeeCode,
+        fullName: employee.fullName,
+        currentBalance,
+        earnedApprovedHours: round2(earnedApprovedHours),
+        earnedPendingHours: round2(earnedPendingHours),
+        usedApprovedHours: round2(usedApprovedHours),
+        usedPendingHours: round2(usedPendingHours),
+        availableHours,
+      },
+    });
+  })
+);
+
+router.post(
+  '/batch-approve',
+  requireAdminOrHR,
+  asyncHandler(async (req, res) => {
+    const body = batchApproveSchema.parse(req.body);
+    const uniqueIds = Array.from(new Set(body.ids));
+
+    const records = await prisma.overtimeRecord.findMany({
+      where: {
+        id: { in: uniqueIds },
+        status: 'PENDING_HR',
+      },
+      select: {
+        id: true,
+        employeeId: true,
+        hours: true,
+        compensationType: true,
+      },
+    });
+
+    if (records.length === 0) {
+      throw Errors.validation('Không có phiếu tăng ca nào đang ở trạng thái Chờ HCNS duyệt trong danh sách đã chọn.');
+    }
+
+    const validIds = records.map((r) => r.id);
+    const compIncrements = groupCompOffIncrements(
+      records.map((r) => ({
+        employeeId: r.employeeId,
+        hours: Number(r.hours),
+        compensationType: r.compensationType,
+      }))
+    );
+
+    const totalHoursApproved = round2(records.reduce((s, r) => s + Number(r.hours), 0));
+
+    await prisma.$transaction(async (tx) => {
+      await tx.overtimeRecord.updateMany({
+        where: { id: { in: validIds } },
+        data: {
+          status: 'APPROVED',
+          reviewedById: req.user!.id,
+          reviewedAt: new Date(),
+          reviewNote: body.reviewNote?.trim() || 'Duyệt hàng loạt bởi HCNS',
+        },
+      });
+
+      for (const [empId, incHours] of compIncrements.entries()) {
+        if (incHours > 0) {
+          await tx.employee.update({
+            where: { id: empId },
+            data: { compOffBalance: { increment: new Prisma.Decimal(incHours) } },
+          });
+        }
+      }
+    });
+
+    res.json({
+      success: true,
+      data: {
+        approvedCount: records.length,
+        skippedCount: uniqueIds.length - records.length,
+        totalHoursApproved,
+      },
+    });
+  })
+);
+
+router.post(
+  '/batch-reject',
+  requireAdminOrHR,
+  asyncHandler(async (req, res) => {
+    const body = batchRejectSchema.parse(req.body);
+    const uniqueIds = Array.from(new Set(body.ids));
+
+    const result = await prisma.overtimeRecord.updateMany({
+      where: {
+        id: { in: uniqueIds },
+        status: 'PENDING_HR',
+      },
+      data: {
+        status: 'REJECTED',
+        reviewedById: req.user!.id,
+        reviewedAt: new Date(),
+        reviewNote: body.reviewNote.trim(),
+      },
+    });
+
+    if (result.count === 0) {
+      throw Errors.validation('Không có phiếu tăng ca nào đang ở trạng thái Chờ HCNS duyệt để từ chối.');
+    }
+
+    res.json({
+      success: true,
+      data: {
+        rejectedCount: result.count,
+        skippedCount: uniqueIds.length - result.count,
       },
     });
   })
@@ -621,6 +1055,139 @@ router.get(
       { width: 8 },
       { width: 18 },
       { width: 38 },
+    ];
+
+    // Sheet 2: Tổng hợp theo nhân sự
+    const scopedDeptId =
+      typeof req.query.departmentId === 'string' && req.query.departmentId
+        ? resolveScopedDepartmentId(req, req.query.departmentId)
+        : resolveScopedDepartmentId(req, undefined);
+    const summaryData = await buildOvertimeSummaryData({
+      year,
+      month,
+      scopedDeptId,
+      onlyWithActivity: true,
+      search: typeof req.query.search === 'string' ? req.query.search : '',
+    });
+
+    const wsSum = wb.addWorksheet('Tổng hợp theo nhân sự');
+    wsSum.mergeCells('A1:N1');
+    wsSum.getCell('A1').value = `BẢNG TỔNG HỢP GIỜ TĂNG CA & QUỸ NGHỈ BÙ — ${titlePeriod}`;
+    wsSum.getCell('A1').font = { name: 'Times New Roman', size: 13, bold: true };
+    wsSum.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+    wsSum.getRow(1).height = 28;
+
+    const sumHeaders = [
+      'STT',
+      'Mã NV',
+      'Họ và tên',
+      'Bộ phận',
+      'Chức vụ',
+      'Số lượt duyệt',
+      'Giờ 1.5x',
+      'Giờ 2.0x',
+      'Giờ 3.0x',
+      'Quy đổi nghỉ bù (h)',
+      'Tính công OT (h)',
+      'Tổng giờ duyệt',
+      'NBG đã dùng (h)',
+      'Quỹ bù còn lại (h)',
+    ];
+    const sumHeaderRow = wsSum.getRow(3);
+    sumHeaderRow.height = 24;
+    sumHeaders.forEach((h, i) => {
+      const c = sumHeaderRow.getCell(i + 1);
+      c.value = h;
+      c.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF047857' } };
+      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      c.border = {
+        top: { style: 'thin' },
+        left: { style: 'thin' },
+        bottom: { style: 'thin' },
+        right: { style: 'thin' },
+      };
+    });
+
+    let sumRowIdx = 4;
+    let stt = 1;
+    for (const dept of summaryData.departments) {
+      for (const emp of dept.employees) {
+        const r = wsSum.getRow(sumRowIdx);
+        const vals = [
+          stt++,
+          emp.employeeCode,
+          emp.fullName,
+          emp.departmentCode,
+          emp.position,
+          emp.approvedCount,
+          emp.hours15x,
+          emp.hours20x,
+          emp.hours30x,
+          emp.compOffHours,
+          emp.paidOtHours,
+          { formula: `J${sumRowIdx}+K${sumRowIdx}`, result: emp.totalApprovedHours },
+          emp.usedCompOffHoursInPeriod,
+          emp.remainingCompOffBalance,
+        ];
+        vals.forEach((v, cIdx) => {
+          const cell = r.getCell(cIdx + 1);
+          cell.value = v;
+          cell.font = { name: 'Times New Roman', size: 10, bold: cIdx === 11 || cIdx === 13 };
+          cell.alignment = {
+            horizontal: [2, 4].includes(cIdx) ? 'left' : 'center',
+            vertical: 'middle',
+          };
+          cell.border = {
+            top: { style: 'thin' },
+            left: { style: 'thin' },
+            bottom: { style: 'thin' },
+            right: { style: 'thin' },
+          };
+        });
+        sumRowIdx += 1;
+      }
+    }
+
+    if (sumRowIdx > 4) {
+      wsSum.mergeCells(`A${sumRowIdx}:E${sumRowIdx}`);
+      const tRow = wsSum.getRow(sumRowIdx);
+      tRow.getCell(1).value = 'TỔNG CỘNG';
+      const cols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
+      cols.forEach((colLet, idx) => {
+        tRow.getCell(6 + idx).value = {
+          formula: `SUM(${colLet}4:${colLet}${sumRowIdx - 1})`,
+        };
+      });
+      for (let c = 1; c <= 14; c++) {
+        const cell = tRow.getCell(c);
+        cell.font = { name: 'Times New Roman', size: 10, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE4E4E7' } };
+        cell.border = {
+          top: { style: 'thin' },
+          left: { style: 'thin' },
+          bottom: { style: 'thin' },
+          right: { style: 'thin' },
+        };
+        cell.alignment = { horizontal: c === 1 ? 'left' : 'center', vertical: 'middle' };
+      }
+    }
+
+    wsSum.columns = [
+      { width: 6 },
+      { width: 11 },
+      { width: 24 },
+      { width: 14 },
+      { width: 20 },
+      { width: 11 },
+      { width: 10 },
+      { width: 10 },
+      { width: 10 },
+      { width: 15 },
+      { width: 15 },
+      { width: 14 },
+      { width: 14 },
+      { width: 15 },
     ];
 
     const buf = Buffer.from(await wb.xlsx.writeBuffer());

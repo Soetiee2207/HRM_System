@@ -154,9 +154,25 @@ export interface DailyEntry {
   cellNote: string | null;
 }
 
+export type CompOffSession = 'MORNING' | 'AFTERNOON' | 'FULL_DAY';
+
+export interface EmployeeCompOffBalance {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  currentBalance: number;
+  earnedApprovedHours: number;
+  earnedPendingHours: number;
+  usedApprovedHours: number;
+  usedPendingHours: number;
+  availableHours: number;
+}
+
 export interface PendingLeaveCell {
   id: string;
   requestedShiftCode: string;
+  compOffHours?: number | null;
+  compOffSession?: CompOffSession | null;
   reason: string;
   status: LeaveRequestStatus;
 }
@@ -165,6 +181,8 @@ export interface ApprovedLeaveCell {
   id: string;
   requestedShiftCode: string;
   previousShiftCode: string | null;
+  compOffHours?: number | null;
+  compOffSession?: CompOffSession | null;
   reason: string;
   hrReviewedAt: string | null;
   hrReviewedByName: string | null;
@@ -347,6 +365,63 @@ export interface WeeklyScheduleResponse {
   departments: WeeklyDepartmentGroup[];
 }
 
+export interface OvertimeSummaryRow {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  position: string;
+  departmentCode: string;
+  approvedCount: number;
+  pendingCount: number;
+  hours15x: number;
+  hours20x: number;
+  hours30x: number;
+  compOffHours: number;
+  paidOtHours: number;
+  totalApprovedHours: number;
+  pendingHours: number;
+  usedCompOffHoursInPeriod: number;
+  remainingCompOffBalance: number;
+}
+
+export interface OvertimeSummaryResponse {
+  year: number;
+  month: number;
+  departments: Array<{
+    departmentId: string;
+    code: string;
+    name: string;
+    totals: {
+      approvedCount: number;
+      pendingCount: number;
+      hours15x: number;
+      hours20x: number;
+      hours30x: number;
+      compOffHours: number;
+      paidOtHours: number;
+      totalApprovedHours: number;
+      pendingHours: number;
+      usedCompOffHoursInPeriod: number;
+      remainingCompOffBalance: number;
+    };
+    employees: OvertimeSummaryRow[];
+  }>;
+  companyTotals: {
+    employeeCount: number;
+    approvedCount: number;
+    pendingCount: number;
+    hours15x: number;
+    hours20x: number;
+    hours30x: number;
+    compOffHours: number;
+    paidOtHours: number;
+    totalApprovedHours: number;
+    pendingHours: number;
+    usedCompOffHoursInPeriod: number;
+    remainingCompOffBalance: number;
+  };
+}
+
 export interface LeaveRequestItem {
   id: string;
   employeeId: string;
@@ -356,6 +431,8 @@ export interface LeaveRequestItem {
   weekNumber: number;
   requestedShiftCode: string;
   previousShiftCode: string | null;
+  compOffHours?: number | null;
+  compOffSession?: CompOffSession | null;
   reason: string;
   status: LeaveRequestStatus;
   deptReviewedAt: string | null;

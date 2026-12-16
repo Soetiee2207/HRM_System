@@ -225,6 +225,8 @@ router.get(
           employeeId: true,
           workDate: true,
           requestedShiftCode: true,
+          compOffHours: true,
+          compOffSession: true,
           reason: true,
           status: true,
         },
@@ -242,6 +244,8 @@ router.get(
           workDate: true,
           requestedShiftCode: true,
           previousShiftCode: true,
+          compOffHours: true,
+          compOffSession: true,
           reason: true,
           hrReviewedAt: true,
           hrReviewedBy: { select: { fullName: true } },
@@ -273,6 +277,8 @@ router.get(
       {
         id: string;
         requestedShiftCode: string;
+        compOffHours: number | null;
+        compOffSession: string | null;
         reason: string;
         status: string;
       }
@@ -281,6 +287,8 @@ router.get(
       pendingByEmpDate.set(`${lr.employeeId}_${formatYMD(lr.workDate)}`, {
         id: lr.id,
         requestedShiftCode: lr.requestedShiftCode,
+        compOffHours: lr.compOffHours != null ? Number(lr.compOffHours) : null,
+        compOffSession: lr.compOffSession ?? null,
         reason: lr.reason,
         status: lr.status,
       });
@@ -292,6 +300,8 @@ router.get(
         id: string;
         requestedShiftCode: string;
         previousShiftCode: string | null;
+        compOffHours: number | null;
+        compOffSession: string | null;
         reason: string;
         hrReviewedAt: string | null;
         hrReviewedByName: string | null;
@@ -302,6 +312,8 @@ router.get(
         id: lr.id,
         requestedShiftCode: lr.requestedShiftCode,
         previousShiftCode: lr.previousShiftCode,
+        compOffHours: lr.compOffHours != null ? Number(lr.compOffHours) : null,
+        compOffSession: lr.compOffSession ?? null,
         reason: lr.reason,
         hrReviewedAt: lr.hrReviewedAt ? lr.hrReviewedAt.toISOString() : null,
         hrReviewedByName: lr.hrReviewedBy?.fullName ?? null,
@@ -398,6 +410,8 @@ router.get(
             {
               id: string;
               requestedShiftCode: string;
+              compOffHours: number | null;
+              compOffSession: string | null;
               reason: string;
               status: string;
             }
@@ -408,6 +422,8 @@ router.get(
               id: string;
               requestedShiftCode: string;
               previousShiftCode: string | null;
+              compOffHours: number | null;
+              compOffSession: string | null;
               reason: string;
               hrReviewedAt: string | null;
               hrReviewedByName: string | null;

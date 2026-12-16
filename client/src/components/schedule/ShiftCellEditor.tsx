@@ -253,9 +253,9 @@ export function ShiftCellEditor({
         onKeyDown={handleTriggerKeyDown}
         title={
           pendingLeave
-            ? `Chờ HCNS duyệt nghỉ: ${entry?.shiftCode || 'Trống'} → ${pendingLeave.requestedShiftCode} · Lý do: ${pendingLeave.reason}`
+            ? `Chờ HCNS duyệt nghỉ: ${entry?.shiftCode || 'Trống'} → ${pendingLeave.requestedShiftCode}${pendingLeave.compOffHours ? ` (${pendingLeave.compOffHours}h · ${pendingLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : pendingLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${pendingLeave.reason}`
             : approvedLeave
-              ? `Đã được HCNS duyệt (${approvedLeave.hrReviewedByName || 'HCNS'}): ${approvedLeave.requestedShiftCode} · Lý do: ${approvedLeave.reason}`
+              ? `Đã được HCNS duyệt (${approvedLeave.hrReviewedByName || 'HCNS'}): ${approvedLeave.requestedShiftCode}${approvedLeave.compOffHours ? ` (${approvedLeave.compOffHours}h · ${approvedLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : approvedLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${approvedLeave.reason}`
               : entry?.shiftCode
                 ? `${entry.shiftCode} · ${entry.isWorking ? 'Đi làm' : 'Nghỉ'}${entry.hasLunch ? ' · Ăn trưa' : ''}${entry.hasDinner ? ' · Ăn tối' : ''}${entry.cellNote ? ` · Lý do: ${entry.cellNote}` : ''}`
                 : canEdit

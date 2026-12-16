@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  aggregateOvertimeByEmployee,
   calculateOvertimeHours,
+  groupCompOffIncrements,
   hasOvertimeOverlap,
   parseHHMMToMinutes,
 } from './overtime.util';
@@ -37,4 +39,38 @@ test('hasOvertimeOverlap detects overlapping intervals including overnight shift
   const overnightExisting = [{ startTime: '22:00', endTime: '01:30' }];
   assert.equal(hasOvertimeOverlap(overnightExisting, '23:00', '02:00'), true);
   assert.equal(hasOvertimeOverlap(overnightExisting, '17:30', '22:00'), false);
+});
+
+test('aggregateOvertimeByEmployee groups hours by multiplier, compensation type, and status', () => {
+  const map = aggregateOvertimeByEmployee([
+    { employeeId: 'e1', hours: 2.5, multiplier: 1.5, compensationType: 'COMP_OFF', status: 'APPROVED' },
+    { employeeId: 'e1', hours: 3.0, multiplier: 2.0, compensationType: 'PAID_OT', status: 'APPROVED' },
+    { employeeId: 'e1', hours: 1.5, multiplier: 3.0, compensationType: 'COMP_OFF', status: 'APPROVED' },
+    { employeeId: 'e1', hours: 4.0, multiplier: 1.5, compensationType: 'COMP_OFF', status: 'PENDING_HR' },
+    { employeeId: 'e1', hours: 2.0, multiplier: 1.5, compensationType: 'COMP_OFF', status: 'REJECTED' },
+  ]);
+
+  const e1 = map.get('e1');
+  assert.ok(e1);
+  assert.equal(e1.approvedCount, 3);
+  assert.equal(e1.pendingCount, 1);
+  assert.equal(e1.hours15x, 2.5);
+  assert.equal(e1.hours20x, 3.0);
+  assert.equal(e1.hours30x, 1.5);
+  assert.equal(e1.compOffHours, 4.0);
+  assert.equal(e1.paidOtHours, 3.0);
+  assert.equal(e1.totalApprovedHours, 7.0);
+  assert.equal(e1.pendingHours, 4.0);
+});
+
+test('groupCompOffIncrements sums only COMP_OFF hours per employee for batch approval', () => {
+  const inc = groupCompOffIncrements([
+    { employeeId: 'e1', hours: 2.5, compensationType: 'COMP_OFF' },
+    { employeeId: 'e1', hours: 1.5, compensationType: 'COMP_OFF' },
+    { employeeId: 'e1', hours: 4.0, compensationType: 'PAID_OT' },
+    { employeeId: 'e2', hours: 3.0, compensationType: 'COMP_OFF' },
+  ]);
+
+  assert.equal(inc.get('e1'), 4.0);
+  assert.equal(inc.get('e2'), 3.0);
 });

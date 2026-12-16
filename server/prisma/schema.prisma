@@ -293,6 +293,8 @@ model LeaveRequest {
   weekNumber         Int                @map("week_number")
   requestedShiftCode String             @map("requested_shift_code") @db.VarChar(40)
   previousShiftCode  String?            @map("previous_shift_code") @db.VarChar(40)
+  compOffHours       Decimal?           @map("comp_off_hours") @db.Decimal(4, 1)
+  compOffSession     String?            @map("comp_off_session") @db.VarChar(20)
   reason             String             @db.Text
   status             LeaveRequestStatus @default(PENDING_DEPT_MANAGER)
 

@@ -46,3 +46,85 @@ export function hasOvertimeOverlap(
   }
   return false;
 }
+
+export interface OvertimeAggInput {
+  employeeId: string;
+  hours: number;
+  multiplier: number;
+  compensationType: string;
+  status: string;
+}
+
+export interface OvertimeEmpAgg {
+  approvedCount: number;
+  pendingCount: number;
+  hours15x: number;
+  hours20x: number;
+  hours30x: number;
+  compOffHours: number;
+  paidOtHours: number;
+  totalApprovedHours: number;
+  pendingHours: number;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export function aggregateOvertimeByEmployee(
+  records: OvertimeAggInput[]
+): Map<string, OvertimeEmpAgg> {
+  const map = new Map<string, OvertimeEmpAgg>();
+
+  for (const r of records) {
+    let agg = map.get(r.employeeId);
+    if (!agg) {
+      agg = {
+        approvedCount: 0,
+        pendingCount: 0,
+        hours15x: 0,
+        hours20x: 0,
+        hours30x: 0,
+        compOffHours: 0,
+        paidOtHours: 0,
+        totalApprovedHours: 0,
+        pendingHours: 0,
+      };
+      map.set(r.employeeId, agg);
+    }
+
+    if (r.status === 'PENDING_HR') {
+      agg.pendingCount += 1;
+      agg.pendingHours = round2(agg.pendingHours + r.hours);
+    } else if (r.status === 'APPROVED') {
+      agg.approvedCount += 1;
+      agg.totalApprovedHours = round2(agg.totalApprovedHours + r.hours);
+      if (r.compensationType === 'COMP_OFF') {
+        agg.compOffHours = round2(agg.compOffHours + r.hours);
+      } else {
+        agg.paidOtHours = round2(agg.paidOtHours + r.hours);
+      }
+
+      if (r.multiplier >= 2.9) {
+        agg.hours30x = round2(agg.hours30x + r.hours);
+      } else if (r.multiplier >= 1.9) {
+        agg.hours20x = round2(agg.hours20x + r.hours);
+      } else {
+        agg.hours15x = round2(agg.hours15x + r.hours);
+      }
+    }
+  }
+
+  return map;
+}
+
+export function groupCompOffIncrements(
+  records: Array<{ employeeId: string; hours: number; compensationType: string }>
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const r of records) {
+    if (r.compensationType !== 'COMP_OFF') continue;
+    map.set(r.employeeId, round2((map.get(r.employeeId) ?? 0) + r.hours));
+  }
+  return map;
+}

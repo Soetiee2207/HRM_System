@@ -110,6 +110,9 @@ export function LeaveApprovalsPage() {
     queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
     queryClient.invalidateQueries({ queryKey: ['dashboard-today'] });
     queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
+    queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
+    queryClient.invalidateQueries({ queryKey: ['overtime-summary'] });
+    queryClient.invalidateQueries({ queryKey: ['employees'] });
   };
 
   const hrApproveMutation = useMutation({
@@ -299,6 +302,16 @@ export function LeaveApprovalsPage() {
                             {item.requestedShiftCode} — {codeLabel}
                           </strong>
                         </span>
+                        {item.compOffHours != null && item.compOffHours > 0 && (
+                          <Badge tone="info">
+                            {item.compOffHours}h ·{' '}
+                            {item.compOffSession === 'MORNING'
+                              ? 'Buổi sáng'
+                              : item.compOffSession === 'AFTERNOON'
+                                ? 'Buổi chiều'
+                                : 'Cả ngày'}
+                          </Badge>
+                        )}
                         {item.previousShiftCode && (
                           <>
                             <span>·</span>

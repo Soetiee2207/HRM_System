@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
@@ -21,9 +22,18 @@ const createLeaveRequestSchema = z.object({
   employeeId: z.string().uuid('Nhân sự không hợp lệ.'),
   workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không đúng định dạng YYYY-MM-DD.'),
   requestedShiftCode: z.string().min(1, 'Vui lòng chọn mã nghỉ.').max(40),
+  compOffHours: z.coerce.number().min(0.5).max(12).optional().nullable(),
+  compOffSession: z.enum(['MORNING', 'AFTERNOON', 'FULL_DAY']).optional().nullable(),
   reason: z.string().trim().min(3, 'Vui lòng nhập lý do nghỉ (tối thiểu 3 ký tự).').max(500),
   applyImmediately: z.boolean().optional().default(false),
 });
+
+function formatCompOffSessionLabel(session: string | null | undefined): string {
+  if (session === 'MORNING') return 'Buổi sáng';
+  if (session === 'AFTERNOON') return 'Buổi chiều';
+  if (session === 'FULL_DAY') return 'Cả ngày';
+  return '';
+}
 
 const approveNoteSchema = z.object({
   reviewNote: z.string().trim().max(255).optional().nullable(),
@@ -42,6 +52,8 @@ function serializeLeaveRequest(lr: {
   weekNumber: number;
   requestedShiftCode: string;
   previousShiftCode: string | null;
+  compOffHours: Prisma.Decimal | number | null;
+  compOffSession: string | null;
   reason: string;
   status: string;
   deptReviewedAt: Date | null;
@@ -57,6 +69,7 @@ function serializeLeaveRequest(lr: {
 }) {
   return {
     ...lr,
+    compOffHours: lr.compOffHours != null ? Number(lr.compOffHours) : null,
     workDate: formatYMD(lr.workDate),
     deptReviewedAt: lr.deptReviewedAt ? lr.deptReviewedAt.toISOString() : null,
     hrReviewedAt: lr.hrReviewedAt ? lr.hrReviewedAt.toISOString() : null,
@@ -226,6 +239,42 @@ router.post(
       canonicalCode = matched.shiftCode;
     }
 
+    const isNbg = canonicalCode.toUpperCase() === 'NBG';
+    let compOffHoursVal: number | null = null;
+    let compOffSessionVal: 'MORNING' | 'AFTERNOON' | 'FULL_DAY' | null = null;
+
+    if (isNbg) {
+      if (!body.compOffHours || !body.compOffSession) {
+        throw Errors.validation(
+          'Khi chọn Nghỉ bù giờ (NBG), vui lòng chọn số giờ nghỉ bù và buổi nghỉ bù (Sáng / Chiều / Cả ngày).'
+        );
+      }
+      compOffHoursVal = Math.round(body.compOffHours * 10) / 10;
+      compOffSessionVal = body.compOffSession;
+
+      const pendingNbgs = await prisma.leaveRequest.findMany({
+        where: {
+          employeeId: employee.id,
+          requestedShiftCode: 'NBG',
+          status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
+        },
+        select: { compOffHours: true },
+      });
+      const usedPending = pendingNbgs.reduce(
+        (sum, item) => sum + (item.compOffHours ? Number(item.compOffHours) : 0),
+        0
+      );
+      const availableHours = Math.max(
+        0,
+        Math.round((Number(employee.compOffBalance) - usedPending) * 100) / 100
+      );
+      if (compOffHoursVal > availableHours) {
+        throw Errors.validation(
+          `Số giờ nghỉ bù còn lại của ${employee.fullName} là ${availableHours}h (không đủ để nghỉ ${compOffHoursVal}h).`
+        );
+      }
+    }
+
     const workDateObj = parseYMD(body.workDate);
 
     const existingPending = await prisma.leaveRequest.findFirst({
@@ -269,7 +318,20 @@ router.post(
       });
       const pastWeekEdit = isPastWeek(week, today);
 
+      const nbgNotePrefix =
+        isNbg && compOffHoursVal
+          ? `NBG ${compOffHoursVal}h (${formatCompOffSessionLabel(compOffSessionVal)}) — `
+          : '';
+      const finalCellNote = `${nbgNotePrefix}${body.reason.trim()}`.slice(0, 255);
+
       const created = await prisma.$transaction(async (tx) => {
+        if (isNbg && compOffHoursVal) {
+          await tx.employee.update({
+            where: { id: employee.id },
+            data: { compOffBalance: { decrement: new Prisma.Decimal(compOffHoursVal) } },
+          });
+        }
+
         const leave = await tx.leaveRequest.create({
           data: {
             employeeId: employee.id,
@@ -279,6 +341,8 @@ router.post(
             weekNumber: week.weekNumber,
             requestedShiftCode: evaluated.normalizedCode,
             previousShiftCode: existingSchedule?.shiftCode ?? null,
+            compOffHours: compOffHoursVal != null ? new Prisma.Decimal(compOffHoursVal) : null,
+            compOffSession: compOffSessionVal,
             reason: body.reason.trim(),
             status: 'APPROVED',
             requestedById: req.user!.id,
@@ -312,7 +376,7 @@ router.post(
             hasLunch: evaluated.hasLunch,
             hasDinner: evaluated.hasDinner,
             isManualMealOverride: false,
-            cellNote: body.reason.trim(),
+            cellNote: finalCellNote,
             updatedById: req.user!.id,
           },
           create: {
@@ -324,7 +388,7 @@ router.post(
             hasLunch: evaluated.hasLunch,
             hasDinner: evaluated.hasDinner,
             isManualMealOverride: false,
-            cellNote: body.reason.trim(),
+            cellNote: finalCellNote,
             updatedById: req.user!.id,
           },
         });
@@ -343,7 +407,7 @@ router.post(
             oldHasDinner: existingSchedule?.hasDinner ?? null,
             newHasDinner: evaluated.hasDinner,
             isPastWeekEdit: pastWeekEdit,
-            summary: `Duyệt nghỉ ${evaluated.normalizedCode}: ${body.reason.trim()}`.slice(0, 255),
+            summary: `Duyệt nghỉ ${evaluated.normalizedCode}: ${finalCellNote}`.slice(0, 255),
             changedById: req.user!.id,
           },
         });
@@ -363,6 +427,8 @@ router.post(
         weekNumber: week.weekNumber,
         requestedShiftCode: canonicalCode,
         previousShiftCode: existingSchedule?.shiftCode ?? null,
+        compOffHours: compOffHoursVal != null ? new Prisma.Decimal(compOffHoursVal) : null,
+        compOffSession: compOffSessionVal,
         reason: body.reason.trim(),
         status: 'PENDING_HR',
         requestedById: req.user!.id,
@@ -468,7 +534,31 @@ router.patch(
       includeInDinner: existing.employee.includeInDinner,
     });
 
+    const isNbgApprove =
+      existing.requestedShiftCode.toUpperCase() === 'NBG' &&
+      existing.compOffHours != null &&
+      Number(existing.compOffHours) > 0;
+    const nbgHours = isNbgApprove ? Number(existing.compOffHours) : 0;
+
+    if (isNbgApprove && Number(existing.employee.compOffBalance) < nbgHours) {
+      throw Errors.validation(
+        `Không thể duyệt NBG ${nbgHours}h vì quỹ nghỉ bù hiện tại của ${existing.employee.fullName} chỉ còn ${Number(existing.employee.compOffBalance)}h.`
+      );
+    }
+
+    const nbgPrefix = isNbgApprove
+      ? `NBG ${nbgHours}h (${formatCompOffSessionLabel(existing.compOffSession)}) — `
+      : '';
+    const finalNote = `${nbgPrefix}${existing.reason}`.slice(0, 255);
+
     const updated = await prisma.$transaction(async (tx) => {
+      if (isNbgApprove) {
+        await tx.employee.update({
+          where: { id: existing.employeeId },
+          data: { compOffBalance: { decrement: new Prisma.Decimal(nbgHours) } },
+        });
+      }
+
       const prevSchedule = await tx.dailySchedule.findUnique({
         where: {
           uq_employee_work_date: {
@@ -516,7 +606,7 @@ router.patch(
           hasLunch: evaluated.hasLunch,
           hasDinner: evaluated.hasDinner,
           isManualMealOverride: false,
-          cellNote: existing.reason,
+          cellNote: finalNote,
           updatedById: req.user!.id,
         },
         create: {
@@ -528,7 +618,7 @@ router.patch(
           hasLunch: evaluated.hasLunch,
           hasDinner: evaluated.hasDinner,
           isManualMealOverride: false,
-          cellNote: existing.reason,
+          cellNote: finalNote,
           updatedById: req.user!.id,
         },
       });
@@ -547,7 +637,7 @@ router.patch(
           oldHasDinner: prevSchedule?.hasDinner ?? null,
           newHasDinner: evaluated.hasDinner,
           isPastWeekEdit: pastWeekEdit,
-          summary: `Duyệt nghỉ ${evaluated.normalizedCode}: ${existing.reason}`.slice(0, 255),
+          summary: `Duyệt nghỉ ${evaluated.normalizedCode}: ${finalNote}`.slice(0, 255),
           changedById: req.user!.id,
         },
       });
