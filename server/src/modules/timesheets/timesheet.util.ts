@@ -1,0 +1,266 @@
+import { normalizeShiftCode } from '../../utils/shiftFormula.util';
+import { formatDMY, formatYMD } from '../../utils/week2027.util';
+
+export interface TimesheetDayInfo {
+  date: string; // YYYY-MM-DD
+  dayNumber: number;
+  monthNumber: number;
+  dayOfWeek: number; // 1=Mon .. 7=Sun
+  dayLabel: string; // T2 .. CN
+  isSunday: boolean;
+}
+
+export interface TimesheetPeriodInfo {
+  year: number;
+  month: number;
+  startDate: string;
+  endDate: string;
+  label: string;
+  totalDays: number;
+  sundayCount: number;
+  standardWorkDays: number;
+  days: TimesheetDayInfo[];
+}
+
+export interface TimesheetCellComputed {
+  symbol: string;
+  sourceCode: string | null;
+  workValue: number;
+  leaveValue: number;
+  holidayValue: number;
+}
+
+export type TimesheetMismatchStatus = 'MATCH' | 'UNDER' | 'OVER';
+
+export interface TimesheetEmployeeTotals {
+  standardWorkDays: number;
+  workedDays: number;
+  paidLeaveDays: number;
+  holidayDays: number;
+  unpaidOffDays: number;
+  otherOffDays: number;
+  actualWorkDays: number;
+  variance: number;
+  mismatchStatus: TimesheetMismatchStatus;
+}
+
+const DAY_SHORT_LABELS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+
+const UNPAID_O_CODES = new Set([
+  'NT',
+  'NBH',
+  'BH',
+  'NỐ',
+  'Ố',
+  'NO',
+  'NCỐ',
+  'CỐ',
+  'NCO',
+  'NTS',
+  'TS',
+  'NKL',
+  'KL',
+  'OL',
+  'O',
+  '0',
+]);
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+export function getTimesheetPeriod(year: number, month: number): TimesheetPeriodInfo {
+  if (!Number.isInteger(month) || month < 1 || month > 12) {
+    throw new Error('Tháng chấm công phải nằm trong khoảng 1..12.');
+  }
+
+  const start =
+    month === 1
+      ? new Date(Date.UTC(year - 1, 11, 21))
+      : new Date(Date.UTC(year, month - 2, 21));
+  const end = new Date(Date.UTC(year, month - 1, 20));
+
+  const days: TimesheetDayInfo[] = [];
+  const cursor = new Date(start.getTime());
+  while (cursor.getTime() <= end.getTime()) {
+    const jsDay = cursor.getUTCDay(); // 0=Sun..6=Sat
+    const dayOfWeek = jsDay === 0 ? 7 : jsDay;
+    const isSunday = dayOfWeek === 7;
+    days.push({
+      date: formatYMD(cursor),
+      dayNumber: cursor.getUTCDate(),
+      monthNumber: cursor.getUTCMonth() + 1,
+      dayOfWeek,
+      dayLabel: DAY_SHORT_LABELS[dayOfWeek - 1],
+      isSunday,
+    });
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  const totalDays = days.length;
+  const sundayCount = days.filter((d) => d.isSunday).length;
+  const standardWorkDays = totalDays - sundayCount;
+  const startDate = formatYMD(start);
+  const endDate = formatYMD(end);
+  const padMonth = String(month).padStart(2, '0');
+
+  return {
+    year,
+    month,
+    startDate,
+    endDate,
+    label: `Kỳ T${padMonth}/${year} (${formatDMY(startDate)} – ${formatDMY(endDate)})`,
+    totalDays,
+    sundayCount,
+    standardWorkDays,
+    days,
+  };
+}
+
+export function mapScheduleToTimesheetCell(schedule: {
+  shiftCode: string;
+  isWorking: boolean;
+  workUnits: number;
+}): TimesheetCellComputed {
+  const raw = normalizeShiftCode(schedule.shiftCode);
+  const upper = raw.toUpperCase();
+
+  if (!upper) {
+    return { symbol: '', sourceCode: null, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  if (upper === '1/2P' || upper === 'P1/2' || upper.includes('1/2P') || upper.includes('P1/2')) {
+    return {
+      symbol: '1/2P',
+      sourceCode: raw,
+      workValue: 0.5,
+      leaveValue: 0.5,
+      holidayValue: 0,
+    };
+  }
+
+  // Ca làm việc thực tế (bao gồm cả ca chiều 'B', ca sáng 'A', ca đêm 'C', HC, CT...) luôn chấm '+' hoặc '1/2'
+  if (schedule.isWorking && schedule.workUnits > 0) {
+    if (schedule.workUnits <= 0.5) {
+      return { symbol: '1/2', sourceCode: raw, workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+    }
+    return { symbol: '+', sourceCode: raw, workValue: 1.0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  if (upper === 'NP' || upper === 'P') {
+    return { symbol: 'P', sourceCode: raw, workValue: 0, leaveValue: 1.0, holidayValue: 0 };
+  }
+
+  if (upper === 'NL' || upper === 'L') {
+    return { symbol: 'L', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 1.0 };
+  }
+
+  if (upper === 'NBL' || upper === 'BL') {
+    return { symbol: 'BL', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  if (upper === 'NBT' || upper === 'BT') {
+    return { symbol: 'BT', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  if (upper === 'NBG' || upper === 'NB' || upper === 'B' || /^NB[-\s]?\d+(\.\d+)?$/i.test(upper)) {
+    return { symbol: 'B', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  if (UNPAID_O_CODES.has(upper)) {
+    return { symbol: 'O', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  return { symbol: 'O', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
+}
+
+export function evaluateManualTimesheetSymbol(
+  rawSymbol: string,
+  sourceCode?: string | null
+): TimesheetCellComputed {
+  const trimmed = rawSymbol.trim().toUpperCase();
+  const cleanSource = sourceCode?.trim() || null;
+
+  if (!trimmed) {
+    return { symbol: '', sourceCode: cleanSource, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  if (trimmed === '+') {
+    return { symbol: '+', sourceCode: cleanSource ?? '+', workValue: 1.0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (trimmed === '1/2') {
+    return { symbol: '1/2', sourceCode: cleanSource ?? '1/2', workValue: 0.5, leaveValue: 0, holidayValue: 0 };
+  }
+  if (trimmed === 'P') {
+    return { symbol: 'P', sourceCode: cleanSource ?? 'NP', workValue: 0, leaveValue: 1.0, holidayValue: 0 };
+  }
+  if (trimmed === '1/2P' || trimmed === 'P1/2') {
+    return { symbol: '1/2P', sourceCode: cleanSource ?? '1/2P', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
+  }
+  if (trimmed === 'O' || trimmed === '0') {
+    return { symbol: 'O', sourceCode: cleanSource ?? 'NT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (trimmed === 'L') {
+    return { symbol: 'L', sourceCode: cleanSource ?? 'NL', workValue: 0, leaveValue: 0, holidayValue: 1.0 };
+  }
+  if (trimmed === 'BL') {
+    return { symbol: 'BL', sourceCode: cleanSource ?? 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (trimmed === 'BT') {
+    return { symbol: 'BT', sourceCode: cleanSource ?? 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (trimmed === 'B') {
+    return { symbol: 'B', sourceCode: cleanSource ?? 'NBG', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  throw new Error(
+    `Ký hiệu chấm công "${rawSymbol}" không hợp lệ. Chỉ chấp nhận: +, 1/2, P, 1/2P, O, L, BL, BT, B.`
+  );
+}
+
+export function computeEmployeeTimesheetTotals(
+  cells: Array<{
+    symbol: string;
+    workValue: number;
+    leaveValue: number;
+    holidayValue: number;
+  }>,
+  standardWorkDays: number
+): TimesheetEmployeeTotals {
+  let workedDays = 0;
+  let paidLeaveDays = 0;
+  let holidayDays = 0;
+  let unpaidOffDays = 0;
+  let otherOffDays = 0;
+
+  for (const c of cells) {
+    workedDays += c.workValue;
+    paidLeaveDays += c.leaveValue;
+    holidayDays += c.holidayValue;
+    if (c.symbol === 'O') {
+      unpaidOffDays += 1;
+    } else if (c.symbol === 'BL' || c.symbol === 'BT' || c.symbol === 'B') {
+      otherOffDays += 1;
+    }
+  }
+
+  workedDays = round1(workedDays);
+  paidLeaveDays = round1(paidLeaveDays);
+  holidayDays = round1(holidayDays);
+  const actualWorkDays = round1(workedDays + paidLeaveDays + holidayDays);
+  const variance = round1(actualWorkDays - standardWorkDays);
+  const mismatchStatus: TimesheetMismatchStatus =
+    variance < 0 ? 'UNDER' : variance > 0 ? 'OVER' : 'MATCH';
+
+  return {
+    standardWorkDays,
+    workedDays,
+    paidLeaveDays,
+    holidayDays,
+    unpaidOffDays,
+    otherOffDays,
+    actualWorkDays,
+    variance,
+    mismatchStatus,
+  };
+}

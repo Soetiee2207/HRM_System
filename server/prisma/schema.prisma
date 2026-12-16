@@ -149,6 +149,8 @@ model User {
   updatedLeaveConfigs    EmployeeAnnualLeaveConfig[] @relation("LeaveConfigUpdatedBy")
   createdOvertimes       OvertimeRecord[]            @relation("OvertimeCreatedBy")
   reviewedOvertimes      OvertimeRecord[]            @relation("OvertimeReviewedBy")
+  updatedTimesheets      TimesheetEntry[]            @relation("TimesheetUpdatedBy")
+  updatedTimesheetLocks  TimesheetPeriodLock[]       @relation("TimesheetLockUpdatedBy")
 
   @@index([departmentId])
   @@map("users")
@@ -190,6 +192,7 @@ model Employee {
   leaveRequests      LeaveRequest[]
   annualLeaveConfigs EmployeeAnnualLeaveConfig[]
   overtimeRecords    OvertimeRecord[]
+  timesheetEntries   TimesheetEntry[]
 
   @@index([departmentId, sortOrder])
   @@index([status])
@@ -371,4 +374,45 @@ model OvertimeRecord {
   @@index([status, workDate])
   @@index([year, weekNumber])
   @@map("overtime_records")
+}
+
+model TimesheetEntry {
+  id               String   @id @default(uuid()) @db.Uuid
+  employeeId       String   @map("employee_id") @db.Uuid
+  workDate         DateTime @map("work_date") @db.Date
+  periodYear       Int      @map("period_year")
+  periodMonth      Int      @map("period_month")
+  symbol           String   @db.VarChar(20)
+  sourceCode       String?  @map("source_code") @db.VarChar(40)
+  workValue        Decimal  @default(0.0) @map("work_value") @db.Decimal(3, 1)
+  leaveValue       Decimal  @default(0.0) @map("leave_value") @db.Decimal(3, 1)
+  holidayValue     Decimal  @default(0.0) @map("holiday_value") @db.Decimal(3, 1)
+  isManualOverride Boolean  @default(false) @map("is_manual_override")
+  note             String?  @db.VarChar(255)
+  updatedById      String?  @map("updated_by_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  employee  Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  updatedBy User?    @relation("TimesheetUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([employeeId, workDate], name: "uq_timesheet_emp_date")
+  @@index([periodYear, periodMonth])
+  @@index([workDate])
+  @@map("timesheet_entries")
+}
+
+model TimesheetPeriodLock {
+  id          String   @id @default(uuid()) @db.Uuid
+  year        Int
+  month       Int
+  isLocked    Boolean  @default(true) @map("is_locked")
+  note        String?  @db.VarChar(255)
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  updatedBy User? @relation("TimesheetLockUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([year, month], name: "uq_timesheet_period_lock")
+  @@map("timesheet_period_locks")
 }

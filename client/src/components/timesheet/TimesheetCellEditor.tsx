@@ -1,0 +1,322 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { TimesheetCellData } from '@/types';
+import { TIMESHEET_O_OPTIONS, getTimesheetCellTone } from '@/lib/timesheetFormula';
+import { cn } from '@/lib/utils';
+
+interface TimesheetCellEditorProps {
+  cell?: TimesheetCellData;
+  isSunday: boolean;
+  isMismatchRow: boolean;
+  canEdit: boolean;
+  rowIndex: number;
+  colIndex: number;
+  onNavigate?: (dRow: number, dCol: number) => void;
+  onSave: (payload: {
+    symbol: string;
+    sourceCode?: string | null;
+    note?: string | null;
+    resetToSchedule?: boolean;
+  }) => void;
+}
+
+export function TimesheetCellEditor({
+  cell,
+  isSunday,
+  isMismatchRow,
+  canEdit,
+  rowIndex,
+  colIndex,
+  onNavigate,
+  onSave,
+}: TimesheetCellEditorProps) {
+  const [editing, setEditing] = useState(false);
+  const [note, setNote] = useState(cell?.note ?? '');
+  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+    top: 0,
+    left: 0,
+    ready: false,
+  });
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setNote(cell?.note ?? '');
+  }, [cell?.note]);
+
+  useLayoutEffect(() => {
+    if (!editing || !triggerRef.current || !popoverRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const popRect = popoverRef.current.getBoundingClientRect();
+    const margin = 8;
+
+    let top = rect.bottom + 4;
+    if (top + popRect.height > window.innerHeight - margin) {
+      const aboveTop = rect.top - popRect.height - 4;
+      top = aboveTop >= margin ? aboveTop : Math.max(margin, window.innerHeight - popRect.height - margin);
+    }
+
+    let left = rect.left;
+    if (left + popRect.width > window.innerWidth - margin) {
+      left = Math.max(margin, rect.right - popRect.width);
+    }
+
+    setCoords({ top, left, ready: true });
+  }, [editing]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const handlePointer = (e: MouseEvent) => {
+      if (
+        popoverRef.current?.contains(e.target as Node) ||
+        triggerRef.current?.contains(e.target as Node)
+      ) {
+        return;
+      }
+      setEditing(false);
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEditing(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', handlePointer);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handlePointer);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [editing]);
+
+  const commit = (
+    symbol: string,
+    sourceCode?: string | null,
+    resetToSchedule = false
+  ) => {
+    setEditing(false);
+    onSave({
+      symbol,
+      sourceCode: sourceCode ?? null,
+      note: note.trim() || null,
+      resetToSchedule,
+    });
+    triggerRef.current?.focus();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      onNavigate?.(0, 1);
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      onNavigate?.(0, -1);
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      onNavigate?.(1, 0);
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      onNavigate?.(-1, 0);
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      onNavigate?.(0, e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (!canEdit) return;
+
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setEditing(true);
+      return;
+    }
+    if (e.key === '+') {
+      e.preventDefault();
+      commit('+', '+');
+      onNavigate?.(0, 1);
+      return;
+    }
+    if (e.key === '0' || e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      commit('O', 'NT');
+      onNavigate?.(0, 1);
+      return;
+    }
+    if (e.key.toLowerCase() === 'p') {
+      e.preventDefault();
+      commit('P', 'NP');
+      onNavigate?.(0, 1);
+      return;
+    }
+  };
+
+  const tooltip = cell?.symbol
+    ? [
+        `Ký hiệu: ${cell.symbol}`,
+        cell.sourceCode ? `Mã gốc: ${cell.sourceCode}` : null,
+        cell.scheduleCode ? `Lịch ca: ${cell.scheduleCode}` : null,
+        cell.isManualOverride ? 'HCNS chỉnh tay' : 'Đồng bộ từ Lịch ca',
+        cell.note ? `Ghi chú: ${cell.note}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : canEdit
+      ? 'Bấm để chấm công (+ / O / P / 1/2...)'
+      : 'Kỳ đã chốt sổ';
+
+  return (
+    <div className="relative h-full w-full">
+      <button
+        ref={triggerRef}
+        type="button"
+        data-ts-coord={`${rowIndex}-${colIndex}`}
+        onClick={() => canEdit && setEditing(true)}
+        onKeyDown={handleKeyDown}
+        title={tooltip}
+        className={cn(
+          'relative flex h-[32px] w-full items-center justify-center px-0.5 text-[11px] leading-none transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-600',
+          getTimesheetCellTone(cell?.symbol ?? '', isSunday, isMismatchRow),
+          canEdit
+            ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-emerald-500'
+            : 'cursor-default'
+        )}
+      >
+        <span className="truncate">{cell?.symbol || ''}</span>
+        {cell?.isManualOverride && (
+          <span
+            className="pointer-events-none absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-violet-600"
+            title="HCNS đã chỉnh tay"
+          />
+        )}
+      </button>
+
+      {editing &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            style={{
+              position: 'fixed',
+              top: coords.top,
+              left: coords.left,
+              visibility: coords.ready ? 'visible' : 'hidden',
+            }}
+            className="z-50 w-72 rounded-lg border border-zinc-200 bg-white p-3 shadow-lg space-y-2.5"
+          >
+            <div className="flex items-center justify-between text-[11px] text-zinc-500">
+              <span>Chọn ký hiệu chấm công</span>
+              {cell?.scheduleCode && (
+                <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-zinc-700">
+                  Lịch ca: {cell.scheduleCode}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                onClick={() => commit('+', '+')}
+                className="rounded border border-emerald-200 bg-emerald-50 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+              >
+                + (1.0)
+              </button>
+              <button
+                type="button"
+                onClick={() => commit('1/2', '1/2')}
+                className="rounded border border-teal-200 bg-teal-50 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+              >
+                1/2
+              </button>
+              <button
+                type="button"
+                onClick={() => commit('P', 'NP')}
+                className="rounded border border-orange-200 bg-orange-50 py-1.5 text-xs font-bold text-orange-900 hover:bg-orange-100 cursor-pointer"
+              >
+                P (Phép)
+              </button>
+              <button
+                type="button"
+                onClick={() => commit('1/2P', '1/2P')}
+                className="rounded border border-amber-200 bg-amber-50 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                1/2P
+              </button>
+            </div>
+
+            <div>
+              <div className="mb-1 text-[10px] font-semibold uppercase text-slate-500">
+                Không tính công — Chữ O
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {TIMESHEET_O_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.sourceCode}
+                    type="button"
+                    title={opt.desc}
+                    onClick={() => commit('O', opt.sourceCode)}
+                    className="rounded border border-slate-200 bg-slate-100 px-1.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-200 cursor-pointer"
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1">
+              {[
+                { s: 'L', src: 'NL', desc: 'Nghỉ lễ' },
+                { s: 'BL', src: 'NBL', desc: 'Bù lễ' },
+                { s: 'BT', src: 'NBT', desc: 'Bù tuần' },
+                { s: 'B', src: 'NBG', desc: 'Bù giờ' },
+              ].map((b) => (
+                <button
+                  key={b.s}
+                  type="button"
+                  title={b.desc}
+                  onClick={() => commit(b.s, b.src)}
+                  className="rounded border border-sky-200 bg-sky-50 py-1 text-[11px] font-semibold text-sky-900 hover:bg-sky-100 cursor-pointer"
+                >
+                  {b.s}
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Ghi chú HCNS (tùy chọn)..."
+                className="w-full rounded border border-zinc-200 px-2 py-1 text-[11px] text-zinc-900 focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => commit('', null, true)}
+                className="text-[11px] font-medium text-emerald-700 hover:underline cursor-pointer"
+              >
+                Khôi phục theo Lịch ca
+              </button>
+              <button
+                type="button"
+                onClick={() => commit('', null, false)}
+                className="text-[11px] font-medium text-rose-600 hover:underline cursor-pointer"
+              >
+                Xóa trống
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+}

@@ -6,6 +6,7 @@ import {
   CalendarDays,
   FileCheck2,
   CalendarRange,
+  ClipboardCheck,
   Clock,
   BarChart3,
   Building2,
@@ -79,6 +80,13 @@ export function AppShell() {
       badge: pendingBadgeCount,
     },
     { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, visible: true, badge: 0 },
+    {
+      to: '/timesheets',
+      label: 'Bảng chấm công',
+      icon: ClipboardCheck,
+      visible: isAdminOrHR,
+      badge: 0,
+    },
     { to: '/overtime', label: 'Tăng ca', icon: Clock, visible: true, badge: pendingOvertimeCount },
     { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: true, badge: 0 },
     { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: true, badge: 0 },
@@ -340,6 +348,7 @@ export function AppShell() {
             <div className="grid grid-cols-2 gap-2">
               {[
                 { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, show: true },
+                { to: '/timesheets', label: 'Bảng chấm công', icon: ClipboardCheck, show: isAdminOrHR },
                 { to: '/overtime', label: 'Tăng ca', icon: Clock, show: true },
                 { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, show: true },
                 { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, show: true },

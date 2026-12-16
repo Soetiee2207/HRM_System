@@ -115,6 +115,8 @@ export function parseAndValidateBackupBuffer(
     weekLocks: raw.data.weekLocks,
     scheduleAuditLogs: raw.data.scheduleAuditLogs ?? [],
     overtimeRecords: raw.data.overtimeRecords ?? [],
+    timesheetEntries: raw.data.timesheetEntries ?? [],
+    timesheetPeriodLocks: raw.data.timesheetPeriodLocks ?? [],
   };
 
   let checksumValid: boolean | null = null;
@@ -135,6 +137,8 @@ export function parseAndValidateBackupBuffer(
     weekLocks: data.weekLocks.length,
     scheduleAuditLogs: data.scheduleAuditLogs.length,
     overtimeRecords: data.overtimeRecords?.length ?? 0,
+    timesheetEntries: data.timesheetEntries?.length ?? 0,
+    timesheetPeriodLocks: data.timesheetPeriodLocks?.length ?? 0,
   };
 
   return {
@@ -166,6 +170,8 @@ export async function createBackupSnapshot(
     weekLocks,
     scheduleAuditLogs,
     overtimeRecords,
+    timesheetEntries,
+    timesheetPeriodLocks,
   ] = await Promise.all([
     prisma.department.findMany({ orderBy: { sortOrder: 'asc' } }),
     prisma.departmentShiftRule.findMany({ orderBy: { sortOrder: 'asc' } }),
@@ -202,6 +208,14 @@ export async function createBackupSnapshot(
       where: { year },
       orderBy: [{ workDate: 'asc' }, { createdAt: 'asc' }],
     }),
+    prisma.timesheetEntry.findMany({
+      where: { periodYear: year },
+      orderBy: [{ workDate: 'asc' }],
+    }),
+    prisma.timesheetPeriodLock.findMany({
+      where: { year },
+      orderBy: [{ month: 'asc' }],
+    }),
   ]);
 
   const normalizedData = JSON.parse(
@@ -215,6 +229,8 @@ export async function createBackupSnapshot(
       weekLocks,
       scheduleAuditLogs,
       overtimeRecords,
+      timesheetEntries,
+      timesheetPeriodLocks,
     })
   ) as BackupDataPayload;
 
@@ -239,6 +255,8 @@ export async function createBackupSnapshot(
       weekLocks: normalizedData.weekLocks.length,
       scheduleAuditLogs: normalizedData.scheduleAuditLogs.length,
       overtimeRecords: normalizedData.overtimeRecords?.length ?? 0,
+      timesheetEntries: normalizedData.timesheetEntries?.length ?? 0,
+      timesheetPeriodLocks: normalizedData.timesheetPeriodLocks?.length ?? 0,
     },
     checksum,
     data: normalizedData,
@@ -257,6 +275,8 @@ export async function getCurrentDbCounts(year: number): Promise<BackupCounts> {
     weekLocks,
     scheduleAuditLogs,
     overtimeRecords,
+    timesheetEntries,
+    timesheetPeriodLocks,
   ] = await Promise.all([
     prisma.department.count(),
     prisma.departmentShiftRule.count(),
@@ -267,6 +287,8 @@ export async function getCurrentDbCounts(year: number): Promise<BackupCounts> {
     prisma.weekDepartmentLock.count({ where: { year } }),
     prisma.scheduleAuditLog.count({ where: { year } }),
     prisma.overtimeRecord.count({ where: { year } }),
+    prisma.timesheetEntry.count({ where: { periodYear: year } }),
+    prisma.timesheetPeriodLock.count({ where: { year } }),
   ]);
 
   return {
@@ -279,6 +301,8 @@ export async function getCurrentDbCounts(year: number): Promise<BackupCounts> {
     weekLocks,
     scheduleAuditLogs,
     overtimeRecords,
+    timesheetEntries,
+    timesheetPeriodLocks,
   };
 }
 
@@ -507,6 +531,8 @@ export async function executeBackupRestore(params: {
   const { startDate, endDate } = getYearScheduleDateRange(parsed.year);
   if (params.mode === 'REPLACE_YEAR') {
     await prisma.$transaction([
+      prisma.timesheetPeriodLock.deleteMany({ where: { year: parsed.year } }),
+      prisma.timesheetEntry.deleteMany({ where: { periodYear: parsed.year } }),
       prisma.overtimeRecord.deleteMany({ where: { year: parsed.year } }),
       prisma.scheduleAuditLog.deleteMany({ where: { year: parsed.year } }),
       prisma.weekDepartmentLock.deleteMany({ where: { year: parsed.year } }),
@@ -769,6 +795,102 @@ export async function executeBackupRestore(params: {
     }
   }
 
+  // 10. TimesheetEntries & TimesheetPeriodLocks
+  let restoredTimesheetEntries = 0;
+  const preparedTsEntries = (parsed.data.timesheetEntries ?? [])
+    .map((raw) => {
+      const srcEmpId = asString(raw.employeeId);
+      const employeeId = empIdMap.get(srcEmpId) ?? srcEmpId;
+      const workDate = asDate(raw.workDate);
+      const periodYear = asNumber(raw.periodYear, parsed.year);
+      const periodMonth = asNumber(raw.periodMonth, 0);
+      const symbol = asString(raw.symbol);
+      if (!employeeId || !workDate || !periodMonth) return null;
+
+      const rawUpdatedBy = asOptionalString(raw.updatedById);
+      const updatedById = rawUpdatedBy && existingUserIds.has(rawUpdatedBy) ? rawUpdatedBy : null;
+
+      return {
+        employeeId,
+        workDate,
+        periodYear,
+        periodMonth,
+        symbol,
+        sourceCode: asOptionalString(raw.sourceCode),
+        workValue: new Prisma.Decimal(asNumber(raw.workValue, 0)),
+        leaveValue: new Prisma.Decimal(asNumber(raw.leaveValue, 0)),
+        holidayValue: new Prisma.Decimal(asNumber(raw.holidayValue, 0)),
+        isManualOverride: asBoolean(raw.isManualOverride, false),
+        note: asOptionalString(raw.note),
+        updatedById,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  if (params.mode === 'REPLACE_YEAR') {
+    for (const chunk of chunkArray(preparedTsEntries, 500)) {
+      const res = await prisma.timesheetEntry.createMany({
+        data: chunk,
+        skipDuplicates: true,
+      });
+      restoredTimesheetEntries += res.count;
+    }
+  } else {
+    for (const chunk of chunkArray(preparedTsEntries, 50)) {
+      await Promise.all(
+        chunk.map(async (item) => {
+          await prisma.timesheetEntry.upsert({
+            where: {
+              uq_timesheet_emp_date: {
+                employeeId: item.employeeId,
+                workDate: item.workDate,
+              },
+            },
+            update: {
+              periodYear: item.periodYear,
+              periodMonth: item.periodMonth,
+              symbol: item.symbol,
+              sourceCode: item.sourceCode,
+              workValue: item.workValue,
+              leaveValue: item.leaveValue,
+              holidayValue: item.holidayValue,
+              isManualOverride: item.isManualOverride,
+              note: item.note,
+              updatedById: item.updatedById,
+            },
+            create: item,
+          });
+          restoredTimesheetEntries += 1;
+        })
+      );
+    }
+  }
+
+  let restoredTsLocks = 0;
+  for (const raw of parsed.data.timesheetPeriodLocks ?? []) {
+    const year = asNumber(raw.year, parsed.year);
+    const month = asNumber(raw.month, 0);
+    if (!month) continue;
+    const rawUpdatedBy = asOptionalString(raw.updatedById);
+    const updatedById = rawUpdatedBy && existingUserIds.has(rawUpdatedBy) ? rawUpdatedBy : null;
+    await prisma.timesheetPeriodLock.upsert({
+      where: { uq_timesheet_period_lock: { year, month } },
+      update: {
+        isLocked: asBoolean(raw.isLocked, true),
+        note: asOptionalString(raw.note),
+        updatedById,
+      },
+      create: {
+        year,
+        month,
+        isLocked: asBoolean(raw.isLocked, true),
+        note: asOptionalString(raw.note),
+        updatedById,
+      },
+    });
+    restoredTsLocks += 1;
+  }
+
   // Reference Role so TypeScript unused import check is avoided if needed later
   void (undefined as unknown as Role | undefined);
 
@@ -786,6 +908,8 @@ export async function executeBackupRestore(params: {
       weekLocks: restoredLocks,
       scheduleAuditLogs: restoredLogs,
       overtimeRecords: restoredOvertimes,
+      timesheetEntries: restoredTimesheetEntries,
+      timesheetPeriodLocks: restoredTsLocks,
     },
   };
 }

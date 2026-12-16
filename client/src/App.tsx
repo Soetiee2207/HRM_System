@@ -21,6 +21,9 @@ const LeaveApprovalsPage = lazy(() =>
 const LeaveLedgerPage = lazy(() =>
   import('@/features/leave-ledger/LeaveLedgerPage').then((m) => ({ default: m.LeaveLedgerPage }))
 );
+const TimesheetsPage = lazy(() =>
+  import('@/features/timesheets/TimesheetsPage').then((m) => ({ default: m.TimesheetsPage }))
+);
 const OvertimePage = lazy(() =>
   import('@/features/overtime/OvertimePage').then((m) => ({ default: m.OvertimePage }))
 );
@@ -157,6 +160,14 @@ export function App() {
                 <Route path="schedules" element={<SchedulesPage />} />
                 <Route path="leave-approvals" element={<LeaveApprovalsPage />} />
                 <Route path="leave-ledger" element={<LeaveLedgerPage />} />
+                <Route
+                  path="timesheets"
+                  element={
+                    <AdminOrHRRoute>
+                      <TimesheetsPage />
+                    </AdminOrHRRoute>
+                  }
+                />
                 <Route path="overtime" element={<OvertimePage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="employees" element={<EmployeesPage />} />

@@ -23,6 +23,8 @@ interface BackupCounts {
   weekLocks: number;
   scheduleAuditLogs: number;
   overtimeRecords?: number;
+  timesheetEntries?: number;
+  timesheetPeriodLocks?: number;
 }
 
 interface RestorePreviewData {
@@ -51,6 +53,7 @@ const COUNT_LABELS: Array<{ key: keyof BackupCounts; label: string }> = [
   { key: 'weekLocks', label: 'Khóa tuần bộ phận' },
   { key: 'scheduleAuditLogs', label: 'Nhật ký chỉnh sửa (Audit Log)' },
   { key: 'overtimeRecords', label: 'Phiếu tăng ca làm việc' },
+  { key: 'timesheetEntries', label: 'Bảng chấm công HCNS (ô ngày)' },
 ];
 
 export function BackupRestoreModal({

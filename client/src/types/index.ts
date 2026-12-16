@@ -525,3 +525,99 @@ export interface DashboardWeather {
   precipitationProbability: number | null;
   updatedAt: string;
 }
+
+export interface TimesheetDayInfo {
+  date: string;
+  dayNumber: number;
+  monthNumber: number;
+  dayOfWeek: number;
+  dayLabel: string;
+  isSunday: boolean;
+}
+
+export interface TimesheetPeriodInfo {
+  year: number;
+  month: number;
+  startDate: string;
+  endDate: string;
+  label: string;
+  totalDays: number;
+  sundayCount: number;
+  standardWorkDays: number;
+  days: TimesheetDayInfo[];
+}
+
+export interface TimesheetCellData {
+  symbol: string;
+  sourceCode: string | null;
+  workValue: number;
+  leaveValue: number;
+  holidayValue: number;
+  isManualOverride: boolean;
+  note: string | null;
+  scheduleCode: string | null;
+}
+
+export type TimesheetMismatchStatus = 'MATCH' | 'UNDER' | 'OVER';
+
+export interface TimesheetEmployeeTotals {
+  standardWorkDays: number;
+  workedDays: number;
+  paidLeaveDays: number;
+  holidayDays: number;
+  unpaidOffDays: number;
+  otherOffDays: number;
+  actualWorkDays: number;
+  variance: number;
+  mismatchStatus: TimesheetMismatchStatus;
+  overtimeHours: number;
+}
+
+export interface TimesheetEmployeeRow {
+  employeeId: string;
+  employeeCode: string;
+  caddieNumber?: string | null;
+  fullName: string;
+  departmentId: string;
+  departmentCode: string;
+  departmentName: string;
+  teamName: string | null;
+  position: string;
+  employmentType: EmploymentType;
+  status: EmployeeStatus;
+  joinDate: string;
+  contractDate: string | null;
+  phone: string | null;
+  email: string | null;
+  hasManualOverride: boolean;
+  days: Record<string, TimesheetCellData>;
+  totals: TimesheetEmployeeTotals;
+}
+
+export interface TimesheetDepartmentGroup {
+  departmentId: string;
+  code: string;
+  name: string;
+  employees: TimesheetEmployeeRow[];
+}
+
+export interface TimesheetResponse {
+  period: TimesheetPeriodInfo;
+  lock: {
+    isLocked: boolean;
+    note: string | null;
+    updatedAt: string | null;
+    updatedByName: string | null;
+  };
+  companySummary: {
+    totalEmployees: number;
+    matchCount: number;
+    mismatchCount: number;
+    underCount: number;
+    overCount: number;
+    totalActualWorkDays: number;
+    totalPaidLeaveDays: number;
+    totalOvertimeHours: number;
+  };
+  departments: TimesheetDepartmentGroup[];
+}
