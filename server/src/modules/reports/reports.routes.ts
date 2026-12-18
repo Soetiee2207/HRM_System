@@ -3,7 +3,7 @@ import ExcelJS from 'exceljs';
 import { EmploymentType } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdmin, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { hasPermission, requireNonCaddie, requirePermission, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { formatYMD, parseYMD } from '../../utils/week2027.util';
@@ -11,7 +11,7 @@ import { normalizeShiftCode } from '../../utils/shiftFormula.util';
 import { createBackupSnapshot, serializeBackupPayload } from '../backup/backup.service';
 
 const router = Router();
-router.use(authenticate, requireNonCaddie);
+router.use(authenticate, requireNonCaddie, requirePermission('reports.view'));
 
 function pad2(n: number) {
   return String(n).padStart(2, '0');
@@ -463,7 +463,7 @@ router.get(
 
 router.get(
   '/backup',
-  requireAdmin,
+  requirePermission('system.backup_restore'),
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const payload = await createBackupSnapshot({

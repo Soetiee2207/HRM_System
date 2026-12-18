@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Download, DatabaseBackup, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
+import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, MonthlyReportResponse } from '@/types';
 import { Badge, Button, Input, Select } from '@/components/ui/primitives';
@@ -11,8 +12,10 @@ import { BackupRestoreModal } from '@/components/backup/BackupRestoreModal';
 
 export function ReportsPage() {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN';
-  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
+  const isAdmin = hasPermission(user, 'system.backup_restore');
+  const isAdminOrHR =
+    hasPermission(user, 'schedules.view_all_depts') ||
+    hasPermission(user, 'dashboard.view_all_depts');
 
   const [month, setMonth] = useState<number>(1);
   const [departmentId, setDepartmentId] = useState<string>('');

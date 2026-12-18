@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from '@/stores/auth.context';
+import { hasPermission, type PermissionKey } from '@/lib/permissions';
 import { AppShell } from '@/components/layout/AppShell';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { FEATURES } from '@/config/features';
@@ -38,6 +39,9 @@ const EmployeesPage = lazy(() =>
 );
 const UsersPage = lazy(() =>
   import('@/features/users/UsersPage').then((m) => ({ default: m.UsersPage }))
+);
+const SystemLogsPage = lazy(() =>
+  import('@/features/system-logs/SystemLogsPage').then((m) => ({ default: m.SystemLogsPage }))
 );
 const CaddieShell = lazy(() =>
   import('@/features/caddie/CaddieShell').then((m) => ({ default: m.CaddieShell }))
@@ -106,17 +110,15 @@ function CaddieOnlyRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-function AdminRoute({ children }: { children: React.ReactNode }) {
+function PermissionRoute({
+  permission,
+  children,
+}: {
+  permission: PermissionKey;
+  children: React.ReactNode;
+}) {
   const { user } = useAuth();
-  if (user?.role !== 'ADMIN') {
-    return <Navigate to="/dashboard" replace />;
-  }
-  return <>{children}</>;
-}
-
-function AdminOrHRRoute({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth();
-  if (user?.role !== 'ADMIN' && user?.role !== 'HR_MANAGER') {
+  if (!hasPermission(user, permission)) {
     return <Navigate to="/dashboard" replace />;
   }
   return <>{children}</>;
@@ -163,28 +165,43 @@ export function App() {
                 <Route
                   path="timesheets"
                   element={
-                    <AdminOrHRRoute>
+                    <PermissionRoute permission="timesheets.manage">
                       <TimesheetsPage />
-                    </AdminOrHRRoute>
+                    </PermissionRoute>
                   }
                 />
                 <Route path="overtime" element={<OvertimePage />} />
-                <Route path="reports" element={<ReportsPage />} />
+                <Route
+                  path="reports"
+                  element={
+                    <PermissionRoute permission="reports.view">
+                      <ReportsPage />
+                    </PermissionRoute>
+                  }
+                />
                 <Route path="employees" element={<EmployeesPage />} />
                 <Route
                   path="departments"
                   element={
-                    <AdminOrHRRoute>
+                    <PermissionRoute permission="departments.manage">
                       <DepartmentsPage />
-                    </AdminOrHRRoute>
+                    </PermissionRoute>
                   }
                 />
                 <Route
                   path="users"
                   element={
-                    <AdminRoute>
+                    <PermissionRoute permission="users.manage">
                       <UsersPage />
-                    </AdminRoute>
+                    </PermissionRoute>
+                  }
+                />
+                <Route
+                  path="system-logs"
+                  element={
+                    <PermissionRoute permission="system.view_logs">
+                      <SystemLogsPage />
+                    </PermissionRoute>
                   }
                 />
               </Route>

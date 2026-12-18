@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage, http } from '@/api/http';
+import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type {
   Department,
@@ -33,7 +34,7 @@ const STATUS_META: Record<
   OvertimeStatus,
   { label: string; tone: 'warning' | 'success' | 'danger' | 'neutral' }
 > = {
-  PENDING_HR: { label: 'Chờ HCNS duyệt', tone: 'warning' },
+  PENDING_HR: { label: 'Chờ duyệt', tone: 'warning' },
   APPROVED: { label: 'Đã duyệt', tone: 'success' },
   REJECTED: { label: 'Từ chối', tone: 'danger' },
   CANCELLED: { label: 'Đã hủy', tone: 'neutral' },
@@ -61,9 +62,11 @@ export function OvertimePage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
-  const isAdmin = user?.role === 'ADMIN';
-  const isHR = user?.role === 'HR_MANAGER';
-  const isAdminOrHR = isAdmin || isHR;
+  const canViewAllDepts =
+    hasPermission(user, 'approvals.approve_all_depts') ||
+    hasPermission(user, 'employees.view_all_depts');
+  const canApproveOt = hasPermission(user, 'approvals.approve_leave_ot');
+  const isAdminOrHR = canApproveOt;
 
   const [activeTab, setActiveTab] = useState<OvertimeTab>('DETAIL');
   const [year] = useState<number>(2027);
@@ -87,7 +90,7 @@ export function OvertimePage() {
       const res = await http.get('/departments');
       return res.data.data;
     },
-    enabled: isAdminOrHR,
+    enabled: canViewAllDepts,
   });
 
   const { data, isLoading } = useQuery<{
@@ -162,6 +165,7 @@ export function OvertimePage() {
     queryClient.invalidateQueries({ queryKey: ['overtime-records'] });
     queryClient.invalidateQueries({ queryKey: ['overtime-summary'] });
     queryClient.invalidateQueries({ queryKey: ['overtime-badge'] });
+    queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
     queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
     queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
     queryClient.invalidateQueries({ queryKey: ['monthly-report'] });
@@ -291,14 +295,14 @@ export function OvertimePage() {
           <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
             <Clock className="h-4 w-4 text-emerald-700" />
             <span>Quản lý Tăng ca Làm việc</span>
-            {isAdminOrHR && (data?.pendingForMeCount ?? 0) > 0 && (
+            {canApproveOt && (data?.pendingForMeCount ?? 0) > 0 && (
               <Badge tone="warning" className="tabular-nums">
-                {data?.pendingForMeCount} chờ HCNS duyệt
+                {data?.pendingForMeCount} chờ duyệt
               </Badge>
             )}
           </h1>
           <p className="text-xs text-zinc-500">
-            Trưởng bộ phận ghi nhận khung giờ tăng ca → Phòng HCNS duyệt đơn / duyệt hàng loạt &amp; tổng hợp giờ tăng ca cuối tháng.
+            Trưởng bộ phận tạo &amp; duyệt tăng ca là ghi nhận chính thức ngay (tự động thông báo sang Phòng HCNS theo dõi).
           </p>
         </div>
 
@@ -316,7 +320,7 @@ export function OvertimePage() {
             ))}
           </Select>
 
-          {isAdminOrHR && (
+          {canViewAllDepts && (
             <Select
               value={departmentId}
               onChange={(e) => setDepartmentId(e.target.value)}
@@ -338,7 +342,7 @@ export function OvertimePage() {
               className="h-8 w-36 text-xs"
             >
               <option value="">Tất cả trạng thái</option>
-              <option value="PENDING_HR">Chờ HCNS duyệt</option>
+              <option value="PENDING_HR">Chờ duyệt</option>
               <option value="APPROVED">Đã duyệt</option>
               <option value="REJECTED">Từ chối</option>
             </Select>
@@ -428,7 +432,7 @@ export function OvertimePage() {
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-3 border-b border-emerald-100 bg-gradient-to-r from-emerald-50/60 via-teal-50/40 to-sky-50/60 px-4 py-2.5 sm:grid-cols-4 sm:px-6 shrink-0">
         <KpiCard label="Tổng lượt tăng ca" value={summary?.totalRecords ?? 0} tone="violet" />
-        <KpiCard label="Chờ HCNS duyệt" value={summary?.pendingCount ?? 0} tone="amber" />
+        <KpiCard label="Chờ duyệt" value={summary?.pendingCount ?? 0} tone="amber" />
         <KpiCard
           label="Giờ tăng ca đã duyệt"
           value={`${(summary?.approvedHours ?? 0).toFixed(1)}h`}
@@ -538,8 +542,9 @@ export function OvertimePage() {
                     const canSelect = isAdminOrHR && item.status === 'PENDING_HR';
                     const isChecked = selectedIds.includes(item.id);
                     const canEditItem =
-                      item.status === 'PENDING_HR' || (isAdminOrHR && item.status === 'APPROVED');
-                    const canDeleteItem = item.status === 'PENDING_HR' || isAdminOrHR;
+                      item.status === 'PENDING_HR' ||
+                      (canViewAllDepts && item.status === 'APPROVED');
+                    const canDeleteItem = item.status === 'PENDING_HR' || canViewAllDepts;
 
                     return (
                       <tr
@@ -613,7 +618,7 @@ export function OvertimePage() {
                                   className="h-7 px-2 text-[11px]"
                                   disabled={approveMutation.isPending}
                                   onClick={() => approveMutation.mutate(item.id)}
-                                  title="HCNS duyệt tăng ca"
+                                  title="Duyệt ghi nhận tăng ca ngay"
                                 >
                                   <CheckCircle2 className="h-3 w-3" />
                                   <span>Duyệt</span>
@@ -885,7 +890,8 @@ export function OvertimePage() {
           setEditingItem(null);
         }}
         editingItem={editingItem}
-        isPrivileged={isAdminOrHR}
+        isPrivileged={canApproveOt}
+        canViewAllDepts={canViewAllDepts}
         departments={departments}
         userDepartmentId={user?.departmentId ?? null}
         onSaved={invalidateAll}
@@ -950,6 +956,7 @@ function OvertimeFormModal({
   onClose,
   editingItem,
   isPrivileged,
+  canViewAllDepts,
   departments,
   userDepartmentId,
   onSaved,
@@ -958,6 +965,7 @@ function OvertimeFormModal({
   onClose: () => void;
   editingItem: OvertimeRecordItem | null;
   isPrivileged: boolean;
+  canViewAllDepts: boolean;
   departments: Department[];
   userDepartmentId: string | null;
   onSaved: () => void;
@@ -1007,9 +1015,9 @@ function OvertimeFormModal({
       setMultiplier('1.5');
       setCompensationType('COMP_OFF');
       setReason('');
-      setApproveImmediately(false);
+      setApproveImmediately(isPrivileged);
     }
-  }, [open, editingItem, userDepartmentId]);
+  }, [open, editingItem, userDepartmentId, isPrivileged]);
 
   const filteredEmployees = useMemo(() => {
     const q = empSearch.trim().toLowerCase();
@@ -1101,7 +1109,7 @@ function OvertimeFormModal({
                 Chọn nhân sự tăng ca ({selectedEmpIds.length} đã chọn) *
               </Label>
               <div className="flex items-center gap-1.5">
-                {isPrivileged && (
+                {canViewAllDepts && (
                   <Select
                     value={deptFilter}
                     onChange={(e) => {
@@ -1267,7 +1275,7 @@ function OvertimeFormModal({
               onChange={(e) => setApproveImmediately(e.target.checked)}
               className="h-3.5 w-3.5 accent-emerald-600"
             />
-            <span>Duyệt chính thức ngay khi tạo (quyền HCNS / Admin)</span>
+            <span>Duyệt &amp; ghi nhận chính thức ngay khi tạo (tự động thông báo HCNS)</span>
           </label>
         )}
 

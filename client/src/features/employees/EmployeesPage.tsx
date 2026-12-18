@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Pencil, Search, Trash2, UserX, ArrowUp, ArrowDown, KeyRound } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
+import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, Employee, EmployeeStatus, EmploymentType, Gender } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
@@ -47,7 +48,8 @@ const EMPTY_FORM = {
 export function EmployeesPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
-  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
+  const isAdminOrHR = hasPermission(user, 'employees.manage');
+  const canViewAllDepts = hasPermission(user, 'employees.view_all_depts') || isAdminOrHR;
   const queryClient = useQueryClient();
 
   const [deptFilter, setDeptFilter] = useState('');
@@ -239,14 +241,14 @@ export function EmployeesPage() {
             Quản lý Hồ sơ Nhân sự
           </h1>
           <p className="text-xs text-zinc-500">
-            {isAdminOrHR
+            {canViewAllDepts
               ? `Danh sách toàn bộ nhân sự công ty (${employees.length} hồ sơ).`
               : `Danh sách nhân sự thuộc ${user?.department?.code ?? 'bộ phận của bạn'} (${employees.length} hồ sơ).`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isAdminOrHR && (
+          {canViewAllDepts && (
             <Select
               value={deptFilter}
               onChange={(e) => setDeptFilter(e.target.value)}

@@ -3,13 +3,23 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdmin } from '../../middlewares/rbac.middleware';
+import { requirePermission } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
+import {
+  getGroupedPermissionCatalog,
+  PERMISSION_CATALOG,
+  PERMISSION_KEYS,
+  resolveEffectivePermissions,
+  sanitizePermissions,
+} from '../../utils/permissions.util';
+import { recordSystemLog } from '../../utils/systemLog.util';
 
 const router = Router();
 
-router.use(authenticate, requireAdmin);
+router.use(authenticate, requirePermission('users.manage'));
+
+const permissionEnum = z.enum(PERMISSION_KEYS);
 
 const createUserSchema = z.object({
   email: z.string().email('Email không hợp lệ.'),
@@ -19,6 +29,8 @@ const createUserSchema = z.object({
   departmentId: z.string().uuid().nullable().optional(),
   employeeId: z.string().uuid().nullable().optional(),
   isActive: z.boolean().optional().default(true),
+  useCustomPermissions: z.boolean().optional().default(false),
+  permissions: z.array(permissionEnum).optional().default([]),
 });
 
 const updateUserSchema = z.object({
@@ -27,11 +39,49 @@ const updateUserSchema = z.object({
   departmentId: z.string().uuid().nullable().optional(),
   employeeId: z.string().uuid().nullable().optional(),
   isActive: z.boolean().optional(),
+  useCustomPermissions: z.boolean().optional(),
+  permissions: z.array(permissionEnum).optional(),
+});
+
+const updatePermissionsSchema = z.object({
+  useCustomPermissions: z.boolean(),
+  permissions: z.array(permissionEnum).default([]),
 });
 
 const resetPasswordSchema = z.object({
   newPassword: z.string().min(6, 'Mật khẩu mới tối thiểu 6 ký tự.'),
 });
+
+function formatUserAccount<
+  T extends {
+    role: 'ADMIN' | 'HR_MANAGER' | 'DEPARTMENT_MANAGER' | 'CADDIE';
+    useCustomPermissions: boolean;
+    permissions: string[];
+  },
+>(user: T) {
+  return {
+    ...user,
+    permissions: sanitizePermissions(user.permissions),
+    effectivePermissions: resolveEffectivePermissions(
+      user.role,
+      user.useCustomPermissions,
+      user.permissions
+    ),
+  };
+}
+
+router.get(
+  '/permissions-catalog',
+  asyncHandler(async (_req, res) => {
+    res.json({
+      success: true,
+      data: {
+        groups: getGroupedPermissionCatalog(),
+        items: PERMISSION_CATALOG,
+      },
+    });
+  })
+);
 
 router.get(
   '/',
@@ -61,6 +111,8 @@ router.get(
         departmentId: true,
         employeeId: true,
         isActive: true,
+        useCustomPermissions: true,
+        permissions: true,
         lastLoginAt: true,
         createdAt: true,
         department: { select: { id: true, code: true, name: true } },
@@ -69,7 +121,7 @@ router.get(
       orderBy: [{ role: 'asc' }, { createdAt: 'asc' }],
     });
 
-    res.json({ success: true, data: users });
+    res.json({ success: true, data: users.map(formatUserAccount) });
   })
 );
 
@@ -82,6 +134,9 @@ router.post(
     }
 
     const passwordHash = await bcrypt.hash(body.password, 10);
+    const useCustom = body.role === 'ADMIN' ? false : body.useCustomPermissions;
+    const sanitizedPerms = useCustom ? sanitizePermissions(body.permissions) : [];
+
     const created = await prisma.user.create({
       data: {
         email: body.email.trim().toLowerCase(),
@@ -91,6 +146,8 @@ router.post(
         departmentId: body.role === 'ADMIN' ? null : body.departmentId ?? null,
         employeeId: body.employeeId ?? null,
         isActive: body.isActive,
+        useCustomPermissions: useCustom,
+        permissions: sanitizedPerms,
       },
       select: {
         id: true,
@@ -99,11 +156,33 @@ router.post(
         role: true,
         departmentId: true,
         isActive: true,
+        useCustomPermissions: true,
+        permissions: true,
+        lastLoginAt: true,
+        createdAt: true,
         department: { select: { id: true, code: true, name: true } },
       },
     });
 
-    res.status(201).json({ success: true, data: created });
+    await recordSystemLog({
+      req,
+      module: 'USERS',
+      action: 'CREATE_USER',
+      targetType: 'User',
+      targetId: created.id,
+      targetLabel: `${created.fullName} (${created.email})`,
+      summary: `Tạo tài khoản ${created.email} — Vai trò ${created.role}`,
+      metadata: {
+        role: created.role,
+        departmentCode: created.department?.code ?? null,
+        useCustomPermissions: created.useCustomPermissions,
+        permissionsCount: created.useCustomPermissions
+          ? sanitizedPerms.length
+          : resolveEffectivePermissions(created.role).length,
+      },
+    });
+
+    res.status(201).json({ success: true, data: formatUserAccount(created) });
   })
 );
 
@@ -132,6 +211,19 @@ router.patch(
       throw Errors.validation('Tài khoản Bộ phận bắt buộc phải gán Bộ phận phụ trách.');
     }
 
+    const nextUseCustom =
+      nextRole === 'ADMIN'
+        ? false
+        : body.useCustomPermissions !== undefined
+          ? body.useCustomPermissions
+          : existing.useCustomPermissions;
+    const nextPerms =
+      nextRole === 'ADMIN'
+        ? []
+        : body.permissions !== undefined
+          ? sanitizePermissions(body.permissions)
+          : existing.permissions;
+
     const updated = await prisma.user.update({
       where: { id: targetId },
       data: {
@@ -140,6 +232,8 @@ router.patch(
         departmentId: nextDepartmentId,
         ...(body.employeeId !== undefined ? { employeeId: body.employeeId } : {}),
         ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+        useCustomPermissions: nextUseCustom,
+        permissions: nextPerms,
       },
       select: {
         id: true,
@@ -148,11 +242,106 @@ router.patch(
         role: true,
         departmentId: true,
         isActive: true,
+        useCustomPermissions: true,
+        permissions: true,
+        lastLoginAt: true,
+        createdAt: true,
         department: { select: { id: true, code: true, name: true } },
       },
     });
 
-    res.json({ success: true, data: updated });
+    await recordSystemLog({
+      req,
+      module: 'USERS',
+      action:
+        body.isActive !== undefined && body.isActive !== existing.isActive
+          ? body.isActive
+            ? 'UNLOCK_USER'
+            : 'LOCK_USER'
+          : 'UPDATE_USER',
+      severity: body.isActive === false ? 'WARNING' : 'INFO',
+      targetType: 'User',
+      targetId: updated.id,
+      targetLabel: `${updated.fullName} (${updated.email})`,
+      summary: `Cập nhật tài khoản ${updated.email} (${updated.role})`,
+      metadata: {
+        before: {
+          role: existing.role,
+          departmentId: existing.departmentId,
+          isActive: existing.isActive,
+          useCustomPermissions: existing.useCustomPermissions,
+        },
+        after: {
+          role: updated.role,
+          departmentId: updated.departmentId,
+          isActive: updated.isActive,
+          useCustomPermissions: updated.useCustomPermissions,
+        },
+      },
+    });
+
+    res.json({ success: true, data: formatUserAccount(updated) });
+  })
+);
+
+router.patch(
+  '/:id/permissions',
+  asyncHandler(async (req, res) => {
+    const body = updatePermissionsSchema.parse(req.body);
+    const targetId = String(req.params.id);
+
+    const existing = await prisma.user.findUnique({ where: { id: targetId } });
+    if (!existing) throw Errors.notFound('Không tìm thấy tài khoản.');
+
+    if (existing.role === 'ADMIN') {
+      throw Errors.validation('Tài khoản Admin mặc định có toàn quyền hệ thống, không thể thu hẹp.');
+    }
+
+    const sanitizedPerms = body.useCustomPermissions
+      ? sanitizePermissions(body.permissions)
+      : [];
+
+    const updated = await prisma.user.update({
+      where: { id: targetId },
+      data: {
+        useCustomPermissions: body.useCustomPermissions,
+        permissions: sanitizedPerms,
+      },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        role: true,
+        departmentId: true,
+        isActive: true,
+        useCustomPermissions: true,
+        permissions: true,
+        lastLoginAt: true,
+        createdAt: true,
+        department: { select: { id: true, code: true, name: true } },
+      },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'USERS',
+      action: 'UPDATE_PERMISSIONS',
+      severity: 'WARNING',
+      targetType: 'User',
+      targetId: updated.id,
+      targetLabel: `${updated.fullName} (${updated.email})`,
+      summary: updated.useCustomPermissions
+        ? `Phân quyền tùy chỉnh cho ${updated.email}: ${sanitizedPerms.length} quyền`
+        : `Khôi phục quyền mặc định theo vai trò ${updated.role} cho ${updated.email}`,
+      metadata: {
+        previousUseCustom: existing.useCustomPermissions,
+        previousPermissions: existing.permissions,
+        useCustomPermissions: updated.useCustomPermissions,
+        permissions: sanitizedPerms,
+      },
+    });
+
+    res.json({ success: true, data: formatUserAccount(updated) });
   })
 );
 
@@ -160,11 +349,24 @@ router.patch(
   '/:id/reset-password',
   asyncHandler(async (req, res) => {
     const { newPassword } = resetPasswordSchema.parse(req.body);
+    const targetId = String(req.params.id);
     const passwordHash = await bcrypt.hash(newPassword, 10);
 
-    await prisma.user.update({
-      where: { id: String(req.params.id) },
+    const updated = await prisma.user.update({
+      where: { id: targetId },
       data: { passwordHash },
+      select: { id: true, email: true, fullName: true },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'USERS',
+      action: 'RESET_PASSWORD',
+      severity: 'WARNING',
+      targetType: 'User',
+      targetId: updated.id,
+      targetLabel: `${updated.fullName} (${updated.email})`,
+      summary: `Đặt lại mật khẩu cho tài khoản ${updated.email}`,
     });
 
     res.json({ success: true, data: { message: 'Đặt lại mật khẩu thành công.' } });
@@ -178,7 +380,25 @@ router.delete(
     if (targetId === req.user!.id) {
       throw Errors.validation('Không thể tự xóa tài khoản Admin đang đăng nhập.');
     }
+    const existing = await prisma.user.findUnique({
+      where: { id: targetId },
+      select: { id: true, email: true, fullName: true, role: true },
+    });
+    if (!existing) throw Errors.notFound('Không tìm thấy tài khoản.');
+
     await prisma.user.delete({ where: { id: targetId } });
+
+    await recordSystemLog({
+      req,
+      module: 'USERS',
+      action: 'DELETE_USER',
+      severity: 'WARNING',
+      targetType: 'User',
+      targetId: existing.id,
+      targetLabel: `${existing.fullName} (${existing.email})`,
+      summary: `Xóa tài khoản ${existing.email} (${existing.role})`,
+    });
+
     res.json({ success: true, data: { message: 'Đã xóa tài khoản.' } });
   })
 );

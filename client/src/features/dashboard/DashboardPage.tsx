@@ -16,6 +16,7 @@ import {
   CalendarRange,
 } from 'lucide-react';
 import { http } from '@/api/http';
+import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type {
   DashboardLeaveLookupItem,
@@ -57,7 +58,7 @@ function formatNum(n: number) {
 
 export function DashboardPage() {
   const { user, serverToday } = useAuth();
-  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
+  const isAdminOrHR = hasPermission(user, 'dashboard.view_all_depts');
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialTab = searchParams.get('tab') === 'working' ? 'working' : 'off';

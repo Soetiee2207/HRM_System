@@ -1,9 +1,30 @@
 import { Request, Response, NextFunction } from 'express';
 import { Role } from '@prisma/client';
+import { AuthUser } from './auth.middleware';
 import { Errors } from '../utils/errors';
+import { hasEffectivePermission, PermissionKey } from '../utils/permissions.util';
 
 export function isAdminOrHR(role?: Role | null): boolean {
   return role === 'ADMIN' || role === 'HR_MANAGER';
+}
+
+export function hasPermission(user: AuthUser | undefined | null, permission: PermissionKey): boolean {
+  if (!user) return false;
+  if (user.role === 'ADMIN') return permission !== 'caddie.self_service';
+  return hasEffectivePermission(user.effectivePermissions, permission);
+}
+
+export function requirePermission(...permissions: PermissionKey[]) {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return next(Errors.unauthorized());
+    }
+    const allowed = permissions.some((p) => hasPermission(req.user, p));
+    if (!allowed) {
+      return next(Errors.forbiddenRole('Tài khoản của bạn chưa được cấp quyền thực hiện thao tác này.'));
+    }
+    return next();
+  };
 }
 
 export function requireRoles(...roles: Role[]) {
@@ -55,7 +76,13 @@ export function resolveScopedDepartmentId(
     throw Errors.forbiddenRole('Tài khoản Caddie không có quyền truy cập dữ liệu phòng ban.');
   }
 
-  if (isAdminOrHR(req.user.role)) {
+  if (
+    isAdminOrHR(req.user.role) ||
+    hasPermission(req.user, 'employees.view_all_depts') ||
+    hasPermission(req.user, 'schedules.view_all_depts') ||
+    hasPermission(req.user, 'approvals.approve_all_depts') ||
+    hasPermission(req.user, 'dashboard.view_all_depts')
+  ) {
     return requestedDepartmentId || undefined;
   }
 

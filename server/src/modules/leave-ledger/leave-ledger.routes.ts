@@ -5,9 +5,10 @@ import ExcelJS from 'exceljs';
 import { EmployeeStatus, EmploymentType } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireNonCaddie, requirePermission, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
+import { recordSystemLog } from '../../utils/systemLog.util';
 import {
   buildDefaultCarryOverExpiry,
   calculateEmployeeLeaveLedger,
@@ -317,7 +318,7 @@ router.get(
 
 router.put(
   '/config/:employeeId',
-  requireAdminOrHR,
+  requirePermission('leave_ledger.manage'),
   asyncHandler(async (req, res) => {
     const employeeId = String(req.params.employeeId);
     const body = updateConfigSchema.parse(req.body);
@@ -370,6 +371,21 @@ router.put(
       });
     });
 
+    await recordSystemLog({
+      req,
+      module: 'LEAVE_LEDGER',
+      action: 'UPDATE_LEAVE_CONFIG',
+      targetType: 'Employee',
+      targetId: employeeId,
+      targetLabel: `${emp.fullName} (${emp.employeeCode}) — ${body.year}`,
+      summary: `Cập nhật cấu hình phép năm ${body.year} cho ${emp.fullName} (phép tồn: ${Number(saved.carryOverDays)} ngày)`,
+      metadata: {
+        year: body.year,
+        annualEntitlement: Number(saved.annualEntitlement),
+        carryOverDays: Number(saved.carryOverDays),
+      },
+    });
+
     res.json({
       success: true,
       data: {
@@ -386,7 +402,7 @@ router.put(
 
 router.post(
   '/rollover',
-  requireAdminOrHR,
+  requirePermission('leave_ledger.manage'),
   asyncHandler(async (req, res) => {
     const body = rolloverSchema.parse(req.body);
     if (body.toYear !== body.fromYear + 1) {
@@ -430,6 +446,17 @@ router.post(
       }
     });
 
+    await recordSystemLog({
+      req,
+      module: 'LEAVE_LEDGER',
+      action: 'ROLLOVER_CARRYOVER',
+      severity: 'WARNING',
+      targetType: 'LeaveLedger',
+      targetLabel: `${body.fromYear} → ${body.toYear}`,
+      summary: `Chốt chuyển tồn phép năm ${body.fromYear} sang ${body.toYear} cho ${updatedCount} nhân sự`,
+      metadata: { fromYear: body.fromYear, toYear: body.toYear, updatedCount },
+    });
+
     res.json({
       success: true,
       data: {
@@ -444,7 +471,7 @@ router.post(
 
 router.post(
   '/import-excel',
-  requireAdminOrHR,
+  requirePermission('leave_ledger.manage'),
   upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) {
@@ -470,6 +497,16 @@ router.post(
         prisma,
         plan,
         updatedById: req.user!.id,
+      });
+      await recordSystemLog({
+        req,
+        module: 'LEAVE_LEDGER',
+        action: 'IMPORT_LEAVE_LEDGER_EXCEL',
+        severity: 'WARNING',
+        targetType: 'LeaveLedger',
+        targetLabel: req.file.originalname,
+        summary: `Import bảng phép năm ${year} từ ${req.file.originalname} (cập nhật ${plan.updateCount}, tạo mới ${plan.createCount})`,
+        metadata: { year, updateCount: plan.updateCount, createCount: plan.createCount },
       });
     }
 

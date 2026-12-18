@@ -20,6 +20,7 @@ export function resolveDepartmentWeekLock(params: {
   todayYMD: string;
   role: Role;
   lockRecord?: DeptLockRecord | null;
+  canEditPastWeek?: boolean;
 }): ResolvedDeptLock {
   const isPast = isPastWeek(params.week, params.todayYMD);
   let lockMode: EffectiveLockMode = isPast ? 'AUTO_PAST' : 'OPEN';
@@ -31,7 +32,10 @@ export function resolveDepartmentWeekLock(params: {
   }
 
   const isLockedForManager = lockMode === 'AUTO_PAST' || lockMode === 'MANUAL_LOCKED';
-  const isPrivileged = params.role === 'ADMIN' || params.role === 'HR_MANAGER';
+  const isPrivileged =
+    typeof params.canEditPastWeek === 'boolean'
+      ? params.canEditPastWeek
+      : params.role === 'ADMIN' || params.role === 'HR_MANAGER';
   const canEdit = isPrivileged ? true : !isLockedForManager;
 
   return {

@@ -13,6 +13,8 @@ const ACTION_LABELS: Record<ScheduleAuditLogItem['action'], string> = {
   BULK_FILL: 'Điền tuần',
   EXCEL_IMPORT: 'Import Excel',
   LEAVE_APPROVED: 'Duyệt nghỉ',
+  OVERTIME_APPROVED: 'Duyệt tăng ca',
+  AUTO_COPY_WEEK: 'Tự động copy tuần',
 };
 
 function formatDateTimeVN(iso: string): string {
@@ -154,6 +156,7 @@ export function AuditLogDrawer({
             <option value="CELL_DELETE">Xóa ô</option>
             <option value="ROW_FILL">Điền hàng</option>
             <option value="BULK_FILL">Điền tuần</option>
+            <option value="AUTO_COPY_WEEK">Tự động copy tuần</option>
             <option value="EXCEL_IMPORT">Import Excel</option>
             <option value="PAST_ONLY">Chỉ sửa tuần quá khứ</option>
           </Select>

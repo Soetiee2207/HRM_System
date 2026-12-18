@@ -173,9 +173,9 @@ export function CaddieLeaveRequestPage() {
         <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-zinc-50 px-3 py-2 text-[11px] text-zinc-600">
           <span className="font-medium text-emerald-800">Caddie gửi đơn</span>
           <ArrowRight className="h-3 w-3" />
-          <span>1. Trưởng BP Caddie duyệt</span>
+          <span>Trưởng BP Caddie duyệt</span>
           <ArrowRight className="h-3 w-3" />
-          <span>2. Phòng HCNS duyệt cuối</span>
+          <span className="font-medium text-emerald-700">Ghi nhận lịch ngay &amp; Thông báo HCNS</span>
         </div>
 
         <Button

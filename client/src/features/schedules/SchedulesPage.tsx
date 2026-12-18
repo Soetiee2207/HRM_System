@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
+import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type {
   Department,
@@ -51,9 +52,15 @@ import { cn } from '@/lib/utils';
 
 export function SchedulesPage() {
   const { user, activeWeekNumber } = useAuth();
-  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
+  const canViewAllDepts = hasPermission(user, 'schedules.view_all_depts');
+  const canEditAllDepts = hasPermission(user, 'schedules.edit_all_depts');
+  const canLockUnlock = hasPermission(user, 'schedules.lock_unlock');
+  const canExcelIo = hasPermission(user, 'schedules.excel_io');
+  const canApproveLeave = hasPermission(user, 'approvals.approve_leave_ot');
+  const isAdminOrHR = canViewAllDepts;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+  const lastAutoCopyNoticeRef = useRef<string>('');
 
   const [search, setSearch] = useState<string>('');
   const [empTypeFilter, setEmpTypeFilter] = useState<string>('');
@@ -387,6 +394,18 @@ export function SchedulesPage() {
   const canEdit = scheduleData?.week.canEdit ?? false;
   const isPastWeek = scheduleData?.week.isPastWeek ?? false;
 
+  useEffect(() => {
+    if (scheduleData?.autoCopiedFromWeek) {
+      const noticeKey = `${weekNumber}-${selectedDeptId}-${scheduleData.autoCopiedFromWeek}`;
+      if (lastAutoCopyNoticeRef.current !== noticeKey) {
+        lastAutoCopyNoticeRef.current = noticeKey;
+        toast.info(
+          `Đã tự động sao chép nguyên văn lịch từ Tuần ${String(scheduleData.autoCopiedFromWeek).padStart(2, '0')} sang Tuần ${String(weekNumber).padStart(2, '0')} để chỉnh sửa.`
+        );
+      }
+    }
+  }, [scheduleData?.autoCopiedFromWeek, weekNumber, selectedDeptId]);
+
   const companyTotals = useMemo(() => {
     if (!days.length || !departments.length) return null;
     return computeCompanyTotals(departments, days);
@@ -477,18 +496,18 @@ export function SchedulesPage() {
           </Button>
 
           {/* Lock status badge */}
-          {!canEdit && !isAdminOrHR && (
+          {!canEdit && (
             <Badge tone="warning" className="gap-1 py-1">
               <Lock className="h-3 w-3" />
               <span>Tuần đã khóa sổ (Chỉ xem)</span>
             </Badge>
           )}
-          {isPastWeek && canEdit && !isAdminOrHR && (
+          {isPastWeek && canEdit && !canEditAllDepts && (
             <Badge tone="info" className="py-1">
               Admin/HCNS đang mở khóa tạm thời
             </Badge>
           )}
-          {isPastWeek && isAdminOrHR && (
+          {isPastWeek && canEdit && canEditAllDepts && (
             <Badge tone="info" className="py-1">
               Tuần đã qua · Quyền chỉnh sửa {user?.role === 'ADMIN' ? 'Admin' : 'Phòng HCNS'}
             </Badge>
@@ -575,7 +594,7 @@ export function SchedulesPage() {
             <span>Lịch sử sửa</span>
           </Button>
 
-          {isAdminOrHR && (
+          {canLockUnlock && (
             <Button variant="outline" size="sm" onClick={() => setLockModalOpen(true)}>
               <ShieldAlert className="h-3.5 w-3.5" />
               <span>Chốt / Mở tuần</span>
@@ -631,17 +650,19 @@ export function SchedulesPage() {
             </>
           )}
 
-          {isAdminOrHR && (
+          {canExcelIo && canEditAllDepts && (
             <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
               <Upload className="h-3.5 w-3.5" />
               <span>Import Excel</span>
             </Button>
           )}
 
-          <Button size="sm" disabled={exporting} onClick={handleExportExcel}>
-            <Download className="h-3.5 w-3.5" />
-            <span>{exporting ? 'Đang xuất...' : 'Xuất Excel'}</span>
-          </Button>
+          {canExcelIo && (
+            <Button size="sm" disabled={exporting} onClick={handleExportExcel}>
+              <Download className="h-3.5 w-3.5" />
+              <span>{exporting ? 'Đang xuất...' : 'Xuất Excel'}</span>
+            </Button>
+          )}
         </div>
       </header>
 
@@ -663,10 +684,10 @@ export function SchedulesPage() {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1 font-medium text-red-700">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-red-600" /> Chờ HCNS duyệt nghỉ
+            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-red-600" /> Chờ duyệt nghỉ
           </span>
           <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-600" /> HCNS đã duyệt ✓
+            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-600" /> Đã duyệt ✓
           </span>
           <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
             <span className="inline-block h-2 w-2 rounded-xs bg-emerald-400" /> Ca sáng A
@@ -791,11 +812,11 @@ export function SchedulesPage() {
                 <DepartmentSection
                   key={dept.id}
                   dept={dept}
-                  isAdmin={isAdminOrHR}
+                  isAdmin={canEditAllDepts}
                   weekNumber={weekNumber}
                   rowStartOffset={deptRowOffsets[dept.id] ?? 0}
                   days={days}
-                  canEdit={isAdminOrHR ? true : dept.canEdit}
+                  canEdit={dept.canEdit}
                   collapsed={Boolean(collapsedDepts[dept.id])}
                   onToggleCollapse={() =>
                     setCollapsedDepts((prev) => ({ ...prev, [dept.id]: !prev[dept.id] }))
@@ -962,8 +983,8 @@ export function SchedulesPage() {
         </div>
       </Modal>
 
-      {/* Import Modal (Admin / HCNS) */}
-      {isAdminOrHR && (
+      {/* Import Modal */}
+      {canExcelIo && canEditAllDepts && (
         <ExcelImportModal
           open={importOpen}
           onClose={() => setImportOpen(false)}
@@ -983,8 +1004,8 @@ export function SchedulesPage() {
         departmentId={selectedDeptId || undefined}
       />
 
-      {/* Admin/HCNS Week Lock Override Modal */}
-      {isAdminOrHR && (
+      {/* Week Lock Override Modal */}
+      {canLockUnlock && (
         <WeekLockModal
           open={lockModalOpen}
           onClose={() => setLockModalOpen(false)}
@@ -995,10 +1016,10 @@ export function SchedulesPage() {
         />
       )}
 
-      {/* Popup nhập lý do nghỉ bắt buộc (Phase 2) */}
+      {/* Popup nhập lý do nghỉ bắt buộc */}
       <LeaveReasonModal
         target={leaveTarget}
-        isPrivileged={isAdminOrHR}
+        isPrivileged={canApproveLeave}
         onClose={() => setLeaveTarget(null)}
         onSubmitted={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
       />

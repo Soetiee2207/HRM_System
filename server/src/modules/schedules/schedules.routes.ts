@@ -3,10 +3,12 @@ import { z } from 'zod';
 import { EmploymentType, Prisma, Role } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { isAdminOrHR, requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { hasPermission, isAdminOrHR, requireNonCaddie, requirePermission, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { autoCopyPreviousWeekIfEmpty } from '../../utils/autoCopyWeek.util';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
+import { recordSystemLog } from '../../utils/systemLog.util';
 import {
   formatYMD,
   getActiveWeekNumber,
@@ -78,13 +80,24 @@ const weekLockUpdateSchema = z.object({
   reason: z.string().max(255).nullable().optional(),
 });
 
+function userCanEditPastWeek(req: { user?: Express.Request['user'] }) {
+  if (!req.user) return false;
+  return (
+    hasPermission(req.user, 'schedules.edit_past_week') ||
+    (req.user.role === 'HR_MANAGER' && !req.user.useCustomPermissions)
+  );
+}
+
 async function assertDeptWeekEditable(params: {
+  req: { user?: Express.Request['user'] };
   userRole: Role;
   departmentId: string;
   week: { year: number; weekNumber: number; startDate: string; endDate: string };
   todayYMD: string;
 }) {
-  if (isAdminOrHR(params.userRole)) return;
+  const canEditPastWeek = userCanEditPastWeek(params.req);
+  if (canEditPastWeek) return;
+
   const lockRecord = await prisma.weekDepartmentLock.findUnique({
     where: {
       uq_year_week_dept_lock: {
@@ -99,13 +112,14 @@ async function assertDeptWeekEditable(params: {
     todayYMD: params.todayYMD,
     role: params.userRole,
     lockRecord,
+    canEditPastWeek,
   });
 
   if (!resolved.canEdit) {
     const msg =
       resolved.lockMode === 'MANUAL_LOCKED'
         ? `Tuần ${params.week.weekNumber} của bộ phận đã được Admin chốt sổ.${resolved.lockReason ? ` (${resolved.lockReason})` : ''}`
-        : `Tuần ${params.week.weekNumber} (${params.week.startDate} - ${params.week.endDate}) đã kết thúc. Chỉ Admin mới có quyền chỉnh sửa.`;
+        : `Tuần ${params.week.weekNumber} (${params.week.startDate} - ${params.week.endDate}) đã kết thúc sau Chủ Nhật. Tài khoản bộ phận không thể chỉnh sửa tuần cũ.`;
     throw Errors.weekLocked(msg);
   }
 }
@@ -157,6 +171,23 @@ router.get(
     const employmentType =
       typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+    const candidateDepts = await prisma.department.findMany({
+      where: {
+        isActive: true,
+        ...(scopedDeptId ? { id: scopedDeptId } : {}),
+      },
+      select: { id: true },
+    });
+
+    const autoCopyResult = await autoCopyPreviousWeekIfEmpty({
+      prisma,
+      year,
+      week,
+      todayYMD: today,
+      departmentIds: candidateDepts.map((d) => d.id),
+      actorUserId: req.user!.id,
+    });
 
     const [departments, locks, pendingLeaves, approvedLeaves, overtimeRows] = await Promise.all([
       prisma.department.findMany({
@@ -348,13 +379,20 @@ router.get(
     const lockByDeptId = new Map(locks.map((l) => [l.departmentId, l]));
     const pastWeek = isPastWeek(week, today);
 
+    const canEditPast = userCanEditPastWeek(req);
+    const canEditAnyPerm = hasPermission(req.user, 'schedules.edit');
+    const canEditAllDeptsPerm = hasPermission(req.user, 'schedules.edit_all_depts');
+
     const payloadDepartments = departments.map((dept) => {
       const lockState = resolveDepartmentWeekLock({
         week,
         todayYMD: today,
         role: req.user!.role,
         lockRecord: lockByDeptId.get(dept.id),
+        canEditPastWeek: canEditPast,
       });
+      const canEditDeptScope =
+        canEditAnyPerm && (dept.id === req.user!.departmentId || canEditAllDeptsPerm);
 
       return {
         id: dept.id,
@@ -365,7 +403,7 @@ router.get(
         sortOrder: dept.sortOrder,
         lockMode: lockState.lockMode,
         isLockedForManager: lockState.isLockedForManager,
-        canEdit: lockState.canEdit,
+        canEdit: canEditDeptScope ? lockState.canEdit : false,
         lockReason: lockState.lockReason,
         shiftRules: dept.shiftRules.map((r) => ({
           id: r.id,
@@ -473,13 +511,14 @@ router.get(
       };
     });
 
-    const canEditAny =
-      isAdminOrHR(req.user!.role) || payloadDepartments.some((d) => d.canEdit);
+    const canEditAny = payloadDepartments.some((d) => d.canEdit);
 
     res.json({
       success: true,
       data: {
         serverToday: today,
+        autoCopiedFromWeek: autoCopyResult.copiedFromWeek,
+        autoCopiedDepartments: autoCopyResult.copiedDepartments.map((d) => d.code),
         week: {
           ...week,
           isPastWeek: pastWeek,
@@ -493,7 +532,7 @@ router.get(
 
 router.get(
   '/week-locks',
-  requireAdminOrHR,
+  requirePermission('schedules.lock_unlock'),
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const today = getTodayVN();
@@ -547,7 +586,7 @@ router.get(
 
 router.put(
   '/week-lock',
-  requireAdminOrHR,
+  requirePermission('schedules.lock_unlock'),
   asyncHandler(async (req, res) => {
     const body = weekLockUpdateSchema.parse(req.body);
     const week = getWeekByNumber(body.weekNumber, body.year);
@@ -603,6 +642,23 @@ router.put(
       );
     }
 
+    await recordSystemLog({
+      req,
+      module: 'SCHEDULES',
+      action:
+        body.status === 'LOCKED'
+          ? 'LOCK_WEEK'
+          : body.status === 'UNLOCKED'
+            ? 'UNLOCK_WEEK'
+            : 'RESET_WEEK_LOCK_AUTO',
+      severity: body.status === 'UNLOCKED' ? 'WARNING' : 'INFO',
+      targetType: 'WeekLock',
+      targetId: `${body.year}-W${body.weekNumber}`,
+      targetLabel: `Tuần ${body.weekNumber}/${body.year}`,
+      summary: `Chỉnh khóa Tuần ${body.weekNumber}/${body.year} sang ${body.status} (${targetDeptIds.length} bộ phận)${body.reason ? `: ${body.reason}` : ''}`,
+      metadata: { status: body.status, departmentIds: targetDeptIds, reason: body.reason ?? null },
+    });
+
     res.json({ success: true, data: { updatedDepartments: targetDeptIds.length, status: body.status } });
   })
 );
@@ -654,6 +710,7 @@ router.get(
 
 router.put(
   '/cell',
+  requirePermission('schedules.edit'),
   asyncHandler(async (req, res) => {
     const body = upsertCellSchema.parse(req.body);
     const today = getTodayVN();
@@ -674,10 +731,16 @@ router.put(
     if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
 
     // 1. Kiểm tra phân quyền bộ phận
-    resolveScopedDepartmentId(req, employee.departmentId);
+    if (
+      employee.departmentId !== req.user!.departmentId &&
+      !hasPermission(req.user, 'schedules.edit_all_depts')
+    ) {
+      throw Errors.forbiddenDepartment('Bạn không có quyền sửa lịch của bộ phận khác.');
+    }
 
     // 2. Kiểm tra khóa tuần (theo ngày hoặc khóa thủ công của Admin)
     await assertDeptWeekEditable({
+      req,
       userRole: req.user!.role,
       departmentId: employee.departmentId,
       week,
@@ -686,7 +749,7 @@ router.put(
 
     const workDateObj = parseYMD(body.workDate);
     const trimmedCode = body.shiftCode.trim();
-    const isPrivileged = isAdminOrHR(req.user!.role);
+    const isPrivileged = hasPermission(req.user, 'schedules.edit_all_depts');
 
     // 3. Nếu không phải Admin/HCNS: cấm ghi đè suất ăn ngoại lệ & cấm nhập ký hiệu ngoài danh mục chuẩn của bộ phận
     if (!isPrivileged && body.manualMealOverride) {
@@ -862,6 +925,7 @@ router.put(
 
 router.put(
   '/weekly-meta',
+  requirePermission('schedules.edit'),
   asyncHandler(async (req, res) => {
     const body = upsertWeeklyMetaSchema.parse(req.body);
     const today = getTodayVN();
@@ -869,12 +933,18 @@ router.put(
     const employee = await prisma.employee.findUnique({ where: { id: body.employeeId } });
     if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
 
-    resolveScopedDepartmentId(req, employee.departmentId);
+    if (
+      employee.departmentId !== req.user!.departmentId &&
+      !hasPermission(req.user, 'schedules.edit_all_depts')
+    ) {
+      throw Errors.forbiddenDepartment('Bạn không có quyền sửa ghi chú lịch của bộ phận khác.');
+    }
 
     const week = getWeekByNumber(body.weekNumber, body.year);
     if (!week) throw Errors.validation('Tuần không hợp lệ.');
 
     await assertDeptWeekEditable({
+      req,
       userRole: req.user!.role,
       departmentId: employee.departmentId,
       week,
@@ -910,6 +980,7 @@ router.put(
 
 router.post(
   '/bulk-fill',
+  requirePermission('schedules.edit'),
   asyncHandler(async (req, res) => {
     const body = bulkFillSchema.parse(req.body);
     const today = getTodayVN();
@@ -917,15 +988,31 @@ router.post(
     const week = getWeekByNumber(body.weekNumber, body.year);
     if (!week) throw Errors.validation('Tuần không hợp lệ.');
 
-    const scopedDeptId = resolveScopedDepartmentId(req, body.departmentId);
+    const canEditAllDepts = hasPermission(req.user, 'schedules.edit_all_depts');
+    const scopedDeptId = canEditAllDepts
+      ? body.departmentId || undefined
+      : req.user!.departmentId ?? undefined;
 
-    if (!isAdminOrHR(req.user!.role) && scopedDeptId) {
+    if (!canEditAllDepts && !scopedDeptId) {
+      throw Errors.forbiddenDepartment('Tài khoản chưa được gán bộ phận phụ trách.');
+    }
+    if (!canEditAllDepts && body.departmentId && body.departmentId !== req.user!.departmentId) {
+      throw Errors.forbiddenDepartment('Bạn chỉ được phép sửa lịch bộ phận của mình.');
+    }
+
+    if (scopedDeptId) {
       await assertDeptWeekEditable({
+        req,
         userRole: req.user!.role,
         departmentId: scopedDeptId,
         week,
         todayYMD: today,
       });
+    } else {
+      // Toàn công ty: cần quyền sửa tuần cũ nếu là tuần quá khứ
+      if (isPastWeek(week, today) && !userCanEditPastWeek(req)) {
+        throw Errors.weekLocked('Tuần đã kết thúc. Không thể chỉnh sửa hàng loạt tuần cũ.');
+      }
     }
 
     const employees = await prisma.employee.findMany({
@@ -967,6 +1054,17 @@ router.post(
         for (const chunk of chunkArray(auditData, 500)) {
           await prisma.scheduleAuditLog.createMany({ data: chunk });
         }
+        await recordSystemLog({
+          req,
+          module: 'SCHEDULES',
+          action: 'CLEAR_WEEK',
+          severity: 'WARNING',
+          targetType: 'WeekSchedule',
+          targetId: `${body.year}-W${body.weekNumber}`,
+          targetLabel: `Tuần ${body.weekNumber}/${body.year}`,
+          summary: `Xóa trắng ${deleted.count} ô lịch Tuần ${body.weekNumber}/${body.year}`,
+          isPastWeekEdit: pastWeekEdit,
+        });
       }
       return res.json({ success: true, data: { affected: deleted.count } });
     }
@@ -1115,6 +1213,7 @@ router.post(
 
 router.post(
   '/row-fill',
+  requirePermission('schedules.edit'),
   asyncHandler(async (req, res) => {
     const body = rowFillSchema.parse(req.body);
     const today = getTodayVN();
@@ -1128,16 +1227,22 @@ router.post(
     });
     if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
 
-    resolveScopedDepartmentId(req, employee.departmentId);
+    if (
+      employee.departmentId !== req.user!.departmentId &&
+      !hasPermission(req.user, 'schedules.edit_all_depts')
+    ) {
+      throw Errors.forbiddenDepartment('Bạn không có quyền sửa lịch của bộ phận khác.');
+    }
 
     await assertDeptWeekEditable({
+      req,
       userRole: req.user!.role,
       departmentId: employee.departmentId,
       week,
       todayYMD: today,
     });
 
-    const isPrivileged = isAdminOrHR(req.user!.role);
+    const isPrivileged = hasPermission(req.user, 'schedules.edit_all_depts');
     let canonicalWorkCode = body.workShiftCode || 'HC';
 
     if (!isPrivileged && body.mode === 'FILL_SHIFT_PATTERN' && requiresLeaveApprovalCode(canonicalWorkCode)) {

@@ -5,14 +5,17 @@ import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
 import {
+  hasPermission,
   isAdminOrHR,
-  requireAdminOrHR,
   requireNonCaddie,
+  requirePermission,
   resolveScopedDepartmentId,
 } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
-import { formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
+import { createHrNotification } from '../../utils/hrNotification.util';
+import { recordSystemLog } from '../../utils/systemLog.util';
+import { formatYMD, getTodayVN, getWeekByDate, isPastWeek, parseYMD } from '../../utils/week2027.util';
 import {
   aggregateOvertimeByEmployee,
   calculateOvertimeHours,
@@ -215,7 +218,9 @@ router.get(
       success: true,
       data: {
         items: items.map(serializeOvertime),
-        pendingForMeCount: isAdminOrHR(req.user!.role) ? pendingHrGlobalCount : 0,
+        pendingForMeCount: hasPermission(req.user, 'approvals.approve_leave_ot')
+          ? pendingHrGlobalCount
+          : 0,
         summary: {
           totalRecords: items.length,
           pendingCount,
@@ -551,26 +556,28 @@ router.get(
 
 router.post(
   '/batch-approve',
-  requireAdminOrHR,
+  requirePermission('approvals.approve_leave_ot'),
   asyncHandler(async (req, res) => {
     const body = batchApproveSchema.parse(req.body);
     const uniqueIds = Array.from(new Set(body.ids));
+    const scopeDeptId = hasPermission(req.user, 'approvals.approve_all_depts')
+      ? undefined
+      : req.user!.departmentId ?? undefined;
 
     const records = await prisma.overtimeRecord.findMany({
       where: {
         id: { in: uniqueIds },
         status: 'PENDING_HR',
+        ...(scopeDeptId ? { departmentId: scopeDeptId } : {}),
       },
-      select: {
-        id: true,
-        employeeId: true,
-        hours: true,
-        compensationType: true,
+      include: {
+        employee: { select: { id: true, employeeCode: true, fullName: true } },
+        department: { select: { id: true, code: true } },
       },
     });
 
     if (records.length === 0) {
-      throw Errors.validation('Không có phiếu tăng ca nào đang ở trạng thái Chờ HCNS duyệt trong danh sách đã chọn.');
+      throw Errors.validation('Không có phiếu tăng ca nào đang chờ duyệt thuộc phạm vi của bạn.');
     }
 
     const validIds = records.map((r) => r.id);
@@ -583,6 +590,7 @@ router.post(
     );
 
     const totalHoursApproved = round2(records.reduce((s, r) => s + Number(r.hours), 0));
+    const isDeptMgr = !isAdminOrHR(req.user!.role);
 
     await prisma.$transaction(async (tx) => {
       await tx.overtimeRecord.updateMany({
@@ -591,7 +599,9 @@ router.post(
           status: 'APPROVED',
           reviewedById: req.user!.id,
           reviewedAt: new Date(),
-          reviewNote: body.reviewNote?.trim() || 'Duyệt hàng loạt bởi HCNS',
+          reviewNote:
+            body.reviewNote?.trim() ||
+            (isDeptMgr ? 'Duyệt hàng loạt bởi Trưởng bộ phận' : 'Duyệt hàng loạt bởi HCNS/Admin'),
         },
       });
 
@@ -603,6 +613,34 @@ router.post(
           });
         }
       }
+
+      if (isDeptMgr) {
+        for (const rec of records) {
+          await createHrNotification({
+            db: tx,
+            eventType: 'OVERTIME_APPROVED_BY_MANAGER',
+            referenceType: 'OvertimeRecord',
+            referenceId: rec.id,
+            departmentId: rec.departmentId,
+            departmentCode: rec.department.code,
+            actorName: req.user!.fullName,
+            employeeName: rec.employee.fullName,
+            employeeCode: rec.employee.employeeCode,
+            title: `${rec.department.code}: ${req.user!.fullName} đã duyệt tăng ca ${Number(rec.hours)}h cho ${rec.employee.fullName}`,
+            message: `Ngày ${formatYMD(rec.workDate)} (${rec.startTime}–${rec.endTime}) · ${rec.compensationType === 'COMP_OFF' ? 'Cộng nghỉ bù' : 'Tính lương OT'}. Đã tự động ghi nhận chính thức.`,
+          });
+        }
+      }
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'OVERTIME',
+      action: 'BATCH_APPROVE_OVERTIME',
+      targetType: 'OvertimeRecord',
+      targetLabel: `${records.length} phiếu tăng ca (${totalHoursApproved}h)`,
+      summary: `Duyệt hàng loạt ${records.length} phiếu tăng ca (${totalHoursApproved}h)`,
+      metadata: { ids: validIds, totalHoursApproved },
     });
 
     res.json({
@@ -618,15 +656,19 @@ router.post(
 
 router.post(
   '/batch-reject',
-  requireAdminOrHR,
+  requirePermission('approvals.approve_leave_ot'),
   asyncHandler(async (req, res) => {
     const body = batchRejectSchema.parse(req.body);
     const uniqueIds = Array.from(new Set(body.ids));
+    const scopeDeptId = hasPermission(req.user, 'approvals.approve_all_depts')
+      ? undefined
+      : req.user!.departmentId ?? undefined;
 
     const result = await prisma.overtimeRecord.updateMany({
       where: {
         id: { in: uniqueIds },
         status: 'PENDING_HR',
+        ...(scopeDeptId ? { departmentId: scopeDeptId } : {}),
       },
       data: {
         status: 'REJECTED',
@@ -637,8 +679,19 @@ router.post(
     });
 
     if (result.count === 0) {
-      throw Errors.validation('Không có phiếu tăng ca nào đang ở trạng thái Chờ HCNS duyệt để từ chối.');
+      throw Errors.validation('Không có phiếu tăng ca nào đang chờ duyệt để từ chối.');
     }
+
+    await recordSystemLog({
+      req,
+      module: 'OVERTIME',
+      action: 'BATCH_REJECT_OVERTIME',
+      severity: 'INFO',
+      targetType: 'OvertimeRecord',
+      targetLabel: `${result.count} phiếu tăng ca`,
+      summary: `Từ chối hàng loạt ${result.count} phiếu tăng ca: ${body.reviewNote.trim()}`,
+      metadata: { ids: uniqueIds, count: result.count },
+    });
 
     res.json({
       success: true,
@@ -652,6 +705,7 @@ router.post(
 
 router.post(
   '/',
+  requirePermission('approvals.submit_leave', 'approvals.approve_leave_ot'),
   asyncHandler(async (req, res) => {
     const body = createOvertimeSchema.parse(req.body);
     let hours: number;
@@ -667,10 +721,27 @@ router.post(
       throw Errors.validation(`Ngày tăng ca nằm ngoài phạm vi lịch tuần năm ${targetYear}.`);
     }
 
+    const today = getTodayVN();
+    const pastWeekEdit = isPastWeek(week, today);
+    const canEditPastWeek =
+      hasPermission(req.user, 'schedules.edit_past_week') || isAdminOrHR(req.user!.role);
+    if (pastWeekEdit && !canEditPastWeek) {
+      throw Errors.weekLocked(
+        `Tuần ${week.weekNumber} đã kết thúc sau Chủ Nhật. Bạn không thể đăng ký tăng ca cho tuần cũ.`
+      );
+    }
+
     const uniqueEmpIds = Array.from(new Set(body.employeeIds));
     const employees = await prisma.employee.findMany({
       where: { id: { in: uniqueEmpIds } },
-      select: { id: true, fullName: true, employeeCode: true, departmentId: true, status: true },
+      select: {
+        id: true,
+        fullName: true,
+        employeeCode: true,
+        departmentId: true,
+        status: true,
+        department: { select: { code: true } },
+      },
     });
     if (employees.length !== uniqueEmpIds.length) {
       throw Errors.notFound('Một hoặc nhiều nhân sự được chọn không tồn tại.');
@@ -699,8 +770,9 @@ router.post(
       }
     }
 
-    const isPrivileged = isAdminOrHR(req.user!.role);
-    const autoApprove = isPrivileged && body.approveImmediately;
+    const canApproveOt = hasPermission(req.user, 'approvals.approve_leave_ot');
+    const autoApprove = canApproveOt && body.approveImmediately;
+    const isDeptMgr = !isAdminOrHR(req.user!.role);
 
     const createdRecords = await prisma.$transaction(async (tx) => {
       const results = [];
@@ -724,7 +796,9 @@ router.post(
               ? {
                   reviewedById: req.user!.id,
                   reviewedAt: new Date(),
-                  reviewNote: 'HCNS/Admin tạo & duyệt ngay',
+                  reviewNote: isDeptMgr
+                    ? 'Trưởng bộ phận tạo & ghi nhận ngay'
+                    : 'HCNS/Admin tạo & duyệt ngay',
                 }
               : {}),
           },
@@ -743,9 +817,37 @@ router.post(
           });
         }
 
+        if (autoApprove && isDeptMgr) {
+          await createHrNotification({
+            db: tx,
+            eventType: 'OVERTIME_APPROVED_BY_MANAGER',
+            referenceType: 'OvertimeRecord',
+            referenceId: created.id,
+            departmentId: emp.departmentId,
+            departmentCode: emp.department.code,
+            actorName: req.user!.fullName,
+            employeeName: emp.fullName,
+            employeeCode: emp.employeeCode,
+            title: `${emp.department.code}: ${req.user!.fullName} đã duyệt tăng ca ${hours}h cho ${emp.fullName}`,
+            message: `Ngày ${body.workDate} (${body.startTime}–${body.endTime}) · ${body.compensationType === 'COMP_OFF' ? 'Cộng nghỉ bù' : 'Tính lương OT'} · Lý do: ${body.reason.trim()}`,
+          });
+        }
+
         results.push(created);
       }
       return results;
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'OVERTIME',
+      action: autoApprove ? 'CREATE_OVERTIME_APPROVED' : 'CREATE_OVERTIME_PENDING',
+      severity: pastWeekEdit ? 'WARNING' : 'INFO',
+      targetType: 'OvertimeRecord',
+      targetLabel: `${createdRecords.length} nhân sự — ${body.workDate} (${body.startTime}–${body.endTime})`,
+      summary: `${autoApprove ? 'Ghi nhận ngay' : 'Đăng ký'} tăng ca ${hours}h cho ${createdRecords.length} nhân sự ngày ${body.workDate}`,
+      isPastWeekEdit: pastWeekEdit,
+      metadata: { hours, compensationType: body.compensationType, autoApprove },
     });
 
     res.status(201).json({
@@ -871,16 +973,31 @@ router.delete(
 
 router.patch(
   '/:id/approve',
-  requireAdminOrHR,
+  requirePermission('approvals.approve_leave_ot'),
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const body = approveNoteSchema.parse(req.body ?? {});
 
-    const existing = await prisma.overtimeRecord.findUnique({ where: { id } });
+    const existing = await prisma.overtimeRecord.findUnique({
+      where: { id },
+      include: {
+        employee: { select: { id: true, employeeCode: true, fullName: true } },
+        department: { select: { id: true, code: true } },
+      },
+    });
     if (!existing) throw Errors.notFound('Không tìm thấy bản ghi tăng ca.');
     if (existing.status !== 'PENDING_HR') {
-      throw Errors.validation('Phiếu tăng ca này không còn ở trạng thái Chờ HCNS duyệt.');
+      throw Errors.validation('Phiếu tăng ca này không còn ở trạng thái Chờ duyệt.');
     }
+
+    const canApprove =
+      hasPermission(req.user, 'approvals.approve_all_depts') ||
+      (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
+    if (!canApprove) {
+      throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt phiếu tăng ca thuộc bộ phận của mình.');
+    }
+
+    const isDeptMgr = !isAdminOrHR(req.user!.role);
 
     const updated = await prisma.$transaction(async (tx) => {
       const rec = await tx.overtimeRecord.update({
@@ -889,7 +1006,9 @@ router.patch(
           status: 'APPROVED',
           reviewedById: req.user!.id,
           reviewedAt: new Date(),
-          reviewNote: body.reviewNote?.trim() || null,
+          reviewNote:
+            body.reviewNote?.trim() ||
+            (isDeptMgr ? 'Trưởng bộ phận phê duyệt & ghi nhận ngay' : null),
         },
         include: {
           employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
@@ -906,7 +1025,34 @@ router.patch(
         });
       }
 
+      if (isDeptMgr) {
+        await createHrNotification({
+          db: tx,
+          eventType: 'OVERTIME_APPROVED_BY_MANAGER',
+          referenceType: 'OvertimeRecord',
+          referenceId: rec.id,
+          departmentId: existing.departmentId,
+          departmentCode: existing.department.code,
+          actorName: req.user!.fullName,
+          employeeName: existing.employee.fullName,
+          employeeCode: existing.employee.employeeCode,
+          title: `${existing.department.code}: ${req.user!.fullName} đã duyệt tăng ca ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
+          message: `Ngày ${formatYMD(existing.workDate)} (${existing.startTime}–${existing.endTime}) · ${existing.compensationType === 'COMP_OFF' ? 'Cộng nghỉ bù' : 'Tính lương OT'}. Hệ thống đã ghi nhận ngay.`,
+        });
+      }
+
       return rec;
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'OVERTIME',
+      action: 'APPROVE_OVERTIME',
+      targetType: 'OvertimeRecord',
+      targetId: updated.id,
+      targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode}) — ${formatYMD(existing.workDate)}`,
+      summary: `Duyệt phiếu tăng ca ${Number(existing.hours)}h của ${existing.employee.fullName}`,
+      metadata: { hours: Number(existing.hours), compensationType: existing.compensationType },
     });
 
     res.json({ success: true, data: serializeOvertime(updated) });
@@ -915,15 +1061,25 @@ router.patch(
 
 router.patch(
   '/:id/reject',
-  requireAdminOrHR,
+  requirePermission('approvals.approve_leave_ot'),
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const body = rejectNoteSchema.parse(req.body);
 
-    const existing = await prisma.overtimeRecord.findUnique({ where: { id } });
+    const existing = await prisma.overtimeRecord.findUnique({
+      where: { id },
+      include: { employee: { select: { employeeCode: true, fullName: true } } },
+    });
     if (!existing) throw Errors.notFound('Không tìm thấy bản ghi tăng ca.');
     if (existing.status !== 'PENDING_HR') {
       throw Errors.validation('Chỉ có thể từ chối phiếu tăng ca đang chờ duyệt.');
+    }
+
+    const canReject =
+      hasPermission(req.user, 'approvals.approve_all_depts') ||
+      (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
+    if (!canReject) {
+      throw Errors.forbiddenDepartment('Bạn chỉ có thể từ chối phiếu tăng ca thuộc bộ phận của mình.');
     }
 
     const updated = await prisma.overtimeRecord.update({
@@ -940,6 +1096,16 @@ router.patch(
         createdBy: { select: { id: true, fullName: true, role: true } },
         reviewedBy: { select: { id: true, fullName: true, role: true } },
       },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'OVERTIME',
+      action: 'REJECT_OVERTIME',
+      targetType: 'OvertimeRecord',
+      targetId: updated.id,
+      targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode}) — ${formatYMD(existing.workDate)}`,
+      summary: `Từ chối phiếu tăng ca ${Number(existing.hours)}h của ${existing.employee.fullName}: ${body.reviewNote.trim()}`,
     });
 
     res.json({ success: true, data: serializeOvertime(updated) });

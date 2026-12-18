@@ -1,22 +1,38 @@
-import { Router } from 'express';
+import { Request, Response, Router } from 'express';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { isAdminOrHR, requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import {
+  hasPermission,
+  isAdminOrHR,
+  requireNonCaddie,
+  requirePermission,
+  resolveScopedDepartmentId,
+} from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
+import { createHrNotification } from '../../utils/hrNotification.util';
 import {
   evaluateShift,
   normalizeShiftCode,
   requiresLeaveApprovalCode,
   ShiftRuleInput,
 } from '../../utils/shiftFormula.util';
+import { recordSystemLog } from '../../utils/systemLog.util';
 import { resolveDepartmentWeekLock } from '../../utils/weekLock.util';
 import { formatYMD, getTodayVN, getWeekByDate, isPastWeek, parseYMD } from '../../utils/week2027.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
+
+const LEAVE_INCLUDE = {
+  employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
+  department: { select: { id: true, code: true, name: true } },
+  requestedBy: { select: { id: true, fullName: true, role: true } },
+  deptReviewedBy: { select: { id: true, fullName: true, role: true } },
+  hrReviewedBy: { select: { id: true, fullName: true, role: true } },
+} as const;
 
 const createLeaveRequestSchema = z.object({
   employeeId: z.string().uuid('Nhân sự không hợp lệ.'),
@@ -28,13 +44,6 @@ const createLeaveRequestSchema = z.object({
   applyImmediately: z.boolean().optional().default(false),
 });
 
-function formatCompOffSessionLabel(session: string | null | undefined): string {
-  if (session === 'MORNING') return 'Buổi sáng';
-  if (session === 'AFTERNOON') return 'Buổi chiều';
-  if (session === 'FULL_DAY') return 'Cả ngày';
-  return '';
-}
-
 const approveNoteSchema = z.object({
   reviewNote: z.string().trim().max(255).optional().nullable(),
 });
@@ -42,6 +51,13 @@ const approveNoteSchema = z.object({
 const rejectSchema = z.object({
   reviewNote: z.string().trim().min(3, 'Vui lòng nhập lý do từ chối (tối thiểu 3 ký tự).').max(255),
 });
+
+function formatCompOffSessionLabel(session: string | null | undefined): string {
+  if (session === 'MORNING') return 'Buổi sáng';
+  if (session === 'AFTERNOON') return 'Buổi chiều';
+  if (session === 'FULL_DAY') return 'Cả ngày';
+  return '';
+}
 
 function serializeLeaveRequest(lr: {
   id: string;
@@ -77,6 +93,82 @@ function serializeLeaveRequest(lr: {
   };
 }
 
+function canReceiveHrNotifications(req: Request): boolean {
+  if (!req.user) return false;
+  return (
+    isAdminOrHR(req.user.role) ||
+    hasPermission(req.user, 'approvals.approve_all_depts') ||
+    hasPermission(req.user, 'leave_ledger.manage')
+  );
+}
+
+router.get(
+  '/hr-notifications',
+  asyncHandler(async (req, res) => {
+    if (!canReceiveHrNotifications(req)) {
+      return res.json({ success: true, data: { items: [], unreadCount: 0 } });
+    }
+
+    const unreadOnly = req.query.unreadOnly === 'true';
+    const [items, unreadCount] = await Promise.all([
+      prisma.hrNotification.findMany({
+        where: unreadOnly ? { isRead: false } : {},
+        orderBy: [{ isRead: 'asc' }, { createdAt: 'desc' }],
+        take: 100,
+      }),
+      prisma.hrNotification.count({ where: { isRead: false } }),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        items: items.map((n) => ({
+          ...n,
+          readAt: n.readAt ? n.readAt.toISOString() : null,
+          createdAt: n.createdAt.toISOString(),
+        })),
+        unreadCount,
+      },
+    });
+  })
+);
+
+router.patch(
+  '/hr-notifications/read-all',
+  asyncHandler(async (req, res) => {
+    if (!canReceiveHrNotifications(req)) {
+      throw Errors.forbiddenRole('Chỉ Phòng HCNS hoặc Admin mới thao tác thông báo này.');
+    }
+    const result = await prisma.hrNotification.updateMany({
+      where: { isRead: false },
+      data: { isRead: true, readById: req.user!.id, readAt: new Date() },
+    });
+    res.json({ success: true, data: { updated: result.count } });
+  })
+);
+
+router.patch(
+  '/hr-notifications/:notifId/read',
+  asyncHandler(async (req, res) => {
+    if (!canReceiveHrNotifications(req)) {
+      throw Errors.forbiddenRole('Chỉ Phòng HCNS hoặc Admin mới thao tác thông báo này.');
+    }
+    const notifId = String(req.params.notifId);
+    const updated = await prisma.hrNotification.update({
+      where: { id: notifId },
+      data: { isRead: true, readById: req.user!.id, readAt: new Date() },
+    });
+    res.json({
+      success: true,
+      data: {
+        ...updated,
+        readAt: updated.readAt ? updated.readAt.toISOString() : null,
+        createdAt: updated.createdAt.toISOString(),
+      },
+    });
+  })
+);
+
 router.get(
   '/',
   asyncHandler(async (req, res) => {
@@ -89,12 +181,17 @@ router.get(
     const toDate = typeof req.query.toDate === 'string' ? req.query.toDate : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
+    const statusFilter =
+      status === 'PENDING'
+        ? { status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] as ('PENDING_DEPT_MANAGER' | 'PENDING_HR')[] } }
+        : status &&
+            ['PENDING_DEPT_MANAGER', 'PENDING_HR', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(status)
+          ? { status: status as 'PENDING_DEPT_MANAGER' | 'PENDING_HR' | 'APPROVED' | 'REJECTED' | 'CANCELLED' }
+          : {};
+
     const where = {
       ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
-      ...(status &&
-      ['PENDING_DEPT_MANAGER', 'PENDING_HR', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(status)
-        ? { status: status as 'PENDING_DEPT_MANAGER' | 'PENDING_HR' | 'APPROVED' | 'REJECTED' | 'CANCELLED' }
-        : {}),
+      ...statusFilter,
       ...(weekNumber ? { weekNumber } : {}),
       ...(fromDate || toDate
         ? {
@@ -115,49 +212,45 @@ router.get(
         : {}),
     };
 
-    const userDeptScope = req.user!.role === 'DEPARTMENT_MANAGER' ? req.user!.departmentId ?? undefined : undefined;
+    const scopeForCount = hasPermission(req.user, 'approvals.approve_all_depts')
+      ? undefined
+      : req.user!.departmentId ?? undefined;
 
     const [items, pendingDeptCount, pendingHrCount, approvedCount, rejectedCount] = await Promise.all([
       prisma.leaveRequest.findMany({
         where,
-        include: {
-          employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-          department: { select: { id: true, code: true, name: true } },
-          requestedBy: { select: { id: true, fullName: true, role: true } },
-          deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-          hrReviewedBy: { select: { id: true, fullName: true, role: true } },
-        },
+        include: LEAVE_INCLUDE,
         orderBy: [{ createdAt: 'desc' }],
         take: 250,
       }),
       prisma.leaveRequest.count({
         where: {
           status: 'PENDING_DEPT_MANAGER',
-          ...(userDeptScope ? { departmentId: userDeptScope } : {}),
+          ...(scopeForCount ? { departmentId: scopeForCount } : {}),
         },
       }),
       prisma.leaveRequest.count({
         where: {
           status: 'PENDING_HR',
-          ...(userDeptScope ? { departmentId: userDeptScope } : {}),
+          ...(scopeForCount ? { departmentId: scopeForCount } : {}),
         },
       }),
       prisma.leaveRequest.count({
         where: {
           status: 'APPROVED',
-          ...(userDeptScope ? { departmentId: userDeptScope } : {}),
+          ...(scopeForCount ? { departmentId: scopeForCount } : {}),
         },
       }),
       prisma.leaveRequest.count({
         where: {
           status: 'REJECTED',
-          ...(userDeptScope ? { departmentId: userDeptScope } : {}),
+          ...(scopeForCount ? { departmentId: scopeForCount } : {}),
         },
       }),
     ]);
 
-    const pendingForMeCount = isAdminOrHR(req.user!.role)
-      ? pendingHrCount + pendingDeptCount
+    const pendingForMeCount = hasPermission(req.user, 'approvals.approve_leave_ot')
+      ? pendingDeptCount + pendingHrCount
       : 0;
 
     res.json({
@@ -168,6 +261,7 @@ router.get(
         counts: {
           pendingDept: pendingDeptCount,
           pendingHr: pendingHrCount,
+          pendingTotal: pendingDeptCount + pendingHrCount,
           approved: approvedCount,
           rejected: rejectedCount,
         },
@@ -178,6 +272,7 @@ router.get(
 
 router.post(
   '/',
+  requirePermission('approvals.submit_leave', 'approvals.approve_leave_ot'),
   asyncHandler(async (req, res) => {
     const body = createLeaveRequestSchema.parse(req.body);
     const today = getTodayVN();
@@ -195,39 +290,39 @@ router.post(
 
     resolveScopedDepartmentId(req, employee.departmentId);
 
-    const isPrivileged = isAdminOrHR(req.user!.role);
-    if (!isPrivileged) {
-      const lockRecord = await prisma.weekDepartmentLock.findUnique({
-        where: {
-          uq_year_week_dept_lock: {
-            year: week.year,
-            weekNumber: week.weekNumber,
-            departmentId: employee.departmentId,
-          },
+    const canOverrideLock =
+      hasPermission(req.user, 'schedules.edit_past_week') || isAdminOrHR(req.user!.role);
+    const lockRecord = await prisma.weekDepartmentLock.findUnique({
+      where: {
+        uq_year_week_dept_lock: {
+          year: week.year,
+          weekNumber: week.weekNumber,
+          departmentId: employee.departmentId,
         },
-      });
-      const resolvedLock = resolveDepartmentWeekLock({
-        week,
-        todayYMD: today,
-        role: req.user!.role,
-        lockRecord,
-      });
-      if (!resolvedLock.canEdit) {
-        throw Errors.weekLocked(
-          `Tuần ${week.weekNumber} của bộ phận đã khóa. Chỉ Admin hoặc Phòng HCNS mới có quyền tạo/sửa đơn nghỉ.`
-        );
-      }
+      },
+    });
+    const resolvedLock = resolveDepartmentWeekLock({
+      week,
+      todayYMD: today,
+      role: req.user!.role,
+      lockRecord,
+      canEditPastWeek: hasPermission(req.user, 'schedules.edit_past_week') || req.user!.role === 'HR_MANAGER',
+    });
+    if (!resolvedLock.canEdit && !canOverrideLock) {
+      throw Errors.weekLocked(
+        `Tuần ${week.weekNumber} của bộ phận đã khóa sau Chủ Nhật. Bạn không thể tạo đơn nghỉ cho tuần cũ.`
+      );
     }
 
     const normalizedCode = normalizeShiftCode(body.requestedShiftCode);
     if (!requiresLeaveApprovalCode(normalizedCode)) {
       throw Errors.validation(
-        `Mã "${normalizedCode}" không thuộc nhóm mã nghỉ cần Phòng HCNS duyệt (NT được điền trực tiếp trên bảng tuần).`
+        `Mã "${normalizedCode}" không thuộc nhóm mã nghỉ cần duyệt (NT được điền trực tiếp trên bảng tuần).`
       );
     }
 
     let canonicalCode = normalizedCode;
-    if (!isPrivileged) {
+    if (!hasPermission(req.user, 'schedules.edit_all_depts')) {
       const matched = employee.department.shiftRules.find(
         (r) => normalizeShiftCode(r.shiftCode).toUpperCase() === normalizedCode.toUpperCase()
       );
@@ -299,7 +394,15 @@ router.post(
       },
     });
 
-    if (body.applyImmediately && isPrivileged) {
+    const canImmediateApprove =
+      body.applyImmediately &&
+      hasPermission(req.user, 'approvals.approve_leave_ot') &&
+      (hasPermission(req.user, 'approvals.approve_all_depts') ||
+        req.user!.departmentId === employee.departmentId);
+
+    const pastWeekEdit = isPastWeek(week, today);
+
+    if (canImmediateApprove) {
       const deptRules: ShiftRuleInput[] = employee.department.shiftRules.map((r) => ({
         shiftCode: r.shiftCode,
         category: r.category,
@@ -316,13 +419,13 @@ router.post(
         includeInLunch: employee.includeInLunch,
         includeInDinner: employee.includeInDinner,
       });
-      const pastWeekEdit = isPastWeek(week, today);
 
       const nbgNotePrefix =
         isNbg && compOffHoursVal
           ? `NBG ${compOffHoursVal}h (${formatCompOffSessionLabel(compOffSessionVal)}) — `
           : '';
       const finalCellNote = `${nbgNotePrefix}${body.reason.trim()}`.slice(0, 255);
+      const isDeptMgr = !isAdminOrHR(req.user!.role);
 
       const created = await prisma.$transaction(async (tx) => {
         if (isNbg && compOffHoursVal) {
@@ -348,18 +451,18 @@ router.post(
             requestedById: req.user!.id,
             deptReviewedById: req.user!.id,
             deptReviewedAt: new Date(),
-            deptReviewNote: 'Áp dụng trực tiếp bởi HCNS/Admin',
-            hrReviewedById: req.user!.id,
-            hrReviewedAt: new Date(),
-            hrReviewNote: 'Duyệt áp dụng ngay',
+            deptReviewNote: isDeptMgr
+              ? 'Trưởng bộ phận phê duyệt & ghi nhận ngay'
+              : 'Áp dụng trực tiếp bởi HCNS/Admin',
+            ...(isDeptMgr
+              ? {}
+              : {
+                  hrReviewedById: req.user!.id,
+                  hrReviewedAt: new Date(),
+                  hrReviewNote: 'Duyệt áp dụng ngay',
+                }),
           },
-          include: {
-            employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-            department: { select: { id: true, code: true, name: true } },
-            requestedBy: { select: { id: true, fullName: true, role: true } },
-            deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-            hrReviewedBy: { select: { id: true, fullName: true, role: true } },
-          },
+          include: LEAVE_INCLUDE,
         });
 
         await tx.dailySchedule.upsert({
@@ -412,7 +515,36 @@ router.post(
           },
         });
 
+        if (isDeptMgr) {
+          await createHrNotification({
+            db: tx,
+            eventType: 'LEAVE_APPROVED_BY_MANAGER',
+            referenceType: 'LeaveRequest',
+            referenceId: leave.id,
+            departmentId: employee.departmentId,
+            departmentCode: employee.department.code,
+            actorName: req.user!.fullName,
+            employeeName: employee.fullName,
+            employeeCode: employee.employeeCode,
+            title: `${employee.department.code}: ${req.user!.fullName} đã duyệt nghỉ ${evaluated.normalizedCode} cho ${employee.fullName}`,
+            message: `Ngày ${body.workDate} · Mã ${evaluated.normalizedCode} · Lý do: ${finalCellNote}. Lịch làm việc đã được tự động cập nhật (HCNS không cần duyệt lại).`,
+          });
+        }
+
         return leave;
+      });
+
+      await recordSystemLog({
+        req,
+        module: 'LEAVE_REQUESTS',
+        action: 'APPROVE_LEAVE_IMMEDIATE',
+        severity: pastWeekEdit ? 'WARNING' : 'INFO',
+        targetType: 'LeaveRequest',
+        targetId: created.id,
+        targetLabel: `${employee.fullName} (${employee.employeeCode}) — ${body.workDate}`,
+        summary: `Ghi nhận duyệt nghỉ ${created.requestedShiftCode} cho ${employee.fullName} ngày ${body.workDate}`,
+        isPastWeekEdit: pastWeekEdit,
+        metadata: { shiftCode: created.requestedShiftCode, compOffHours: compOffHoursVal, reason: body.reason },
       });
 
       return res.status(201).json({ success: true, data: serializeLeaveRequest(created) });
@@ -430,258 +562,315 @@ router.post(
         compOffHours: compOffHoursVal != null ? new Prisma.Decimal(compOffHoursVal) : null,
         compOffSession: compOffSessionVal,
         reason: body.reason.trim(),
-        status: 'PENDING_HR',
+        status: 'PENDING_DEPT_MANAGER',
         requestedById: req.user!.id,
-        deptReviewedById: req.user!.id,
-        deptReviewedAt: new Date(),
-        deptReviewNote: 'Tổ trưởng/TBP tạo trực tiếp trên lịch',
       },
-      include: {
-        employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-        department: { select: { id: true, code: true, name: true } },
-        requestedBy: { select: { id: true, fullName: true, role: true } },
-        deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-        hrReviewedBy: { select: { id: true, fullName: true, role: true } },
-      },
+      include: LEAVE_INCLUDE,
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'LEAVE_REQUESTS',
+      action: 'SUBMIT_LEAVE_REQUEST',
+      targetType: 'LeaveRequest',
+      targetId: created.id,
+      targetLabel: `${employee.fullName} (${employee.employeeCode}) — ${body.workDate}`,
+      summary: `Gửi đơn nghỉ ${canonicalCode} cho ${employee.fullName} ngày ${body.workDate}`,
+      isPastWeekEdit: pastWeekEdit,
     });
 
     res.status(201).json({ success: true, data: serializeLeaveRequest(created) });
   })
 );
 
-router.patch(
-  '/:id/dept-approve',
-  asyncHandler(async (req, res) => {
-    const body = approveNoteSchema.parse(req.body ?? {});
-    const id = String(req.params.id);
+async function approveLeaveToOfficial(req: Request, res: Response) {
+  const body = approveNoteSchema.parse(req.body ?? {});
+  const id = String(req.params.id);
 
-    const existing = await prisma.leaveRequest.findUnique({ where: { id } });
-    if (!existing) throw Errors.notFound('Không tìm thấy đơn xin nghỉ.');
-
-    if (existing.status !== 'PENDING_DEPT_MANAGER') {
-      throw Errors.validation('Đơn nghỉ này không còn ở trạng thái Chờ Trưởng bộ phận duyệt.');
-    }
-
-    const canApproveDept =
-      req.user!.role === 'ADMIN' ||
-      (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
-    if (!canApproveDept) {
-      throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt đơn nghỉ cấp 1 cho bộ phận của mình.');
-    }
-
-    const updated = await prisma.leaveRequest.update({
-      where: { id },
-      data: {
-        status: 'PENDING_HR',
-        deptReviewedById: req.user!.id,
-        deptReviewedAt: new Date(),
-        deptReviewNote: body.reviewNote?.trim() || null,
+  const existing = await prisma.leaveRequest.findUnique({
+    where: { id },
+    include: {
+      employee: {
+        include: { department: { include: { shiftRules: true } } },
       },
-      include: {
-        employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-        department: { select: { id: true, code: true, name: true } },
-        requestedBy: { select: { id: true, fullName: true, role: true } },
-        deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-        hrReviewedBy: { select: { id: true, fullName: true, role: true } },
+    },
+  });
+  if (!existing) throw Errors.notFound('Không tìm thấy đơn xin nghỉ.');
+
+  if (existing.status !== 'PENDING_DEPT_MANAGER' && existing.status !== 'PENDING_HR') {
+    throw Errors.validation('Đơn nghỉ này đã được xử lý trước đó.');
+  }
+
+  const canApproveDept =
+    hasPermission(req.user, 'approvals.approve_all_depts') ||
+    (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
+  if (!canApproveDept) {
+    throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt đơn nghỉ cho bộ phận của mình.');
+  }
+
+  const workDateYMD = formatYMD(existing.workDate);
+  const today = getTodayVN();
+  const week = getWeekByDate(workDateYMD, existing.year);
+  const pastWeekEdit = week ? isPastWeek(week, today) : false;
+
+  if (week) {
+    const lockRecord = await prisma.weekDepartmentLock.findUnique({
+      where: {
+        uq_year_week_dept_lock: {
+          year: existing.year,
+          weekNumber: week.weekNumber,
+          departmentId: existing.departmentId,
+        },
+      },
+    });
+    const resolvedLock = resolveDepartmentWeekLock({
+      week,
+      todayYMD: today,
+      role: req.user!.role,
+      lockRecord,
+      canEditPastWeek:
+        hasPermission(req.user, 'schedules.edit_past_week') || isAdminOrHR(req.user!.role),
+    });
+    if (!resolvedLock.canEdit) {
+      throw Errors.weekLocked(
+        `Tuần ${week.weekNumber} đã khóa sau Chủ Nhật. Chỉ Admin mới có thể duyệt ghi nhận vào tuần đã qua.`
+      );
+    }
+  }
+
+  const deptRules: ShiftRuleInput[] = existing.employee.department.shiftRules.map((r) => ({
+    shiftCode: r.shiftCode,
+    category: r.category,
+    countsAsWork: r.countsAsWork,
+    workDaysWeight: Number(r.workDaysWeight),
+    countsAsLunch: r.countsAsLunch,
+    countsAsDinner: r.countsAsDinner,
+    description: r.description,
+  }));
+
+  const evaluated = evaluateShift({
+    departmentCode: existing.employee.department.code,
+    rawShiftCode: existing.requestedShiftCode,
+    departmentRules: deptRules,
+    includeInLunch: existing.employee.includeInLunch,
+    includeInDinner: existing.employee.includeInDinner,
+  });
+
+  const isNbgApprove =
+    existing.requestedShiftCode.toUpperCase() === 'NBG' &&
+    existing.compOffHours != null &&
+    Number(existing.compOffHours) > 0;
+  const nbgHours = isNbgApprove ? Number(existing.compOffHours) : 0;
+
+  if (isNbgApprove && Number(existing.employee.compOffBalance) < nbgHours) {
+    throw Errors.validation(
+      `Không thể duyệt NBG ${nbgHours}h vì quỹ nghỉ bù hiện tại của ${existing.employee.fullName} chỉ còn ${Number(existing.employee.compOffBalance)}h.`
+    );
+  }
+
+  const nbgPrefix = isNbgApprove
+    ? `NBG ${nbgHours}h (${formatCompOffSessionLabel(existing.compOffSession)}) — `
+    : '';
+  const finalNote = `${nbgPrefix}${existing.reason}`.slice(0, 255);
+  const isDeptMgr = !isAdminOrHR(req.user!.role);
+
+  const updated = await prisma.$transaction(async (tx) => {
+    if (isNbgApprove) {
+      await tx.employee.update({
+        where: { id: existing.employeeId },
+        data: { compOffBalance: { decrement: new Prisma.Decimal(nbgHours) } },
+      });
+    }
+
+    const prevSchedule = await tx.dailySchedule.findUnique({
+      where: {
+        uq_employee_work_date: {
+          employeeId: existing.employeeId,
+          workDate: existing.workDate,
+        },
       },
     });
 
-    res.json({ success: true, data: serializeLeaveRequest(updated) });
-  })
+    const leaveUpdated = await tx.leaveRequest.update({
+      where: { id },
+      data: {
+        status: 'APPROVED',
+        deptReviewedById: existing.deptReviewedById ?? req.user!.id,
+        deptReviewedAt: existing.deptReviewedAt ?? new Date(),
+        deptReviewNote:
+          existing.deptReviewNote ??
+          (body.reviewNote?.trim() ||
+            (isDeptMgr ? 'Trưởng bộ phận duyệt ghi nhận ngay' : 'Admin/HCNS duyệt ghi nhận ngay')),
+        ...(isDeptMgr
+          ? {}
+          : {
+              hrReviewedById: req.user!.id,
+              hrReviewedAt: new Date(),
+              hrReviewNote: body.reviewNote?.trim() || 'Đã ghi nhận vào lịch',
+            }),
+      },
+      include: LEAVE_INCLUDE,
+    });
+
+    await tx.dailySchedule.upsert({
+      where: {
+        uq_employee_work_date: {
+          employeeId: existing.employeeId,
+          workDate: existing.workDate,
+        },
+      },
+      update: {
+        shiftCode: evaluated.normalizedCode,
+        isWorking: evaluated.isWorking,
+        workUnits: evaluated.workUnits,
+        hasLunch: evaluated.hasLunch,
+        hasDinner: evaluated.hasDinner,
+        isManualMealOverride: false,
+        cellNote: finalNote,
+        updatedById: req.user!.id,
+      },
+      create: {
+        employeeId: existing.employeeId,
+        workDate: existing.workDate,
+        shiftCode: evaluated.normalizedCode,
+        isWorking: evaluated.isWorking,
+        workUnits: evaluated.workUnits,
+        hasLunch: evaluated.hasLunch,
+        hasDinner: evaluated.hasDinner,
+        isManualMealOverride: false,
+        cellNote: finalNote,
+        updatedById: req.user!.id,
+      },
+    });
+
+    await tx.scheduleAuditLog.create({
+      data: {
+        employeeId: existing.employeeId,
+        workDate: existing.workDate,
+        year: existing.year,
+        weekNumber: existing.weekNumber,
+        action: 'LEAVE_APPROVED',
+        oldShiftCode: prevSchedule?.shiftCode ?? null,
+        newShiftCode: evaluated.normalizedCode,
+        oldHasLunch: prevSchedule?.hasLunch ?? null,
+        newHasLunch: evaluated.hasLunch,
+        oldHasDinner: prevSchedule?.hasDinner ?? null,
+        newHasDinner: evaluated.hasDinner,
+        isPastWeekEdit: pastWeekEdit,
+        summary: `Duyệt nghỉ ${evaluated.normalizedCode}: ${finalNote}`.slice(0, 255),
+        changedById: req.user!.id,
+      },
+    });
+
+    if (isDeptMgr) {
+      await createHrNotification({
+        db: tx,
+        eventType: 'LEAVE_APPROVED_BY_MANAGER',
+        referenceType: 'LeaveRequest',
+        referenceId: leaveUpdated.id,
+        departmentId: existing.departmentId,
+        departmentCode: existing.employee.department.code,
+        actorName: req.user!.fullName,
+        employeeName: existing.employee.fullName,
+        employeeCode: existing.employee.employeeCode,
+        title: `${existing.employee.department.code}: ${req.user!.fullName} đã duyệt nghỉ ${evaluated.normalizedCode} cho ${existing.employee.fullName}`,
+        message: `Ngày ${workDateYMD} · Mã ${evaluated.normalizedCode} · Lý do: ${finalNote}. Hệ thống đã tự động ghi nhận vào lịch làm việc.`,
+      });
+    }
+
+    return leaveUpdated;
+  });
+
+  await recordSystemLog({
+    req,
+    module: 'LEAVE_REQUESTS',
+    action: 'APPROVE_LEAVE',
+    severity: pastWeekEdit ? 'WARNING' : 'INFO',
+    targetType: 'LeaveRequest',
+    targetId: updated.id,
+    targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode}) — ${workDateYMD}`,
+    summary: `Duyệt 1 cấp đơn nghỉ ${evaluated.normalizedCode} của ${existing.employee.fullName} ngày ${workDateYMD}`,
+    isPastWeekEdit: pastWeekEdit,
+    metadata: { shiftCode: evaluated.normalizedCode, reviewNote: body.reviewNote ?? null },
+  });
+
+  res.json({ success: true, data: serializeLeaveRequest(updated) });
+}
+
+router.patch(
+  '/:id/approve',
+  requirePermission('approvals.approve_leave_ot'),
+  asyncHandler(approveLeaveToOfficial)
+);
+
+router.patch(
+  '/:id/dept-approve',
+  requirePermission('approvals.approve_leave_ot'),
+  asyncHandler(approveLeaveToOfficial)
 );
 
 router.patch(
   '/:id/hr-approve',
-  requireAdminOrHR,
-  asyncHandler(async (req, res) => {
-    const body = approveNoteSchema.parse(req.body ?? {});
-    const id = String(req.params.id);
-
-    const existing = await prisma.leaveRequest.findUnique({
-      where: { id },
-      include: {
-        employee: {
-          include: { department: { include: { shiftRules: true } } },
-        },
-      },
-    });
-    if (!existing) throw Errors.notFound('Không tìm thấy đơn xin nghỉ.');
-
-    if (existing.status !== 'PENDING_HR' && existing.status !== 'PENDING_DEPT_MANAGER') {
-      throw Errors.validation('Đơn nghỉ này đã được xử lý trước đó.');
-    }
-
-    const workDateYMD = formatYMD(existing.workDate);
-    const today = getTodayVN();
-    const week = getWeekByDate(workDateYMD, existing.year);
-    const pastWeekEdit = week ? isPastWeek(week, today) : false;
-
-    const deptRules: ShiftRuleInput[] = existing.employee.department.shiftRules.map((r) => ({
-      shiftCode: r.shiftCode,
-      category: r.category,
-      countsAsWork: r.countsAsWork,
-      workDaysWeight: Number(r.workDaysWeight),
-      countsAsLunch: r.countsAsLunch,
-      countsAsDinner: r.countsAsDinner,
-      description: r.description,
-    }));
-
-    const evaluated = evaluateShift({
-      departmentCode: existing.employee.department.code,
-      rawShiftCode: existing.requestedShiftCode,
-      departmentRules: deptRules,
-      includeInLunch: existing.employee.includeInLunch,
-      includeInDinner: existing.employee.includeInDinner,
-    });
-
-    const isNbgApprove =
-      existing.requestedShiftCode.toUpperCase() === 'NBG' &&
-      existing.compOffHours != null &&
-      Number(existing.compOffHours) > 0;
-    const nbgHours = isNbgApprove ? Number(existing.compOffHours) : 0;
-
-    if (isNbgApprove && Number(existing.employee.compOffBalance) < nbgHours) {
-      throw Errors.validation(
-        `Không thể duyệt NBG ${nbgHours}h vì quỹ nghỉ bù hiện tại của ${existing.employee.fullName} chỉ còn ${Number(existing.employee.compOffBalance)}h.`
-      );
-    }
-
-    const nbgPrefix = isNbgApprove
-      ? `NBG ${nbgHours}h (${formatCompOffSessionLabel(existing.compOffSession)}) — `
-      : '';
-    const finalNote = `${nbgPrefix}${existing.reason}`.slice(0, 255);
-
-    const updated = await prisma.$transaction(async (tx) => {
-      if (isNbgApprove) {
-        await tx.employee.update({
-          where: { id: existing.employeeId },
-          data: { compOffBalance: { decrement: new Prisma.Decimal(nbgHours) } },
-        });
-      }
-
-      const prevSchedule = await tx.dailySchedule.findUnique({
-        where: {
-          uq_employee_work_date: {
-            employeeId: existing.employeeId,
-            workDate: existing.workDate,
-          },
-        },
-      });
-
-      const leaveUpdated = await tx.leaveRequest.update({
-        where: { id },
-        data: {
-          status: 'APPROVED',
-          hrReviewedById: req.user!.id,
-          hrReviewedAt: new Date(),
-          hrReviewNote: body.reviewNote?.trim() || null,
-          ...(existing.deptReviewedById
-            ? {}
-            : {
-                deptReviewedById: req.user!.id,
-                deptReviewedAt: new Date(),
-                deptReviewNote: 'Admin duyệt khẩn cấp',
-              }),
-        },
-        include: {
-          employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-          department: { select: { id: true, code: true, name: true } },
-          requestedBy: { select: { id: true, fullName: true, role: true } },
-          deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-          hrReviewedBy: { select: { id: true, fullName: true, role: true } },
-        },
-      });
-
-      await tx.dailySchedule.upsert({
-        where: {
-          uq_employee_work_date: {
-            employeeId: existing.employeeId,
-            workDate: existing.workDate,
-          },
-        },
-        update: {
-          shiftCode: evaluated.normalizedCode,
-          isWorking: evaluated.isWorking,
-          workUnits: evaluated.workUnits,
-          hasLunch: evaluated.hasLunch,
-          hasDinner: evaluated.hasDinner,
-          isManualMealOverride: false,
-          cellNote: finalNote,
-          updatedById: req.user!.id,
-        },
-        create: {
-          employeeId: existing.employeeId,
-          workDate: existing.workDate,
-          shiftCode: evaluated.normalizedCode,
-          isWorking: evaluated.isWorking,
-          workUnits: evaluated.workUnits,
-          hasLunch: evaluated.hasLunch,
-          hasDinner: evaluated.hasDinner,
-          isManualMealOverride: false,
-          cellNote: finalNote,
-          updatedById: req.user!.id,
-        },
-      });
-
-      await tx.scheduleAuditLog.create({
-        data: {
-          employeeId: existing.employeeId,
-          workDate: existing.workDate,
-          year: existing.year,
-          weekNumber: existing.weekNumber,
-          action: 'LEAVE_APPROVED',
-          oldShiftCode: prevSchedule?.shiftCode ?? null,
-          newShiftCode: evaluated.normalizedCode,
-          oldHasLunch: prevSchedule?.hasLunch ?? null,
-          newHasLunch: evaluated.hasLunch,
-          oldHasDinner: prevSchedule?.hasDinner ?? null,
-          newHasDinner: evaluated.hasDinner,
-          isPastWeekEdit: pastWeekEdit,
-          summary: `Duyệt nghỉ ${evaluated.normalizedCode}: ${finalNote}`.slice(0, 255),
-          changedById: req.user!.id,
-        },
-      });
-
-      return leaveUpdated;
-    });
-
-    res.json({ success: true, data: serializeLeaveRequest(updated) });
-  })
+  requirePermission('approvals.approve_leave_ot'),
+  asyncHandler(approveLeaveToOfficial)
 );
 
 router.patch(
   '/:id/reject',
+  requirePermission('approvals.approve_leave_ot'),
   asyncHandler(async (req, res) => {
     const body = rejectSchema.parse(req.body);
     const id = String(req.params.id);
 
-    const existing = await prisma.leaveRequest.findUnique({ where: { id } });
+    const existing = await prisma.leaveRequest.findUnique({
+      where: { id },
+      include: { employee: { select: { employeeCode: true, fullName: true } } },
+    });
     if (!existing) throw Errors.notFound('Không tìm thấy đơn xin nghỉ.');
 
-    if (existing.status === 'PENDING_DEPT_MANAGER' || existing.status === 'PENDING_HR') {
-      if (!isAdminOrHR(req.user!.role)) {
-        throw Errors.forbiddenRole('Chỉ Phòng HCNS hoặc Admin mới có quyền từ chối đơn xin nghỉ.');
-      }
-      const updated = await prisma.leaveRequest.update({
-        where: { id },
-        data: {
-          status: 'REJECTED',
-          hrReviewedById: req.user!.id,
-          hrReviewedAt: new Date(),
-          hrReviewNote: body.reviewNote.trim(),
-        },
-        include: {
-          employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-          department: { select: { id: true, code: true, name: true } },
-          requestedBy: { select: { id: true, fullName: true, role: true } },
-          deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-          hrReviewedBy: { select: { id: true, fullName: true, role: true } },
-        },
-      });
-      return res.json({ success: true, data: serializeLeaveRequest(updated) });
+    if (existing.status !== 'PENDING_DEPT_MANAGER' && existing.status !== 'PENDING_HR') {
+      throw Errors.validation('Đơn nghỉ đã hoàn tất, không thể từ chối.');
     }
 
-    throw Errors.validation('Đơn nghỉ đã hoàn tất, không thể từ chối.');
+    const canReject =
+      hasPermission(req.user, 'approvals.approve_all_depts') ||
+      (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
+    if (!canReject) {
+      throw Errors.forbiddenDepartment('Bạn chỉ có thể từ chối đơn nghỉ của bộ phận mình.');
+    }
+
+    const isDeptMgr = !isAdminOrHR(req.user!.role);
+    const updated = await prisma.leaveRequest.update({
+      where: { id },
+      data: {
+        status: 'REJECTED',
+        ...(isDeptMgr
+          ? {
+              deptReviewedById: req.user!.id,
+              deptReviewedAt: new Date(),
+              deptReviewNote: body.reviewNote.trim(),
+            }
+          : {
+              hrReviewedById: req.user!.id,
+              hrReviewedAt: new Date(),
+              hrReviewNote: body.reviewNote.trim(),
+            }),
+      },
+      include: LEAVE_INCLUDE,
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'LEAVE_REQUESTS',
+      action: 'REJECT_LEAVE',
+      severity: 'INFO',
+      targetType: 'LeaveRequest',
+      targetId: updated.id,
+      targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode}) — ${formatYMD(existing.workDate)}`,
+      summary: `Từ chối đơn nghỉ ${existing.requestedShiftCode} của ${existing.employee.fullName}: ${body.reviewNote.trim()}`,
+    });
+
+    res.json({ success: true, data: serializeLeaveRequest(updated) });
   })
 );
 
@@ -689,7 +878,10 @@ router.patch(
   '/:id/cancel',
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
-    const existing = await prisma.leaveRequest.findUnique({ where: { id } });
+    const existing = await prisma.leaveRequest.findUnique({
+      where: { id },
+      include: { employee: { select: { employeeCode: true, fullName: true } } },
+    });
     if (!existing) throw Errors.notFound('Không tìm thấy đơn xin nghỉ.');
 
     if (existing.status !== 'PENDING_DEPT_MANAGER' && existing.status !== 'PENDING_HR') {
@@ -697,9 +889,9 @@ router.patch(
     }
 
     const canCancel =
-      isAdminOrHR(req.user!.role) ||
+      hasPermission(req.user, 'approvals.approve_all_depts') ||
       existing.requestedById === req.user!.id ||
-      (req.user!.role === 'DEPARTMENT_MANAGER' &&
+      (hasPermission(req.user, 'approvals.approve_leave_ot') &&
         req.user!.departmentId === existing.departmentId);
 
     if (!canCancel) {
@@ -709,13 +901,17 @@ router.patch(
     const updated = await prisma.leaveRequest.update({
       where: { id },
       data: { status: 'CANCELLED' },
-      include: {
-        employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-        department: { select: { id: true, code: true, name: true } },
-        requestedBy: { select: { id: true, fullName: true, role: true } },
-        deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-        hrReviewedBy: { select: { id: true, fullName: true, role: true } },
-      },
+      include: LEAVE_INCLUDE,
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'LEAVE_REQUESTS',
+      action: 'CANCEL_LEAVE',
+      targetType: 'LeaveRequest',
+      targetId: updated.id,
+      targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode})`,
+      summary: `Hủy đơn nghỉ ${existing.requestedShiftCode} ngày ${formatYMD(existing.workDate)}`,
     });
 
     res.json({ success: true, data: serializeLeaveRequest(updated) });

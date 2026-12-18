@@ -9,7 +9,12 @@ import { isAdminOrHR } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { normalizeCaddieNumber } from '../../utils/caddieImport.util';
 import { Errors } from '../../utils/errors';
+import {
+  resolveEffectivePermissions,
+  sanitizePermissions,
+} from '../../utils/permissions.util';
 import { normalizePersonName } from '../../utils/phepNamImport.util';
+import { recordSystemLog } from '../../utils/systemLog.util';
 import { getActiveWeekNumber, getTodayVN } from '../../utils/week2027.util';
 import {
   assertLoginAllowed,
@@ -85,12 +90,37 @@ router.post(
 
     if (!user || !user.isActive) {
       recordLoginFailure(clientIp, normalizedEmail);
+      await recordSystemLog({
+        req,
+        actorEmail: normalizedEmail,
+        actorName: user?.fullName ?? normalizedEmail,
+        actorRole: user?.role ?? null,
+        module: 'AUTH',
+        action: 'LOGIN_FAILED',
+        severity: 'WARNING',
+        targetLabel: normalizedEmail,
+        summary: `Đăng nhập thất bại (${!user ? 'email không tồn tại' : 'tài khoản đã khóa'}): ${normalizedEmail}`,
+      });
       throw Errors.unauthorized('Email hoặc mật khẩu không chính xác.');
     }
 
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) {
       recordLoginFailure(clientIp, normalizedEmail);
+      await recordSystemLog({
+        req,
+        actorId: user.id,
+        actorEmail: user.email,
+        actorName: user.fullName,
+        actorRole: user.role,
+        departmentId: user.departmentId,
+        departmentCode: user.department?.code ?? null,
+        module: 'AUTH',
+        action: 'LOGIN_FAILED',
+        severity: 'WARNING',
+        targetLabel: normalizedEmail,
+        summary: `Sai mật khẩu khi đăng nhập: ${normalizedEmail}`,
+      });
       throw Errors.unauthorized('Email hoặc mật khẩu không chính xác.');
     }
 
@@ -99,6 +129,22 @@ router.post(
     await prisma.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
+    });
+
+    await recordSystemLog({
+      req,
+      actorId: user.id,
+      actorEmail: user.email,
+      actorName: user.fullName,
+      actorRole: user.role,
+      departmentId: user.departmentId,
+      departmentCode: user.department?.code ?? null,
+      module: 'AUTH',
+      action: 'LOGIN_SUCCESS',
+      targetType: 'User',
+      targetId: user.id,
+      targetLabel: `${user.fullName} (${user.email})`,
+      summary: `Đăng nhập thành công (${user.role})`,
     });
 
     const accessToken = jwt.sign(
@@ -130,6 +176,13 @@ router.post(
           role: user.role,
           departmentId: user.departmentId,
           department: user.department,
+          useCustomPermissions: user.useCustomPermissions,
+          permissions: sanitizePermissions(user.permissions),
+          effectivePermissions: resolveEffectivePermissions(
+            user.role,
+            user.useCustomPermissions,
+            user.permissions
+          ),
           employeeId: user.employeeId,
           employee: user.employee,
         },
@@ -163,6 +216,9 @@ router.get(
                 name: user.departmentName,
               }
             : null,
+          useCustomPermissions: user.useCustomPermissions,
+          permissions: user.permissions,
+          effectivePermissions: user.effectivePermissions,
           employeeId: user.employeeId,
           employee: user.employee,
         },
@@ -174,7 +230,16 @@ router.get(
 router.post(
   '/logout',
   authenticate,
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
+    await recordSystemLog({
+      req,
+      module: 'AUTH',
+      action: 'LOGOUT',
+      targetType: 'User',
+      targetId: req.user!.id,
+      targetLabel: req.user!.email,
+      summary: `Đăng xuất tài khoản ${req.user!.email}`,
+    });
     res.clearCookie('accessToken');
     res.json({ success: true, data: { message: 'Đã đăng xuất.' } });
   })
@@ -293,6 +358,22 @@ router.post(
       },
     });
 
+    await recordSystemLog({
+      req,
+      actorId: createdUser.id,
+      actorEmail: createdUser.email,
+      actorName: createdUser.fullName,
+      actorRole: 'CADDIE',
+      departmentId: emp.departmentId,
+      departmentCode: emp.department.code,
+      module: 'AUTH',
+      action: 'CADDIE_REGISTER',
+      targetType: 'User',
+      targetId: createdUser.id,
+      targetLabel: `Caddie #${normCad} — ${emp.fullName}`,
+      summary: `Caddie #${normCad} (${emp.fullName}) kích hoạt tài khoản tự phục vụ`,
+    });
+
     const accessToken = jwt.sign(
       { sub: createdUser.id, role: createdUser.role, departmentId: createdUser.departmentId },
       env.JWT_SECRET,
@@ -314,6 +395,13 @@ router.post(
           role: createdUser.role,
           departmentId: createdUser.departmentId,
           department: emp.department,
+          useCustomPermissions: createdUser.useCustomPermissions,
+          permissions: sanitizePermissions(createdUser.permissions),
+          effectivePermissions: resolveEffectivePermissions(
+            createdUser.role,
+            createdUser.useCustomPermissions,
+            createdUser.permissions
+          ),
           employeeId: emp.id,
           employee: {
             id: emp.id,
@@ -348,6 +436,17 @@ router.post(
 
     if (!emp || emp.status !== 'ACTIVE' || !emp.user || !emp.user.isActive) {
       recordLoginFailure(clientIp, rateKey);
+      await recordSystemLog({
+        req,
+        actorEmail: `caddie-${normCad.toLowerCase()}`,
+        actorName: emp?.fullName ?? `Caddie #${normCad}`,
+        actorRole: 'CADDIE',
+        module: 'AUTH',
+        action: 'CADDIE_LOGIN_FAILED',
+        severity: 'WARNING',
+        targetLabel: `Caddie #${normCad}`,
+        summary: `Caddie #${normCad} đăng nhập thất bại (chưa kích hoạt hoặc sai mã)`,
+      });
       throw Errors.unauthorized(
         'Mã Caddie chưa đăng ký tài khoản hoặc mã PIN chưa chính xác.'
       );
@@ -356,6 +455,20 @@ router.post(
     const valid = await bcrypt.compare(body.pin, emp.user.passwordHash);
     if (!valid) {
       recordLoginFailure(clientIp, rateKey);
+      await recordSystemLog({
+        req,
+        actorId: emp.user.id,
+        actorEmail: emp.user.email,
+        actorName: emp.user.fullName,
+        actorRole: 'CADDIE',
+        departmentId: emp.departmentId,
+        departmentCode: emp.department.code,
+        module: 'AUTH',
+        action: 'CADDIE_LOGIN_FAILED',
+        severity: 'WARNING',
+        targetLabel: `Caddie #${normCad}`,
+        summary: `Caddie #${normCad} nhập sai mã PIN`,
+      });
       throw Errors.unauthorized('Mã Caddie hoặc mã PIN không chính xác.');
     }
 
@@ -364,6 +477,22 @@ router.post(
     await prisma.user.update({
       where: { id: emp.user.id },
       data: { lastLoginAt: new Date() },
+    });
+
+    await recordSystemLog({
+      req,
+      actorId: emp.user.id,
+      actorEmail: emp.user.email,
+      actorName: emp.user.fullName,
+      actorRole: 'CADDIE',
+      departmentId: emp.departmentId,
+      departmentCode: emp.department.code,
+      module: 'AUTH',
+      action: 'CADDIE_LOGIN_SUCCESS',
+      targetType: 'User',
+      targetId: emp.user.id,
+      targetLabel: `Caddie #${normCad} — ${emp.fullName}`,
+      summary: `Caddie #${normCad} (${emp.fullName}) đăng nhập thành công`,
     });
 
     const accessToken = jwt.sign(
@@ -387,6 +516,13 @@ router.post(
           role: emp.user.role,
           departmentId: emp.user.departmentId,
           department: emp.department,
+          useCustomPermissions: emp.user.useCustomPermissions,
+          permissions: sanitizePermissions(emp.user.permissions),
+          effectivePermissions: resolveEffectivePermissions(
+            emp.user.role,
+            emp.user.useCustomPermissions,
+            emp.user.permissions
+          ),
           employeeId: emp.id,
           employee: {
             id: emp.id,
@@ -471,6 +607,17 @@ router.patch(
         employeeId: emp.id,
         isActive: true,
       },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'AUTH',
+      action: 'CADDIE_PIN_RESET',
+      severity: 'WARNING',
+      targetType: 'Employee',
+      targetId: emp.id,
+      targetLabel: `Caddie #${emp.caddieNumber} — ${emp.fullName}`,
+      summary: `Đặt lại mã PIN cho Caddie #${emp.caddieNumber} (${emp.fullName})`,
     });
 
     res.json({

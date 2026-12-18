@@ -3,9 +3,10 @@ import { z } from 'zod';
 import { ShiftCategory } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { isAdminOrHR, requireAdmin, requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { hasPermission, requireNonCaddie, requirePermission, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
+import { recordSystemLog } from '../../utils/systemLog.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -40,7 +41,8 @@ router.get(
   '/',
   asyncHandler(async (req, res) => {
     const scopedDeptId = resolveScopedDepartmentId(req, null);
-    const includeInactive = req.query.includeInactive === 'true' && isAdminOrHR(req.user!.role);
+    const includeInactive =
+      req.query.includeInactive === 'true' && hasPermission(req.user, 'departments.manage');
 
     const departments = await prisma.department.findMany({
       where: {
@@ -67,7 +69,7 @@ router.get(
 
 router.post(
   '/',
-  requireAdmin,
+  requirePermission('departments.manage'),
   asyncHandler(async (req, res) => {
     const body = createDepartmentSchema.parse(req.body);
     const created = await prisma.department.create({
@@ -81,13 +83,22 @@ router.post(
         isActive: body.isActive,
       },
     });
+    await recordSystemLog({
+      req,
+      module: 'DEPARTMENTS',
+      action: 'CREATE_DEPARTMENT',
+      targetType: 'Department',
+      targetId: created.id,
+      targetLabel: `${created.code} — ${created.name}`,
+      summary: `Tạo bộ phận ${created.code} (${created.name})`,
+    });
     res.status(201).json({ success: true, data: created });
   })
 );
 
 router.patch(
   '/:id',
-  requireAdminOrHR,
+  requirePermission('departments.manage'),
   asyncHandler(async (req, res) => {
     const body = updateDepartmentSchema.parse(req.body);
     const isAdmin = req.user!.role === 'ADMIN';
@@ -106,13 +117,22 @@ router.patch(
         ...(isAdmin && body.isActive !== undefined ? { isActive: body.isActive } : {}),
       },
     });
+    await recordSystemLog({
+      req,
+      module: 'DEPARTMENTS',
+      action: 'UPDATE_DEPARTMENT',
+      targetType: 'Department',
+      targetId: updated.id,
+      targetLabel: `${updated.code} — ${updated.name}`,
+      summary: `Cập nhật bộ phận ${updated.code} (cơm trưa +${updated.extraLunchPerDay}, tối +${updated.extraDinnerPerDay})`,
+    });
     res.json({ success: true, data: updated });
   })
 );
 
 router.delete(
   '/:id',
-  requireAdmin,
+  requirePermission('departments.manage'),
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const empCount = await prisma.employee.count({ where: { departmentId: id } });
@@ -121,7 +141,17 @@ router.delete(
         `Không thể xóa bộ phận đang có ${empCount} nhân sự. Hãy chuyển nhân sự sang bộ phận khác hoặc ẩn bộ phận này.`
       );
     }
-    await prisma.department.delete({ where: { id } });
+    const deleted = await prisma.department.delete({ where: { id } });
+    await recordSystemLog({
+      req,
+      module: 'DEPARTMENTS',
+      action: 'DELETE_DEPARTMENT',
+      severity: 'WARNING',
+      targetType: 'Department',
+      targetId: id,
+      targetLabel: `${deleted.code} — ${deleted.name}`,
+      summary: `Xóa bộ phận ${deleted.code} (${deleted.name})`,
+    });
     res.json({ success: true, data: { message: 'Đã xóa bộ phận.' } });
   })
 );
@@ -149,7 +179,7 @@ router.get(
 
 router.put(
   '/:id/shift-rules',
-  requireAdminOrHR,
+  requirePermission('departments.manage'),
   asyncHandler(async (req, res) => {
     const deptId = String(req.params.id);
     const { rules } = updateShiftRulesSchema.parse(req.body);

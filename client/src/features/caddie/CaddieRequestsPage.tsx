@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Ban, ClipboardList, PlusCircle } from 'lucide-react';
+import { Ban, ClipboardList, PlusCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import type { LeaveRequestStatus } from '@/types';
@@ -139,16 +139,13 @@ export function CaddieRequestsPage() {
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
                   <span
                     className={
-                      item.deptReviewedByName ? 'font-medium text-emerald-700' : ''
+                      item.deptReviewedByName || item.hrReviewedByName
+                        ? 'font-medium text-emerald-700'
+                        : ''
                     }
                   >
-                    1. TBP: {item.deptReviewedByName || 'Đang chờ'}
-                  </span>
-                  <ArrowRight className="h-3 w-3" />
-                  <span
-                    className={item.hrReviewedByName ? 'font-medium text-emerald-700' : ''}
-                  >
-                    2. HCNS: {item.hrReviewedByName || 'Đang chờ'}
+                    Duyệt 1 cấp:{' '}
+                    {item.deptReviewedByName || item.hrReviewedByName || 'Đang chờ Trưởng BP duyệt'}
                   </span>
                 </div>
               </div>

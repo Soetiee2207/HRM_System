@@ -4,7 +4,7 @@ import { EmployeeStatus, EmploymentType, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdminOrHR, requireNonCaddie } from '../../middlewares/rbac.middleware';
+import { hasPermission, requireNonCaddie, requirePermission } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
@@ -17,7 +17,7 @@ import {
 } from './timesheet.util';
 
 const router = Router();
-router.use(authenticate, requireNonCaddie, requireAdminOrHR);
+router.use(authenticate, requireNonCaddie, requirePermission('timesheets.manage'));
 
 const upsertCellSchema = z.object({
   employeeId: z.string().uuid('Nhân sự không hợp lệ.'),

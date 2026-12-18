@@ -4,6 +4,7 @@ import { EmploymentType, Role } from '@prisma/client';
 import { env } from '../config/env';
 import { prisma } from '../config/db';
 import { Errors } from '../utils/errors';
+import { PermissionKey, resolveEffectivePermissions } from '../utils/permissions.util';
 
 export interface AuthUser {
   id: string;
@@ -13,6 +14,9 @@ export interface AuthUser {
   departmentId: string | null;
   departmentCode: string | null;
   departmentName: string | null;
+  useCustomPermissions: boolean;
+  permissions: PermissionKey[];
+  effectivePermissions: PermissionKey[];
   employeeId: string | null;
   employee: {
     id: string;
@@ -60,6 +64,12 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       throw Errors.unauthorized('Tài khoản không tồn tại hoặc đã bị khóa.');
     }
 
+    const effectivePermissions = resolveEffectivePermissions(
+      user.role,
+      user.useCustomPermissions,
+      user.permissions
+    );
+
     req.user = {
       id: user.id,
       email: user.email,
@@ -68,6 +78,13 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       departmentId: user.departmentId,
       departmentCode: user.department?.code ?? null,
       departmentName: user.department?.name ?? null,
+      useCustomPermissions: user.useCustomPermissions,
+      permissions: resolveEffectivePermissions(
+        user.role,
+        true,
+        user.permissions
+      ),
+      effectivePermissions,
       employeeId: user.employeeId ?? null,
       employee: user.employee ?? null,
     };

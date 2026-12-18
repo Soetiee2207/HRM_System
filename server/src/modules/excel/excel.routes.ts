@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireNonCaddie, requirePermission, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
+import { recordSystemLog } from '../../utils/systemLog.util';
 import { getActiveWeekNumber, getTodayVN } from '../../utils/week2027.util';
 import { generateWeeklyExcelBuffer, importWeeklyExcel } from './excel.service';
 
@@ -17,6 +18,7 @@ const upload = multer({
 
 router.get(
   '/export',
+  requirePermission('schedules.excel_io'),
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const weekNumber = req.query.week
@@ -42,7 +44,8 @@ router.get(
 
 router.post(
   '/import',
-  requireAdminOrHR,
+  requirePermission('schedules.excel_io'),
+  requirePermission('schedules.edit_all_depts'),
   upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) {
@@ -60,6 +63,18 @@ router.post(
       dryRun,
       userId: req.user!.id,
     });
+
+    if (!dryRun) {
+      await recordSystemLog({
+        req,
+        module: 'SCHEDULES',
+        action: 'EXCEL_IMPORT',
+        targetType: 'WeekSchedule',
+        targetId: `${year}-W${weekNumber}`,
+        targetLabel: `Tuần ${weekNumber}/${year}`,
+        summary: `Import Excel lịch làm việc Tuần ${weekNumber}/${year} (${req.file.originalname})`,
+      });
+    }
 
     res.json({ success: true, data: result });
   })

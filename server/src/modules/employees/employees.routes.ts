@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { EmployeeStatus, EmploymentType, Gender } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdminOrHR, requireNonCaddie, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
+import { requireNonCaddie, requirePermission, resolveScopedDepartmentId } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
+import { recordSystemLog } from '../../utils/systemLog.util';
 import { parseYMD } from '../../utils/week2027.util';
 
 const router = Router();
@@ -120,7 +121,7 @@ const reorderSchema = z.object({
 
 router.patch(
   '/reorder',
-  requireAdminOrHR,
+  requirePermission('employees.manage'),
   asyncHandler(async (req, res) => {
     const body = reorderSchema.parse(req.body);
     await prisma.$transaction(
@@ -162,7 +163,7 @@ router.get(
 
 router.post(
   '/',
-  requireAdminOrHR,
+  requirePermission('employees.manage'),
   asyncHandler(async (req, res) => {
     const body = createEmployeeSchema.parse(req.body);
     if (body.createAccount?.role === 'ADMIN' && req.user!.role !== 'ADMIN') {
@@ -227,12 +228,21 @@ router.post(
         annualLeaveBalance: Number(created.annualLeaveBalance),
       },
     });
+    void recordSystemLog({
+      req,
+      module: 'EMPLOYEES',
+      action: 'CREATE_EMPLOYEE',
+      targetType: 'Employee',
+      targetId: created.id,
+      targetLabel: `${created.fullName} (${created.employeeCode})`,
+      summary: `Thêm hồ sơ nhân sự ${created.fullName} (${created.employeeCode}) — ${created.department.code}`,
+    });
   })
 );
 
 router.patch(
   '/:id',
-  requireAdminOrHR,
+  requirePermission('employees.manage'),
   asyncHandler(async (req, res) => {
     const body = updateEmployeeSchema.parse(req.body);
     const updated = await prisma.employee.update({
@@ -276,6 +286,16 @@ router.patch(
       },
     });
 
+    await recordSystemLog({
+      req,
+      module: 'EMPLOYEES',
+      action: 'UPDATE_EMPLOYEE',
+      targetType: 'Employee',
+      targetId: updated.id,
+      targetLabel: `${updated.fullName} (${updated.employeeCode})`,
+      summary: `Cập nhật hồ sơ nhân sự ${updated.fullName} (${updated.employeeCode}) — ${updated.department.code}`,
+    });
+
     res.json({
       success: true,
       data: {
@@ -289,7 +309,7 @@ router.patch(
 
 router.delete(
   '/:id',
-  requireAdminOrHR,
+  requirePermission('employees.manage'),
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const hard = req.query.hard === 'true';
@@ -298,13 +318,37 @@ router.delete(
       if (req.user!.role !== 'ADMIN') {
         throw Errors.forbiddenRole('Chỉ Admin mới có quyền xóa vĩnh viễn nhân sự.');
       }
-      await prisma.employee.delete({ where: { id } });
+      const deleted = await prisma.employee.delete({
+        where: { id },
+        select: { id: true, fullName: true, employeeCode: true },
+      });
+      await recordSystemLog({
+        req,
+        module: 'EMPLOYEES',
+        action: 'HARD_DELETE_EMPLOYEE',
+        severity: 'WARNING',
+        targetType: 'Employee',
+        targetId: id,
+        targetLabel: `${deleted.fullName} (${deleted.employeeCode})`,
+        summary: `Xóa vĩnh viễn hồ sơ nhân sự ${deleted.fullName} (${deleted.employeeCode})`,
+      });
       return res.json({ success: true, data: { message: 'Đã xóa vĩnh viễn nhân sự.' } });
     }
 
-    await prisma.employee.update({
+    const resigned = await prisma.employee.update({
       where: { id },
       data: { status: 'RESIGNED', resignDate: new Date() },
+      select: { id: true, fullName: true, employeeCode: true },
+    });
+    await recordSystemLog({
+      req,
+      module: 'EMPLOYEES',
+      action: 'SOFT_DELETE_EMPLOYEE',
+      severity: 'WARNING',
+      targetType: 'Employee',
+      targetId: id,
+      targetLabel: `${resigned.fullName} (${resigned.employeeCode})`,
+      summary: `Chuyển nhân sự ${resigned.fullName} (${resigned.employeeCode}) sang trạng thái Đã nghỉ việc`,
     });
     res.json({ success: true, data: { message: 'Đã chuyển nhân sự sang trạng thái Đã nghỉ việc.' } });
   })

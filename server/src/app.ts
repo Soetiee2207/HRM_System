@@ -23,6 +23,7 @@ import { leaveLedgerRouter } from './modules/leave-ledger/leave-ledger.routes';
 import { dashboardRouter } from './modules/dashboard/dashboard.routes';
 import { caddieRouter } from './modules/caddie/caddie.routes';
 import { timesheetsRouter } from './modules/timesheets/timesheets.routes';
+import { systemLogsRouter } from './modules/system-logs/system-logs.routes';
 
 export function createApp() {
   const app = express();
@@ -80,6 +81,7 @@ export function createApp() {
   app.use('/api/v1/dashboard', dashboardRouter);
   app.use('/api/v1/caddie', caddieRouter);
   app.use('/api/v1/timesheets', timesheetsRouter);
+  app.use('/api/v1/system-logs', systemLogsRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({

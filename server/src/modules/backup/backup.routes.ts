@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { authenticate } from '../../middlewares/auth.middleware';
-import { requireAdmin } from '../../middlewares/rbac.middleware';
+import { requirePermission } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
+import { recordSystemLog } from '../../utils/systemLog.util';
 import {
   createBackupSnapshot,
   executeBackupRestore,
@@ -14,7 +15,7 @@ import { BackupFormat, RestoreMode } from './backup.types';
 
 const router = Router();
 router.use(authenticate);
-router.use(requireAdmin);
+router.use(requirePermission('system.backup_restore'));
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -46,6 +47,15 @@ router.get(
       format === 'gzip' ? 'application/gzip' : 'application/json; charset=utf-8'
     );
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    await recordSystemLog({
+      req,
+      module: 'BACKUP',
+      action: 'EXPORT_BACKUP',
+      targetType: 'Backup',
+      targetLabel: filename,
+      summary: `Xuất file sao lưu ${filename} (${format}, năm ${year})`,
+      metadata: { year, format, includeAuditLogs, checksum: payload.checksum },
+    });
     res.send(buffer);
   })
 );
@@ -82,6 +92,17 @@ router.post(
       buffer: req.file.buffer,
       mode,
       confirmText,
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'BACKUP',
+      action: 'RESTORE_BACKUP',
+      severity: 'WARNING',
+      targetType: 'Backup',
+      targetLabel: req.file.originalname,
+      summary: `Khôi phục dữ liệu từ ${req.file.originalname} (chế độ ${mode})`,
+      metadata: { mode, filename: req.file.originalname },
     });
 
     res.json({ success: true, data: result });

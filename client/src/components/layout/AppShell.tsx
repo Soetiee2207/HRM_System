@@ -18,11 +18,14 @@ import {
   KeyRound,
   Menu,
   ClipboardList,
+  Bell,
+  ScrollText,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/stores/auth.context';
 import { http, getApiErrorMessage } from '@/api/http';
+import { hasPermission } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
 import { PwaInstallBanner } from '@/components/layout/PwaInstallBanner';
@@ -44,15 +47,41 @@ export function AppShell() {
   const isHR = user?.role === 'HR_MANAGER';
   const isAdminOrHR = isAdmin || isHR;
 
+  const canViewReports = hasPermission(user, 'reports.view');
+  const canManageTimesheets = hasPermission(user, 'timesheets.manage');
+  const canManageDepartments = hasPermission(user, 'departments.manage');
+  const canManageUsers = hasPermission(user, 'users.manage');
+  const canViewSystemLogs = hasPermission(user, 'system.view_logs');
+  const canApproveAny = hasPermission(user, 'approvals.approve_leave_ot');
+  const canViewLeaveApprovals =
+    hasPermission(user, 'approvals.submit_leave') || canApproveAny;
+  const canSeeHrNotifications =
+    isAdminOrHR ||
+    hasPermission(user, 'leave_ledger.manage') ||
+    hasPermission(user, 'approvals.approve_all_depts');
+
   const { data: leaveBadgeData } = useQuery<{ pendingForMeCount: number }>({
     queryKey: ['leave-requests-badge', user?.id],
     queryFn: async () => {
-      const res = await http.get('/leave-requests', { params: { status: 'PENDING_HR' } });
+      const res = await http.get('/leave-requests', { params: { status: 'PENDING' } });
       return res.data.data;
     },
-    enabled: Boolean(user) && isAdminOrHR,
+    enabled: Boolean(user) && canApproveAny,
     staleTime: 30 * 1000,
     refetchInterval: 60 * 1000,
+  });
+
+  const { data: hrNotifBadgeData } = useQuery<{ unreadCount: number }>({
+    queryKey: ['hr-notifications'],
+    queryFn: async () => {
+      const res = await http.get('/leave-requests/hr-notifications', {
+        params: { unreadOnly: 'true' },
+      });
+      return res.data.data;
+    },
+    enabled: Boolean(user) && canSeeHrNotifications,
+    staleTime: 30 * 1000,
+    refetchInterval: 45 * 1000,
   });
 
   const { data: overtimeBadgeData } = useQuery<{ pendingForMeCount: number }>({
@@ -61,13 +90,14 @@ export function AppShell() {
       const res = await http.get('/overtime', { params: { status: 'PENDING_HR' } });
       return res.data.data;
     },
-    enabled: Boolean(user) && isAdminOrHR,
+    enabled: Boolean(user) && canApproveAny,
     staleTime: 30 * 1000,
     refetchInterval: 60 * 1000,
   });
 
-  const pendingBadgeCount = isAdminOrHR ? (leaveBadgeData?.pendingForMeCount ?? 0) : 0;
-  const pendingOvertimeCount = isAdminOrHR ? (overtimeBadgeData?.pendingForMeCount ?? 0) : 0;
+  const pendingBadgeCount = canApproveAny ? (leaveBadgeData?.pendingForMeCount ?? 0) : 0;
+  const pendingOvertimeCount = canApproveAny ? (overtimeBadgeData?.pendingForMeCount ?? 0) : 0;
+  const unreadHrNotifCount = canSeeHrNotifications ? (hrNotifBadgeData?.unreadCount ?? 0) : 0;
 
   const navItems = [
     { to: '/dashboard', label: 'Tổng quan', icon: LayoutDashboard, visible: true, badge: 0 },
@@ -76,7 +106,7 @@ export function AppShell() {
       to: '/leave-approvals',
       label: 'Duyệt lịch nghỉ',
       icon: FileCheck2,
-      visible: true,
+      visible: canViewLeaveApprovals,
       badge: pendingBadgeCount,
     },
     { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, visible: true, badge: 0 },
@@ -84,20 +114,27 @@ export function AppShell() {
       to: '/timesheets',
       label: 'Bảng chấm công',
       icon: ClipboardCheck,
-      visible: isAdminOrHR,
+      visible: canManageTimesheets,
       badge: 0,
     },
-    { to: '/overtime', label: 'Tăng ca', icon: Clock, visible: true, badge: pendingOvertimeCount },
-    { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: true, badge: 0 },
+    {
+      to: '/overtime',
+      label: 'Tăng ca',
+      icon: Clock,
+      visible: canViewLeaveApprovals,
+      badge: pendingOvertimeCount,
+    },
+    { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: canViewReports, badge: 0 },
     { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: true, badge: 0 },
     {
       to: '/departments',
       label: 'Bộ phận & Công thức',
       icon: Building2,
-      visible: isAdminOrHR,
+      visible: canManageDepartments,
       badge: 0,
     },
-    { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, visible: isAdmin, badge: 0 },
+    { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, visible: canManageUsers, badge: 0 },
+    { to: '/system-logs', label: 'Nhật ký hệ thống', icon: ScrollText, visible: canViewSystemLogs, badge: 0 },
   ].filter((item) => item.visible);
 
   const handleLogout = async () => {
@@ -197,6 +234,23 @@ export function AppShell() {
         </nav>
 
         <div className="border-t border-emerald-800/80 p-2.5">
+          {canSeeHrNotifications && !collapsed && (
+            <button
+              type="button"
+              onClick={() => navigate('/leave-approvals?tab=NOTIFICATIONS')}
+              className="mb-2 flex w-full items-center justify-between rounded-md border border-emerald-700/70 bg-emerald-900/60 px-2.5 py-1.5 text-xs text-emerald-100 hover:bg-emerald-800/80 cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <Bell className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                <span className="truncate">Thông báo HCNS</span>
+              </span>
+              {unreadHrNotifCount > 0 && (
+                <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold leading-none text-zinc-950 tabular-nums">
+                  {unreadHrNotifCount}
+                </span>
+              )}
+            </button>
+          )}
           {!collapsed && user && (
             <div className="mb-2 rounded-md border border-emerald-800/80 bg-emerald-900/50 px-2.5 py-2">
               <div className="truncate text-xs font-medium text-white">{user.fullName}</div>
@@ -242,6 +296,21 @@ export function AppShell() {
             {roleBadge}
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {canSeeHrNotifications && (
+              <button
+                type="button"
+                onClick={() => navigate('/leave-approvals?tab=NOTIFICATIONS')}
+                className="relative rounded p-1.5 text-emerald-200 hover:bg-emerald-800/70 cursor-pointer"
+                title="Thông báo từ các bộ phận (HCNS)"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadHrNotifCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 rounded-full bg-amber-400 px-1 text-[9px] font-bold leading-tight text-zinc-950 tabular-nums">
+                    {unreadHrNotifCount}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setPwdOpen(true)}
@@ -348,17 +417,18 @@ export function AppShell() {
             <div className="grid grid-cols-2 gap-2">
               {[
                 { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, show: true },
-                { to: '/timesheets', label: 'Bảng chấm công', icon: ClipboardCheck, show: isAdminOrHR },
-                { to: '/overtime', label: 'Tăng ca', icon: Clock, show: true },
+                { to: '/timesheets', label: 'Bảng chấm công', icon: ClipboardCheck, show: canManageTimesheets },
+                { to: '/overtime', label: 'Tăng ca', icon: Clock, show: canViewLeaveApprovals },
                 { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, show: true },
-                { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, show: true },
+                { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, show: canViewReports },
                 {
                   to: '/departments',
                   label: 'Bộ phận & Công thức',
                   icon: Building2,
-                  show: isAdminOrHR,
+                  show: canManageDepartments,
                 },
-                { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, show: isAdmin },
+                { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, show: canManageUsers },
+                { to: '/system-logs', label: 'Nhật ký hệ thống', icon: ScrollText, show: canViewSystemLogs },
               ]
                 .filter((i) => i.show)
                 .map((item) => {

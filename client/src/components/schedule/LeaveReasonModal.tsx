@@ -47,11 +47,11 @@ export function LeaveReasonModal({
   useEffect(() => {
     if (target) {
       setReason('');
-      setApplyImmediately(false);
+      setApplyImmediately(isPrivileged);
       setCompOffHours('4');
       setCompOffSession('MORNING');
     }
-  }, [target]);
+  }, [target, isPrivileged]);
 
   const { data: balanceData, isLoading: loadingBalance } = useQuery<EmployeeCompOffBalance>({
     queryKey: ['comp-off-balance', target?.employeeId],
@@ -97,13 +97,14 @@ export function LeaveReasonModal({
     },
     onSuccess: () => {
       if (isPrivileged && applyImmediately) {
-        toast.success('Đã ghi nhận lý do & áp dụng lịch nghỉ chính thức.');
+        toast.success('Đã phê duyệt & ghi nhận lịch nghỉ ngay (HCNS tự động nhận thông báo).');
       } else {
-        toast.success('Đã gửi đơn xin nghỉ tới Phòng HCNS duyệt (ô lịch chuyển màu đỏ chờ duyệt).');
+        toast.success('Đã gửi đơn xin nghỉ chờ Trưởng bộ phận duyệt.');
       }
       queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
       queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
       queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
+      queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-today'] });
       queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
       queryClient.invalidateQueries({ queryKey: ['overtime-summary'] });
@@ -278,10 +279,13 @@ export function LeaveReasonModal({
             />
           </div>
 
-          {!applyImmediately && (
+          {!applyImmediately ? (
             <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-900">
-              Quy trình duyệt: Sau khi gửi, ô lịch sẽ chuyển <strong>màu đỏ (Chờ HCNS duyệt)</strong> → Khi{' '}
-              <strong>Phòng HCNS duyệt</strong>, ô lịch sẽ tự động chuyển sang <strong>màu xanh lá chính thức</strong>.
+              Quy trình 1 cấp: Đơn sẽ vào danh sách <strong>Chờ duyệt</strong> → Khi <strong>Trưởng bộ phận</strong> bấm duyệt, lịch nghỉ ghi nhận ngay và tự động thông báo sang Phòng HCNS.
+            </div>
+          ) : (
+            <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900">
+              Quy trình 1 cấp: Lịch nghỉ sẽ được <strong>ghi nhận chính thức ngay lập tức</strong> trên bảng ca và gửi thông báo tự động tới Phòng HCNS (không cần HCNS duyệt lại).
             </div>
           )}
 
@@ -292,7 +296,7 @@ export function LeaveReasonModal({
                 checked={applyImmediately}
                 onChange={(e) => setApplyImmediately(e.target.checked)}
               />
-              <span>Duyệt &amp; áp dụng chính thức ngay (quyền HCNS/Admin)</span>
+              <span>Duyệt &amp; ghi nhận chính thức ngay lập tức</span>
             </label>
           )}
 
@@ -313,8 +317,8 @@ export function LeaveReasonModal({
               {submitMutation.isPending
                 ? 'Đang gửi...'
                 : isPrivileged && applyImmediately
-                  ? 'Lưu & Áp dụng ngay'
-                  : 'Gửi chờ HCNS duyệt'}
+                  ? 'Duyệt & Ghi nhận ngay'
+                  : 'Gửi đơn chờ duyệt'}
             </Button>
           </div>
         </form>

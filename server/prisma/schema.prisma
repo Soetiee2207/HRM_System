@@ -59,6 +59,14 @@ enum AuditAction {
   BULK_FILL
   EXCEL_IMPORT
   LEAVE_APPROVED
+  OVERTIME_APPROVED
+  AUTO_COPY_WEEK
+}
+
+enum LogSeverity {
+  INFO
+  WARNING
+  ERROR
 }
 
 enum LeaveRequestStatus {
@@ -99,6 +107,7 @@ model Department {
   weekLocks       WeekDepartmentLock[]
   leaveRequests   LeaveRequest[]
   overtimeRecords OvertimeRecord[]
+  hrNotifications HrNotification[]
 
   @@index([sortOrder])
   @@map("departments")
@@ -131,10 +140,12 @@ model User {
   passwordHash String    @map("password_hash") @db.VarChar(255)
   fullName     String    @map("full_name") @db.VarChar(150)
   role         Role      @default(DEPARTMENT_MANAGER)
-  departmentId String?   @map("department_id") @db.Uuid
-  employeeId   String?   @unique @map("employee_id") @db.Uuid
-  isActive     Boolean   @default(true) @map("is_active")
-  lastLoginAt  DateTime? @map("last_login_at")
+  departmentId         String?   @map("department_id") @db.Uuid
+  employeeId           String?   @unique @map("employee_id") @db.Uuid
+  isActive             Boolean   @default(true) @map("is_active")
+  useCustomPermissions Boolean   @default(false) @map("use_custom_permissions")
+  permissions          String[]  @default([])
+  lastLoginAt          DateTime? @map("last_login_at")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
@@ -151,6 +162,8 @@ model User {
   reviewedOvertimes      OvertimeRecord[]            @relation("OvertimeReviewedBy")
   updatedTimesheets      TimesheetEntry[]            @relation("TimesheetUpdatedBy")
   updatedTimesheetLocks  TimesheetPeriodLock[]       @relation("TimesheetLockUpdatedBy")
+  hrNotificationsRead    HrNotification[]            @relation("HrNotificationReadBy")
+  systemLogs             SystemLog[]                 @relation("SystemLogActor")
 
   @@index([departmentId])
   @@map("users")
@@ -417,4 +430,59 @@ model TimesheetPeriodLock {
 
   @@unique([year, month], name: "uq_timesheet_period_lock")
   @@map("timesheet_period_locks")
+}
+
+model HrNotification {
+  id             String    @id @default(uuid()) @db.Uuid
+  eventType      String    @map("event_type") @db.VarChar(50)
+  referenceType  String    @map("reference_type") @db.VarChar(50)
+  referenceId    String    @map("reference_id") @db.Uuid
+  departmentId   String?   @map("department_id") @db.Uuid
+  departmentCode String?   @map("department_code") @db.VarChar(40)
+  actorName      String    @map("actor_name") @db.VarChar(150)
+  employeeName   String    @map("employee_name") @db.VarChar(150)
+  employeeCode   String?   @map("employee_code") @db.VarChar(30)
+  title          String    @db.VarChar(255)
+  message        String    @db.Text
+  isRead         Boolean   @default(false) @map("is_read")
+  readById       String?   @map("read_by_id") @db.Uuid
+  readAt         DateTime? @map("read_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  readBy     User?       @relation("HrNotificationReadBy", fields: [readById], references: [id], onDelete: SetNull)
+
+  @@index([isRead, createdAt])
+  @@index([departmentId])
+  @@map("hr_notifications")
+}
+
+model SystemLog {
+  id             String      @id @default(uuid()) @db.Uuid
+  actorId        String?     @map("actor_id") @db.Uuid
+  actorEmail     String?     @map("actor_email") @db.VarChar(150)
+  actorName      String?     @map("actor_name") @db.VarChar(150)
+  actorRole      String?     @map("actor_role") @db.VarChar(40)
+  departmentId   String?     @map("department_id") @db.Uuid
+  departmentCode String?     @map("department_code") @db.VarChar(40)
+  module         String      @db.VarChar(50)
+  action         String      @db.VarChar(60)
+  severity       LogSeverity @default(INFO)
+  targetType     String?     @map("target_type") @db.VarChar(50)
+  targetId       String?     @map("target_id") @db.VarChar(100)
+  targetLabel    String?     @map("target_label") @db.VarChar(255)
+  summary        String      @db.Text
+  metadata       Json?
+  ipAddress      String?     @map("ip_address") @db.VarChar(64)
+  userAgent      String?     @map("user_agent") @db.VarChar(255)
+  isPastWeekEdit Boolean     @default(false) @map("is_past_week_edit")
+  createdAt      DateTime    @default(now()) @map("created_at")
+
+  actor User? @relation("SystemLogActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([module, action])
+  @@index([actorId])
+  @@index([severity])
+  @@map("system_logs")
 }

@@ -32,6 +32,9 @@ export interface AuthUser {
   role: Role;
   departmentId: string | null;
   department: DepartmentLite | null;
+  useCustomPermissions?: boolean;
+  permissions?: string[];
+  effectivePermissions?: string[];
   employeeId?: string | null;
   employee?: {
     id: string;
@@ -39,6 +42,63 @@ export interface AuthUser {
     caddieNumber: string | null;
     employmentType: EmploymentType;
   } | null;
+}
+
+export interface UserAccount {
+  id: string;
+  email: string;
+  fullName: string;
+  role: Role;
+  departmentId: string | null;
+  department: DepartmentLite | null;
+  isActive: boolean;
+  useCustomPermissions: boolean;
+  permissions: string[];
+  effectivePermissions: string[];
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+export interface HrNotificationItem {
+  id: string;
+  eventType: string;
+  referenceType: string;
+  referenceId: string;
+  departmentId: string | null;
+  departmentCode: string | null;
+  actorName: string;
+  employeeName: string;
+  employeeCode: string | null;
+  title: string;
+  message: string;
+  isRead: boolean;
+  readById: string | null;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export type LogSeverity = 'INFO' | 'WARNING' | 'ERROR';
+
+export interface SystemLogItem {
+  id: string;
+  actorId: string | null;
+  actorEmail: string | null;
+  actorName: string | null;
+  actorRole: string | null;
+  departmentId: string | null;
+  departmentCode: string | null;
+  module: string;
+  action: string;
+  severity: LogSeverity;
+  targetType: string | null;
+  targetId: string | null;
+  targetLabel: string | null;
+  summary: string;
+  metadata: Record<string, unknown> | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  isPastWeekEdit: boolean;
+  createdAt: string;
 }
 
 export interface ShiftRule {
@@ -115,6 +175,9 @@ export interface SystemUser {
   departmentId: string | null;
   employeeId: string | null;
   isActive: boolean;
+  useCustomPermissions: boolean;
+  permissions: string[];
+  effectivePermissions: string[];
   lastLoginAt: string | null;
   createdAt: string;
   department: DepartmentLite | null;
@@ -267,7 +330,15 @@ export interface ScheduleAuditLogItem {
   workDate: string | null;
   year: number;
   weekNumber: number;
-  action: 'CELL_UPDATE' | 'CELL_DELETE' | 'ROW_FILL' | 'BULK_FILL' | 'EXCEL_IMPORT' | 'LEAVE_APPROVED';
+  action:
+    | 'CELL_UPDATE'
+    | 'CELL_DELETE'
+    | 'ROW_FILL'
+    | 'BULK_FILL'
+    | 'EXCEL_IMPORT'
+    | 'LEAVE_APPROVED'
+    | 'OVERTIME_APPROVED'
+    | 'AUTO_COPY_WEEK';
   oldShiftCode: string | null;
   newShiftCode: string | null;
   oldHasLunch: boolean | null;
@@ -361,6 +432,8 @@ export interface MonthlyReportResponse {
 
 export interface WeeklyScheduleResponse {
   serverToday: string;
+  autoCopiedFromWeek?: number | null;
+  autoCopiedDepartments?: string[];
   week: WeekInfo & { isPastWeek: boolean; canEdit: boolean };
   departments: WeeklyDepartmentGroup[];
 }
