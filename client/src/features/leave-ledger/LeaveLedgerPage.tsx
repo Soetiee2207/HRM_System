@@ -20,9 +20,9 @@ import type {
   LeaveLedgerResponse,
   LeaveLedgerRow,
 } from '@/types';
-import { getShiftCellTone, isOffShiftCodeClient } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
 import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
+import { LeaveLedgerCellEditor } from '@/components/leave-ledger/LeaveLedgerCellEditor';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { cn } from '@/lib/utils';
 
@@ -135,12 +135,44 @@ export function LeaveLedgerPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
+  const cellMutation = useMutation({
+    mutationFn: async (vars: {
+      employeeId: string;
+      workDate: string;
+      shiftCode: string;
+      cellNote?: string | null;
+    }) => {
+      await http.put('/leave-ledger/cell', vars);
+    },
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
+      queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
+      queryClient.invalidateQueries({ queryKey: ['timesheets'] });
+      if (!vars.shiftCode.trim()) {
+        toast.success('Đã xóa ô ngày trên bảng phép.');
+      }
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   const daysArray = useMemo(
     () => Array.from({ length: ledger?.daysInMonth ?? 31 }, (_, i) => i + 1),
     [ledger?.daysInMonth]
   );
 
   const rows = ledger?.rows ?? [];
+
+  const navigateCell = (rowIndex: number, colIndex: number, dRow: number, dCol: number) => {
+    const nextRow = rowIndex + dRow;
+    const nextCol = colIndex + dCol;
+    if (nextRow < 0 || nextRow >= rows.length || nextCol < 0 || nextCol >= daysArray.length) {
+      return;
+    }
+    const el = document.querySelector<HTMLButtonElement>(
+      `button[data-ll-coord="${nextRow}-${nextCol}"]`
+    );
+    el?.focus();
+  };
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
@@ -411,36 +443,69 @@ export function LeaveLedgerPage() {
                     <td className="border-r border-zinc-200 px-2 py-1.5 text-[11px] text-zinc-600 whitespace-nowrap">
                       {row.departmentCode}
                     </td>
-                    <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-[11px] text-zinc-500 tabular-nums">
+                    <td
+                      onClick={() => canEditLeaveLedger && setDetailEmp(row)}
+                      title={canEditLeaveLedger ? 'Bấm để chỉnh sửa ngày HĐLĐ & quỹ phép' : undefined}
+                      className={cn(
+                        'border-r border-zinc-200 px-2 py-1.5 text-center text-[11px] text-zinc-500 tabular-nums',
+                        canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
+                      )}
+                    >
                       {row.contractDate.split('-').reverse().join('/')}
                     </td>
-                    <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums">
+                    <td
+                      onClick={() => canEditLeaveLedger && setDetailEmp(row)}
+                      title={canEditLeaveLedger ? 'Bấm để chỉnh sửa phép năm' : undefined}
+                      className={cn(
+                        'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums',
+                        canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
+                      )}
+                    >
                       {formatNum(row.config.annualEntitlement)}
                     </td>
-                    <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums">
+                    <td
+                      onClick={() => canEditLeaveLedger && setDetailEmp(row)}
+                      title={canEditLeaveLedger ? 'Bấm để chỉnh sửa thâm niên' : undefined}
+                      className={cn(
+                        'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums',
+                        canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
+                      )}
+                    >
                       {formatNum(row.config.seniorityDays)}
                     </td>
-                    <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums text-amber-800">
+                    <td
+                      onClick={() => canEditLeaveLedger && setDetailEmp(row)}
+                      title={canEditLeaveLedger ? 'Bấm để chỉnh sửa phép tồn' : undefined}
+                      className={cn(
+                        'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums text-amber-800',
+                        canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
+                      )}
+                    >
                       {formatNum(row.config.carryOverDays)}
                     </td>
                     <td className="border-r border-zinc-300 bg-emerald-50/60 px-1.5 py-1.5 text-center font-bold text-emerald-950 tabular-nums">
                       {formatNum(row.config.totalEntitlement)}
                     </td>
 
-                    {daysArray.map((d) => {
+                    {daysArray.map((d, dIdx) => {
                       const ymd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                      const entry = row.monthDays[ymd];
-                      const showOff = entry && isOffShiftCodeClient(entry.shiftCode);
                       return (
-                        <td
-                          key={d}
-                          title={entry ? `${entry.shiftCode}${entry.note ? ` · ${entry.note}` : ''}` : ''}
-                          className={cn(
-                            'border-r border-zinc-200 px-0.5 py-1.5 text-center text-[10px] tabular-nums',
-                            showOff ? getShiftCellTone(entry.shiftCode) : 'text-zinc-300'
-                          )}
-                        >
-                          {showOff ? entry.shiftCode : entry ? '·' : ''}
+                        <td key={d} className="border-r border-zinc-200 p-0 align-middle">
+                          <LeaveLedgerCellEditor
+                            entry={row.monthDays[ymd]}
+                            canEdit={canEditLeaveLedger}
+                            rowIndex={idx}
+                            colIndex={dIdx}
+                            onNavigate={(dr, dc) => navigateCell(idx, dIdx, dr, dc)}
+                            onSave={(payload) =>
+                              cellMutation.mutate({
+                                employeeId: row.employeeId,
+                                workDate: ymd,
+                                shiftCode: payload.shiftCode,
+                                ...(payload.cellNote !== undefined ? { cellNote: payload.cellNote } : {}),
+                              })
+                            }
+                          />
                         </td>
                       );
                     })}

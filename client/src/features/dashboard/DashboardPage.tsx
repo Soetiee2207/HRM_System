@@ -137,11 +137,11 @@ export function DashboardPage() {
     <div className="flex-1 overflow-y-auto bg-zinc-50/50 pb-24 md:pb-8">
       <div className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
         {/* Greeting + Weather Banner */}
-        <section className="rounded-xl border border-emerald-800/20 bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-900 p-4 sm:p-5 text-white shadow-sm">
+        <section className="app-dashboard-banner rounded-xl border border-emerald-800/20 bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-900 p-4 sm:p-5 text-white shadow-sm">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <div className="text-lg sm:text-xl font-bold tracking-tight">
-                {greeting}, {user?.fullName}!
+                {greeting}, {user?.nickname || user?.fullName}!
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-100/90">
                 <span className="capitalize">{dateHeading || 'Hôm nay'}</span>
@@ -164,8 +164,8 @@ export function DashboardPage() {
 
             <div className="flex flex-wrap items-center gap-2.5">
               {weather && (
-                <div className="flex items-center gap-2.5 rounded-lg border border-white/15 bg-white/10 px-3 py-2 backdrop-blur-xs">
-                  <WeatherIcon className="h-6 w-6 text-amber-300 shrink-0" />
+                <div className="app-dashboard-weather flex items-center gap-2.5 rounded-lg border border-white/15 bg-white/10 px-3 py-2 backdrop-blur-xs">
+                  <WeatherIcon className="app-weather-icon h-6 w-6 text-amber-300 shrink-0" />
                   <div className="leading-tight">
                     <div className="flex items-baseline gap-1.5">
                       <span className="text-base font-bold tabular-nums">
@@ -187,7 +187,7 @@ export function DashboardPage() {
                 <Select
                   value={departmentId}
                   onChange={(e) => setDepartmentId(e.target.value)}
-                  className="h-9 w-full sm:w-44 border-white/20 bg-white/95 text-xs text-zinc-950"
+                  className="app-dashboard-select h-9 w-full sm:w-44 border-white/20 bg-white/95 text-xs text-zinc-950"
                 >
                   <option value="">Toàn công ty</option>
                   {departments.map((d) => (

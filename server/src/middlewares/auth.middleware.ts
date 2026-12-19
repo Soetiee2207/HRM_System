@@ -11,6 +11,7 @@ export interface AuthUser {
   email: string;
   fullName: string;
   nickname: string | null;
+  theme: string;
   role: Role;
   departmentId: string | null;
   departmentCode: string | null;
@@ -76,6 +77,7 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       email: user.email,
       fullName: user.fullName,
       nickname: user.nickname ?? null,
+      theme: user.theme || 'emerald',
       role: user.role,
       departmentId: user.departmentId,
       departmentCode: user.department?.code ?? null,

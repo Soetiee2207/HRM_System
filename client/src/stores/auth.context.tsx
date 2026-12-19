@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { http } from '@/api/http';
+import { applyTheme } from '@/lib/themes';
 import type { AuthUser } from '@/types';
 
 interface AuthContextValue {
@@ -43,11 +44,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await http.get('/auth/me');
       const d = res.data.data;
       setUser(d.user);
+      applyTheme(d.user?.theme);
       setServerToday(d.serverToday);
       setActiveWeekNumber(d.activeWeekNumber ?? 1);
     } catch {
       localStorage.removeItem('hrm_access_token');
       sessionStorage.removeItem('hrm_default_pwd_warn');
+      applyTheme('emerald');
       setUser(null);
     } finally {
       setIsLoading(false);
@@ -74,6 +77,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       sessionStorage.removeItem('hrm_default_pwd_warn');
     }
     setUser(d.user);
+    applyTheme(d.user?.theme);
     setServerToday(d.serverToday);
     setActiveWeekNumber(d.activeWeekNumber ?? 1);
     return d.user;
@@ -108,6 +112,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       localStorage.removeItem('hrm_access_token');
       sessionStorage.removeItem('hrm_default_pwd_warn');
       setIsDefaultPassword(false);
+      applyTheme('emerald');
       setUser(null);
     }
   };

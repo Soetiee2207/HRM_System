@@ -140,6 +140,7 @@ model User {
   passwordHash String    @map("password_hash") @db.VarChar(255)
   fullName             String    @map("full_name") @db.VarChar(150)
   nickname             String?   @map("nickname") @db.VarChar(80)
+  theme                String    @default("emerald") @map("theme") @db.VarChar(30)
   role                 Role      @default(DEPARTMENT_MANAGER)
   departmentId         String?   @map("department_id") @db.Uuid
   employeeId           String?   @unique @map("employee_id") @db.Uuid

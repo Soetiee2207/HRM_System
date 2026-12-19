@@ -1,3 +1,5 @@
+import type { ThemeKey } from '@/lib/themes';
+
 export type Role = 'ADMIN' | 'HR_MANAGER' | 'DEPARTMENT_MANAGER' | 'CADDIE';
 
 export type LeaveRequestStatus =
@@ -30,6 +32,7 @@ export interface AuthUser {
   email: string;
   fullName: string;
   nickname?: string | null;
+  theme?: ThemeKey;
   role: Role;
   departmentId: string | null;
   department: DepartmentLite | null;
@@ -50,6 +53,7 @@ export interface UserAccount {
   email: string;
   fullName: string;
   nickname?: string | null;
+  theme?: ThemeKey;
   role: Role;
   departmentId: string | null;
   department: DepartmentLite | null;
@@ -175,6 +179,7 @@ export interface UserProfileResponse {
     email: string;
     fullName: string;
     nickname: string | null;
+    theme?: ThemeKey;
     role: Role;
     isActive: boolean;
     lastLoginAt: string | null;
@@ -215,6 +220,7 @@ export interface SystemUser {
   email: string;
   fullName: string;
   nickname?: string | null;
+  theme?: ThemeKey;
   role: Role;
   departmentId: string | null;
   employeeId: string | null;

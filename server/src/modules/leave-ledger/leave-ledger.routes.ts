@@ -19,6 +19,7 @@ import {
   executePhepNamImportPlan,
 } from '../../utils/phepNamImport.util';
 import { formatDMY, formatYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
+import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -56,6 +57,13 @@ const updateConfigSchema = z.object({
 const updateNoteSchema = z.object({
   year: z.coerce.number().int().min(2024).max(2035),
   notes: z.string().trim().max(255, 'Ghi chú tối đa 255 ký tự.').nullable(),
+});
+
+const upsertLeaveCellSchema = z.object({
+  employeeId: z.string().uuid('Nhân sự không hợp lệ.'),
+  workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không đúng định dạng YYYY-MM-DD.'),
+  shiftCode: z.string().trim().max(40).optional().default(''),
+  cellNote: z.string().trim().max(255, 'Ghi chú tối đa 255 ký tự.').nullable().optional(),
 });
 
 const rolloverSchema = z.object({
@@ -457,6 +465,135 @@ router.patch(
         employeeId,
         year: body.year,
         notes: saved.notes ?? null,
+      },
+    });
+  })
+);
+
+router.put(
+  '/cell',
+  requirePermission('leave_ledger.edit', 'leave_ledger.manage'),
+  asyncHandler(async (req, res) => {
+    const body = upsertLeaveCellSchema.parse(req.body);
+    const emp = await prisma.employee.findUnique({
+      where: { id: body.employeeId },
+      include: {
+        department: {
+          include: {
+            shiftRules: true,
+          },
+        },
+      },
+    });
+    if (!emp) throw Errors.notFound('Không tìm thấy nhân sự.');
+
+    resolveScopedDepartmentId(req, emp.departmentId);
+
+    const workDateObj = parseYMD(body.workDate);
+    const trimmedCode = body.shiftCode.trim();
+
+    const existing = await prisma.dailySchedule.findUnique({
+      where: {
+        uq_employee_work_date: {
+          employeeId: emp.id,
+          workDate: workDateObj,
+        },
+      },
+    });
+
+    if (!trimmedCode) {
+      if (existing) {
+        await prisma.dailySchedule.delete({ where: { id: existing.id } });
+        await recordSystemLog({
+          req,
+          module: 'LEAVE_LEDGER',
+          action: 'DELETE_LEAVE_CELL',
+          targetType: 'DailySchedule',
+          targetId: existing.id,
+          targetLabel: `${emp.fullName} (${emp.employeeCode}) — ${body.workDate}`,
+          summary: `Xóa ô ngày ${body.workDate} (mã cũ: ${existing.shiftCode}) trên Bảng phép năm`,
+        });
+      }
+      return res.json({
+        success: true,
+        data: { deleted: true, employeeId: emp.id, workDate: body.workDate },
+      });
+    }
+
+    const deptRules: ShiftRuleInput[] = emp.department.shiftRules.map((r) => ({
+      shiftCode: r.shiftCode,
+      category: r.category,
+      countsAsWork: r.countsAsWork,
+      workDaysWeight: Number(r.workDaysWeight),
+      countsAsLunch: r.countsAsLunch,
+      countsAsDinner: r.countsAsDinner,
+      description: r.description,
+    }));
+
+    const evaluated = evaluateShift({
+      departmentCode: emp.department.code,
+      rawShiftCode: trimmedCode,
+      departmentRules: deptRules,
+      includeInLunch: emp.includeInLunch,
+      includeInDinner: emp.includeInDinner,
+      manualMealOverride: null,
+    });
+
+    const resolvedNote =
+      body.cellNote !== undefined
+        ? body.cellNote && body.cellNote.trim().length > 0
+          ? body.cellNote.trim()
+          : null
+        : existing?.cellNote ?? null;
+
+    const saved = await prisma.dailySchedule.upsert({
+      where: {
+        uq_employee_work_date: {
+          employeeId: emp.id,
+          workDate: workDateObj,
+        },
+      },
+      update: {
+        shiftCode: evaluated.normalizedCode,
+        isWorking: evaluated.isWorking,
+        workUnits: evaluated.workUnits,
+        hasLunch: evaluated.hasLunch,
+        hasDinner: evaluated.hasDinner,
+        isManualMealOverride: false,
+        cellNote: resolvedNote,
+        updatedById: req.user!.id,
+      },
+      create: {
+        employeeId: emp.id,
+        workDate: workDateObj,
+        shiftCode: evaluated.normalizedCode,
+        isWorking: evaluated.isWorking,
+        workUnits: evaluated.workUnits,
+        hasLunch: evaluated.hasLunch,
+        hasDinner: evaluated.hasDinner,
+        isManualMealOverride: false,
+        cellNote: resolvedNote,
+        updatedById: req.user!.id,
+      },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'LEAVE_LEDGER',
+      action: 'UPDATE_LEAVE_CELL',
+      targetType: 'DailySchedule',
+      targetId: saved.id,
+      targetLabel: `${emp.fullName} (${emp.employeeCode}) — ${body.workDate}`,
+      summary: `Cập nhật ô ${body.workDate} trên Bảng phép năm: ${existing?.shiftCode || 'Trống'} → ${saved.shiftCode}${resolvedNote ? ` (Ghi chú: "${resolvedNote}")` : ''}`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        employeeId: saved.employeeId,
+        workDate: body.workDate,
+        shiftCode: saved.shiftCode,
+        cellNote: saved.cellNote ?? null,
       },
     });
   })

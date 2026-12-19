@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Briefcase,
+  Check,
   CheckCircle2,
   KeyRound,
   Mail,
+  Palette,
   Save,
   ShieldCheck,
   Trash2,
@@ -13,6 +15,7 @@ import {
 import { toast } from 'sonner';
 import { getApiErrorMessage, http } from '@/api/http';
 import { getGroupedPermissionCatalog } from '@/lib/permissions';
+import { applyTheme, normalizeTheme, THEME_CATALOG, type ThemeKey } from '@/lib/themes';
 import { useAuth } from '@/stores/auth.context';
 import type {
   EmployeeStatus,
@@ -109,6 +112,28 @@ export function ProfilePage() {
       );
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const themeMutation = useMutation({
+    mutationFn: async (nextTheme: ThemeKey) => {
+      const res = await http.patch('/auth/profile', { theme: nextTheme });
+      return res.data.data as { id: string; theme: ThemeKey };
+    },
+    onMutate: async (nextTheme) => {
+      const prevTheme = normalizeTheme(profile?.account.theme);
+      applyTheme(nextTheme);
+      return { prevTheme };
+    },
+    onSuccess: async (updated) => {
+      const label = THEME_CATALOG.find((t) => t.key === updated.theme)?.label ?? updated.theme;
+      await refreshMe();
+      await queryClient.invalidateQueries({ queryKey: ['auth-profile'] });
+      toast.success(`Đã áp dụng giao diện "${label}".`);
+    },
+    onError: (err, _nextTheme, ctx) => {
+      if (ctx?.prevTheme) applyTheme(ctx.prevTheme);
+      toast.error(getApiErrorMessage(err));
+    },
   });
 
   const handleSaveNickname = (e: React.FormEvent) => {
@@ -275,6 +300,99 @@ export function ProfilePage() {
                 />
                 <InfoField label="Đăng nhập gần nhất" value={formatDateVN(account.lastLoginAt, true)} />
                 <InfoField label="Ngày tạo tài khoản" value={formatDateVN(account.createdAt, true)} />
+              </div>
+            </div>
+          </section>
+
+          {/* Block 1.5: Personalized Theme Selector */}
+          <section className="rounded-xl border border-zinc-200 bg-white shadow-2xs overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 bg-zinc-50 px-5 py-3">
+              <div className="flex items-center gap-2">
+                <Palette className="h-4 w-4 text-emerald-700" />
+                <h3 className="text-sm font-semibold text-zinc-950">Giao diện &amp; Màu sắc hệ thống</h3>
+              </div>
+              <span className="text-[11px] text-zinc-500">
+                Tự động lưu theo tài khoản của bạn mỗi khi đăng nhập
+              </span>
+            </div>
+            <div className="p-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {THEME_CATALOG.map((item) => {
+                  const activeTheme = normalizeTheme(account.theme);
+                  const isActive = activeTheme === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      disabled={themeMutation.isPending}
+                      onClick={() => {
+                        if (!isActive) themeMutation.mutate(item.key);
+                      }}
+                      className={`group rounded-lg border p-3 text-left transition-all cursor-pointer ${
+                        isActive
+                          ? 'border-emerald-600 ring-2 ring-emerald-500/25 bg-emerald-50/40'
+                          : 'border-zinc-200 bg-white hover:border-zinc-400'
+                      }`}
+                    >
+                      {/* Mini preview card */}
+                      <div
+                        className="mb-2.5 flex h-16 overflow-hidden rounded-md border"
+                        style={{
+                          backgroundColor: item.preview.pageBg,
+                          borderColor: item.preview.cardBorder,
+                        }}
+                      >
+                        <div
+                          className="w-8 shrink-0 flex flex-col gap-1 p-1.5"
+                          style={{ backgroundColor: item.preview.sidebarBg }}
+                        >
+                          <div
+                            className="h-2 w-full rounded-xs"
+                            style={{ backgroundColor: item.preview.accentBg }}
+                          />
+                          <div
+                            className="h-1.5 w-4/5 rounded-xs opacity-60"
+                            style={{ backgroundColor: item.preview.sidebarText }}
+                          />
+                          <div
+                            className="h-1.5 w-3/4 rounded-xs opacity-40"
+                            style={{ backgroundColor: item.preview.sidebarText }}
+                          />
+                        </div>
+                        <div className="flex flex-1 flex-col gap-1.5 p-1.5">
+                          <div
+                            className="h-4 w-full rounded-xs"
+                            style={{ backgroundColor: item.preview.bannerBg }}
+                          />
+                          <div className="flex flex-1 gap-1.5">
+                            <div
+                              className="flex-1 rounded-xs border"
+                              style={{
+                                backgroundColor: item.preview.cardBg,
+                                borderColor: item.preview.cardBorder,
+                              }}
+                            />
+                            <div
+                              className="w-10 rounded-xs"
+                              style={{ backgroundColor: item.preview.accentBg }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-zinc-950">{item.label}</span>
+                        {isActive && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                            <Check className="h-2.5 w-2.5" />
+                            <span>Đang dùng</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-zinc-500">{item.description}</div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </section>

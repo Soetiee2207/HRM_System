@@ -192,6 +192,7 @@ export async function createBackupSnapshot(
             email: true,
             fullName: true,
             nickname: true,
+            theme: true,
             role: true,
             departmentId: true,
             employeeId: true,

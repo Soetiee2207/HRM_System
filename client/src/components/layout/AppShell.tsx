@@ -175,21 +175,21 @@ export function AppShell() {
       {/* Desktop Emerald Sidebar */}
       <aside
         className={cn(
-          'hidden md:flex h-full flex-col border-r border-emerald-900 bg-gradient-to-b from-emerald-950 via-emerald-900 to-teal-950 text-emerald-50 transition-[width] duration-150 shrink-0 print:hidden',
+          'app-sidebar hidden md:flex h-full flex-col border-r border-emerald-900 bg-gradient-to-b from-emerald-950 via-emerald-900 to-teal-950 text-emerald-50 transition-[width] duration-150 shrink-0 print:hidden',
           collapsed ? 'w-14' : 'w-56'
         )}
       >
-        <div className="flex h-12 items-center justify-between border-b border-emerald-800/80 px-3">
+        <div className="app-sidebar-divider flex h-12 items-center justify-between border-b border-emerald-800/80 px-3">
           {!collapsed && (
             <div className="min-w-0">
-              <div className="truncate text-xs font-bold tracking-wide text-white">ĐẦM VẠC HRM</div>
-              <div className="truncate text-[11px] text-emerald-300">Ca, Phép &amp; Nhân sự</div>
+              <div className="app-sidebar-brand-title truncate text-xs font-bold tracking-wide text-white">ĐẦM VẠC HRM</div>
+              <div className="app-sidebar-brand-sub truncate text-[11px] text-emerald-300">Ca, Phép &amp; Nhân sự</div>
             </div>
           )}
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
-            className="rounded p-1.5 text-emerald-200 hover:bg-emerald-800/70 hover:text-white cursor-pointer"
+            className="app-sidebar-action rounded p-1.5 text-emerald-200 hover:bg-emerald-800/70 hover:text-white cursor-pointer"
             title={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
           >
             {collapsed ? (
@@ -212,8 +212,8 @@ export function AppShell() {
                   cn(
                     'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
                     isActive
-                      ? 'bg-emerald-500 text-white shadow-sm'
-                      : 'text-emerald-100/85 hover:bg-emerald-800/60 hover:text-white',
+                      ? 'app-sidebar-item-active bg-emerald-500 text-white shadow-sm'
+                      : 'app-sidebar-item text-emerald-100/85 hover:bg-emerald-800/60 hover:text-white',
                     collapsed && 'justify-center px-0'
                   )
                 }
@@ -235,15 +235,15 @@ export function AppShell() {
           })}
         </nav>
 
-        <div className="border-t border-emerald-800/80 p-2.5">
+        <div className="app-sidebar-divider border-t border-emerald-800/80 p-2.5">
           {canSeeHrNotifications && !collapsed && (
             <button
               type="button"
               onClick={() => navigate('/leave-approvals?tab=NOTIFICATIONS')}
-              className="mb-2 flex w-full items-center justify-between rounded-md border border-emerald-700/70 bg-emerald-900/60 px-2.5 py-1.5 text-xs text-emerald-100 hover:bg-emerald-800/80 cursor-pointer transition-colors"
+              className="app-sidebar-card mb-2 flex w-full items-center justify-between rounded-md border border-emerald-700/70 bg-emerald-900/60 px-2.5 py-1.5 text-xs text-emerald-100 hover:bg-emerald-800/80 cursor-pointer transition-colors"
             >
               <span className="flex items-center gap-1.5 truncate">
-                <Bell className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                <Bell className="app-sidebar-bell h-3.5 w-3.5 text-amber-300 shrink-0" />
                 <span className="truncate">Thông báo HCNS</span>
               </span>
               {unreadHrNotifCount > 0 && (
@@ -259,22 +259,22 @@ export function AppShell() {
               onClick={() => navigate('/profile')}
               title="Xem & chỉnh sửa thông tin cá nhân, biệt danh"
               className={cn(
-                'mb-2 w-full rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer',
+                'app-sidebar-card mb-2 w-full rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer',
                 location.pathname === '/profile'
-                  ? 'border-emerald-400 bg-emerald-700/80 shadow-xs'
+                  ? 'app-sidebar-card-active border-emerald-400 bg-emerald-700/80 shadow-xs'
                   : 'border-emerald-800/80 bg-emerald-900/50 hover:border-emerald-600 hover:bg-emerald-800/80'
               )}
             >
               <div className="flex items-center justify-between gap-1.5">
-                <div className="truncate text-xs font-semibold text-white">
+                <div className="app-sidebar-card-title truncate text-xs font-semibold text-white">
                   {user.nickname || user.fullName}
                 </div>
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-emerald-300/80" />
               </div>
               {user.nickname && (
-                <div className="truncate text-[10px] text-emerald-200/75">{user.fullName}</div>
+                <div className="app-sidebar-card-sub truncate text-[10px] text-emerald-200/75">{user.fullName}</div>
               )}
-              <div className="truncate text-[11px] text-emerald-200/80">{user.email}</div>
+              <div className="app-sidebar-card-sub truncate text-[11px] text-emerald-200/80">{user.email}</div>
               <div className="mt-1.5">{roleBadge}</div>
             </button>
           )}
@@ -285,8 +285,8 @@ export function AppShell() {
                 variant="ghost"
                 size="icon"
                 className={cn(
-                  'text-emerald-100 hover:bg-emerald-800/70 hover:text-white',
-                  location.pathname === '/profile' && 'bg-emerald-600 text-white'
+                  'app-sidebar-action text-emerald-100 hover:bg-emerald-800/70 hover:text-white',
+                  location.pathname === '/profile' && 'app-sidebar-item-active bg-emerald-600 text-white'
                 )}
                 onClick={() => navigate('/profile')}
                 title={`Thông tin cá nhân (${user?.nickname || user?.fullName || ''})`}
@@ -298,7 +298,7 @@ export function AppShell() {
               variant="ghost"
               size={collapsed ? 'icon' : 'sm'}
               className={cn(
-                'text-emerald-100 hover:bg-emerald-800/70 hover:text-white',
+                'app-sidebar-action text-emerald-100 hover:bg-emerald-800/70 hover:text-white',
                 !collapsed && 'flex-1 justify-start'
               )}
               onClick={() => setPwdOpen(true)}
@@ -310,7 +310,7 @@ export function AppShell() {
             <Button
               variant="ghost"
               size={collapsed ? 'icon' : 'sm'}
-              className="text-emerald-100 hover:bg-rose-600/80 hover:text-white"
+              className="app-sidebar-action text-emerald-100 hover:bg-rose-600/80 hover:text-white"
               onClick={handleLogout}
               title="Đăng xuất"
             >
@@ -324,7 +324,7 @@ export function AppShell() {
       {/* Main Content Workspace */}
       <main className="flex flex-1 flex-col min-w-0 overflow-hidden bg-white print:overflow-visible">
         {/* Mobile Top Header */}
-        <div className="flex md:hidden h-12 items-center justify-between border-b border-emerald-900/20 bg-emerald-950 px-3.5 text-white shrink-0 print:hidden">
+        <div className="app-mobile-header flex md:hidden h-12 items-center justify-between border-b border-emerald-900/20 bg-emerald-950 px-3.5 text-white shrink-0 print:hidden">
           <div className="flex items-center gap-2 min-w-0">
             <span className="truncate text-sm font-bold tracking-wide">ĐẦM VẠC HRM</span>
             {roleBadge}

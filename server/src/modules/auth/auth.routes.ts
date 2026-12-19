@@ -41,8 +41,11 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(6, 'Mật khẩu mới tối thiểu 6 ký tự.'),
 });
 
+const ALLOWED_THEMES = ['emerald', 'rose', 'blue', 'red', 'light', 'dark'] as const;
+
 const updateProfileSchema = z.object({
   nickname: z.string().trim().max(80, 'Biệt danh tối đa 80 ký tự.').nullable().optional(),
+  theme: z.enum(ALLOWED_THEMES).optional(),
 });
 
 const caddieCheckSchema = z.object({
@@ -178,6 +181,7 @@ router.post(
           email: user.email,
           fullName: user.fullName,
           nickname: user.nickname ?? null,
+          theme: user.theme || 'emerald',
           role: user.role,
           departmentId: user.departmentId,
           department: user.department,
@@ -213,6 +217,7 @@ router.get(
           email: user.email,
           fullName: user.fullName,
           nickname: user.nickname ?? null,
+          theme: user.theme || 'emerald',
           role: user.role,
           departmentId: user.departmentId,
           department: user.departmentId
@@ -244,6 +249,7 @@ router.get(
         email: true,
         fullName: true,
         nickname: true,
+        theme: true,
         role: true,
         isActive: true,
         useCustomPermissions: true,
@@ -297,6 +303,7 @@ router.get(
           email: dbUser.email,
           fullName: dbUser.fullName,
           nickname: dbUser.nickname ?? null,
+          theme: dbUser.theme || 'emerald',
           role: dbUser.role,
           isActive: dbUser.isActive,
           lastLoginAt: dbUser.lastLoginAt,
@@ -329,28 +336,53 @@ router.patch(
   authenticate,
   asyncHandler(async (req, res) => {
     const body = updateProfileSchema.parse(req.body);
-    const normalizedNickname =
-      body.nickname && body.nickname.trim().length > 0 ? body.nickname.trim() : null;
+    const updateData: { nickname?: string | null; theme?: string } = {};
+
+    if (body.nickname !== undefined) {
+      updateData.nickname =
+        body.nickname && body.nickname.trim().length > 0 ? body.nickname.trim() : null;
+    }
+    if (body.theme !== undefined) {
+      updateData.theme = body.theme;
+    }
 
     const updated = await prisma.user.update({
       where: { id: req.user!.id },
-      data: { nickname: normalizedNickname },
-      select: { id: true, fullName: true, nickname: true },
+      data: updateData,
+      select: { id: true, fullName: true, nickname: true, theme: true },
     });
+
+    const summaryParts: string[] = [];
+    if (body.nickname !== undefined) {
+      summaryParts.push(
+        updateData.nickname
+          ? `biệt danh → "${updateData.nickname}"`
+          : 'xóa biệt danh'
+      );
+    }
+    if (body.theme !== undefined) {
+      summaryParts.push(`theme → "${body.theme}"`);
+    }
 
     await recordSystemLog({
       req,
       module: 'AUTH',
-      action: 'UPDATE_PROFILE_NICKNAME',
+      action: body.theme !== undefined && body.nickname === undefined
+        ? 'UPDATE_PROFILE_THEME'
+        : body.nickname !== undefined && body.theme === undefined
+          ? 'UPDATE_PROFILE_NICKNAME'
+          : 'UPDATE_PROFILE',
       targetType: 'User',
       targetId: updated.id,
       targetLabel: `${updated.fullName} (${req.user!.email})`,
-      summary: normalizedNickname
-        ? `Cập nhật biệt danh thành "${normalizedNickname}"`
-        : 'Đã xóa biệt danh cá nhân',
+      summary: summaryParts.length > 0
+        ? `Cập nhật hồ sơ cá nhân: ${summaryParts.join(', ')}`
+        : 'Cập nhật hồ sơ cá nhân',
       metadata: {
         previousNickname: req.user!.nickname ?? null,
-        nickname: normalizedNickname,
+        nickname: updated.nickname ?? null,
+        previousTheme: req.user!.theme || 'emerald',
+        theme: updated.theme || 'emerald',
       },
     });
 
@@ -360,6 +392,7 @@ router.patch(
         id: updated.id,
         fullName: updated.fullName,
         nickname: updated.nickname ?? null,
+        theme: updated.theme || 'emerald',
       },
     });
   })
@@ -531,6 +564,7 @@ router.post(
           email: createdUser.email,
           fullName: createdUser.fullName,
           nickname: createdUser.nickname ?? null,
+          theme: createdUser.theme || 'emerald',
           role: createdUser.role,
           departmentId: createdUser.departmentId,
           department: emp.department,
@@ -653,6 +687,7 @@ router.post(
           email: emp.user.email,
           fullName: emp.user.fullName,
           nickname: emp.user.nickname ?? null,
+          theme: emp.user.theme || 'emerald',
           role: emp.user.role,
           departmentId: emp.user.departmentId,
           department: emp.department,

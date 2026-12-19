@@ -67,7 +67,7 @@ export function CaddieShell() {
               <CaddieNumberTag caddieNumber={user?.employee?.caddieNumber} compact />
               <EmploymentTypeBadge type={user?.employee?.employmentType} compact />
             </div>
-            <div className="truncate text-[11px] text-emerald-200">{user?.fullName}</div>
+            <div className="truncate text-[11px] text-emerald-200">{user?.nickname || user?.fullName}</div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
