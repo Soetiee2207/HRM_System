@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Download,
   Upload,
@@ -54,6 +54,11 @@ export function LeaveLedgerPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [rolloverOpen, setRolloverOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(60);
+
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [year, month, departmentId, statusFilter, empTypeFilter, search]);
 
   const { data: departments = [] } = useQuery<Department[]>({
     queryKey: ['departments-list'],
@@ -64,9 +69,13 @@ export function LeaveLedgerPage() {
     enabled: canViewAllDepts,
   });
 
-  const ledgerQueryKey = ['leave-ledger', year, month, departmentId, statusFilter, empTypeFilter, search];
-  const { data: ledger, isLoading } = useQuery<LeaveLedgerResponse>({
+  const ledgerQueryKey = useMemo(
+    () => ['leave-ledger', year, month, departmentId, statusFilter, empTypeFilter] as const,
+    [year, month, departmentId, statusFilter, empTypeFilter]
+  );
+  const { data: ledger, isLoading, isFetching } = useQuery<LeaveLedgerResponse>({
     queryKey: ledgerQueryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const res = await http.get('/leave-ledger', {
         params: {
@@ -75,7 +84,6 @@ export function LeaveLedgerPage() {
           status: statusFilter,
           ...(departmentId ? { departmentId } : {}),
           ...(empTypeFilter ? { employmentType: empTypeFilter } : {}),
-          ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
       return res.data.data;
@@ -128,11 +136,28 @@ export function LeaveLedgerPage() {
     mutationFn: async ({ employeeId, notes }: { employeeId: string; notes: string | null }) => {
       await http.patch(`/leave-ledger/note/${employeeId}`, { year, notes });
     },
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: ledgerQueryKey });
+      const previous = queryClient.getQueryData<LeaveLedgerResponse>(ledgerQueryKey);
+      if (previous) {
+        queryClient.setQueryData<LeaveLedgerResponse>(ledgerQueryKey, {
+          ...previous,
+          rows: previous.rows.map((r) =>
+            r.employeeId === vars.employeeId
+              ? { ...r, config: { ...r.config, notes: vars.notes } }
+              : r
+          ),
+        });
+      }
+      return { previous };
+    },
     onSuccess: (_data, vars) => {
       toast.success(vars.notes ? 'Đã lưu ghi chú bảng phép.' : 'Đã xóa ghi chú bảng phép.');
-      queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
     },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(ledgerQueryKey, ctx.previous);
+      toast.error(getApiErrorMessage(err));
+    },
   });
 
   const cellMutation = useMutation({
@@ -142,17 +167,58 @@ export function LeaveLedgerPage() {
       shiftCode: string;
       cellNote?: string | null;
     }) => {
-      await http.put('/leave-ledger/cell', vars);
+      const res = await http.put('/leave-ledger/cell', {
+        ...vars,
+        year,
+        month,
+      });
+      return res.data.data as { updatedRow?: LeaveLedgerRow | null };
     },
-    onSuccess: (_data, vars) => {
-      queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
-      queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
-      queryClient.invalidateQueries({ queryKey: ['timesheets'] });
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: ledgerQueryKey });
+      const previous = queryClient.getQueryData<LeaveLedgerResponse>(ledgerQueryKey);
+      if (previous) {
+        queryClient.setQueryData<LeaveLedgerResponse>(ledgerQueryKey, {
+          ...previous,
+          rows: previous.rows.map((r) => {
+            if (r.employeeId !== vars.employeeId) return r;
+            const nextDays = { ...r.monthDays };
+            if (!vars.shiftCode.trim()) {
+              delete nextDays[vars.workDate];
+            } else {
+              const prevEntry = nextDays[vars.workDate];
+              nextDays[vars.workDate] = {
+                shiftCode: vars.shiftCode.trim(),
+                note: vars.cellNote !== undefined ? vars.cellNote : prevEntry?.note ?? null,
+              };
+            }
+            return { ...r, monthDays: nextDays };
+          }),
+        });
+      }
+      return { previous };
+    },
+    onSuccess: (data, vars) => {
+      if (data?.updatedRow) {
+        const updated = data.updatedRow;
+        queryClient.setQueryData<LeaveLedgerResponse>(ledgerQueryKey, (curr) => {
+          if (!curr) return curr;
+          return {
+            ...curr,
+            rows: curr.rows.map((r) => (r.employeeId === updated.employeeId ? updated : r)),
+          };
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ['weekly-schedule'], refetchType: 'none' });
+      queryClient.invalidateQueries({ queryKey: ['timesheets'], refetchType: 'none' });
       if (!vars.shiftCode.trim()) {
         toast.success('Đã xóa ô ngày trên bảng phép.');
       }
     },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(ledgerQueryKey, ctx.previous);
+      toast.error(getApiErrorMessage(err));
+    },
   });
 
   const daysArray = useMemo(
@@ -160,19 +226,59 @@ export function LeaveLedgerPage() {
     [ledger?.daysInMonth]
   );
 
-  const rows = ledger?.rows ?? [];
-
-  const navigateCell = (rowIndex: number, colIndex: number, dRow: number, dCol: number) => {
-    const nextRow = rowIndex + dRow;
-    const nextCol = colIndex + dCol;
-    if (nextRow < 0 || nextRow >= rows.length || nextCol < 0 || nextCol >= daysArray.length) {
-      return;
-    }
-    const el = document.querySelector<HTMLButtonElement>(
-      `button[data-ll-coord="${nextRow}-${nextCol}"]`
+  const allRows = ledger?.rows ?? [];
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return allRows;
+    return allRows.filter(
+      (r) =>
+        r.fullName.toLowerCase().includes(q) ||
+        r.employeeCode.toLowerCase().includes(q) ||
+        (r.caddieNumber ?? '').toLowerCase().includes(q) ||
+        r.position.toLowerCase().includes(q)
     );
-    el?.focus();
-  };
+  }, [allRows, search]);
+
+  const visibleRows = useMemo(() => rows.slice(0, visibleCount), [rows, visibleCount]);
+  const hasMoreRows = visibleRows.length < rows.length;
+
+  const navigateCell = useCallback(
+    (rowIndex: number, colIndex: number, dRow: number, dCol: number) => {
+      const nextRow = rowIndex + dRow;
+      const nextCol = colIndex + dCol;
+      if (nextRow < 0 || nextRow >= visibleRows.length || nextCol < 0 || nextCol >= daysArray.length) {
+        return;
+      }
+      const el = document.querySelector<HTMLButtonElement>(
+        `button[data-ll-coord="${nextRow}-${nextCol}"]`
+      );
+      el?.focus();
+    },
+    [visibleRows.length, daysArray.length]
+  );
+
+  const handleSaveCell = useCallback(
+    (employeeId: string, workDate: string, payload: { shiftCode: string; cellNote?: string | null }) => {
+      cellMutation.mutate({
+        employeeId,
+        workDate,
+        shiftCode: payload.shiftCode,
+        ...(payload.cellNote !== undefined ? { cellNote: payload.cellNote } : {}),
+      });
+    },
+    [cellMutation]
+  );
+
+  const handleSaveNote = useCallback(
+    (employeeId: string, notes: string | null) => {
+      noteMutation.mutate({ employeeId, notes });
+    },
+    [noteMutation]
+  );
+
+  const handleOpenDetail = useCallback((row: LeaveLedgerRow) => {
+    setDetailEmp(row);
+  }, []);
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
@@ -302,9 +408,12 @@ export function LeaveLedgerPage() {
         <div className="flex items-center gap-1.5">
           <Info className="h-3.5 w-3.5 text-emerald-700" />
           <span>
-            Hiển thị <strong>{rows.length}</strong> nhân sự · Bấm vào tên nhân viên để xem{' '}
+            Hiển thị <strong>{visibleRows.length}</strong> / <strong>{rows.length}</strong> nhân sự · Bấm vào tên nhân viên để xem{' '}
             <strong>diễn biến 12 tháng</strong> &amp; chỉnh quỹ phép đầu năm.
           </span>
+          {isFetching && !isLoading && (
+            <Badge tone="info" className="ml-1">Đang cập nhật...</Badge>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
           <span>
@@ -320,7 +429,16 @@ export function LeaveLedgerPage() {
       </div>
 
       {/* Main Grid */}
-      <div className="flex-1 overflow-auto pb-20 md:pb-0">
+      <div
+        className="flex-1 overflow-auto pb-20 md:pb-0"
+        onScroll={(e) => {
+          if (!hasMoreRows) return;
+          const el = e.currentTarget;
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+            setVisibleCount((prev) => Math.min(prev + 60, rows.length));
+          }
+        }}
+      >
         {isLoading ? (
           <div className="py-12 text-center text-xs text-zinc-500">
             Đang tổng hợp Bảng Phép Tháng {String(month).padStart(2, '0')}/{year}...
@@ -330,6 +448,7 @@ export function LeaveLedgerPage() {
             Không có nhân sự phù hợp bộ lọc.
           </div>
         ) : (
+          <>
           <table className="w-full border-collapse text-[12px]">
             <thead className="sticky top-0 z-20 border-b border-emerald-200 bg-emerald-50 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
               <tr>
@@ -386,184 +505,46 @@ export function LeaveLedgerPage() {
             </thead>
 
             <tbody className="divide-y divide-zinc-200">
-              {rows.map((row, idx) => {
-                const sm = row.selectedMonthSummary;
-                const metrics =
-                  summaryMode === 'MONTH'
-                    ? {
-                        TN: sm.usedAnnualInMonth,
-                        PC: sm.availableEndOfMonth,
-                        NL: sm.counts.NL,
-                        NBL: sm.counts.NBL,
-                        NT: sm.counts.NT,
-                        NBT: sm.counts.NBT,
-                        NO: sm.counts.NO,
-                        NCO: sm.counts.NCO,
-                        NBH: sm.counts.NBH,
-                        NTS: sm.counts.NTS,
-                        NKL: sm.counts.NKL,
-                      }
-                    : {
-                        TN: row.ytdSummary.TN,
-                        PC: row.ytdSummary.fullYearRemaining,
-                        NL: row.ytdSummary.NL,
-                        NBL: row.ytdSummary.NBL,
-                        NT: row.ytdSummary.NT,
-                        NBT: row.ytdSummary.NBT,
-                        NO: row.ytdSummary.NO,
-                        NCO: row.ytdSummary.NCO,
-                        NBH: row.ytdSummary.NBH,
-                        NTS: row.ytdSummary.NTS,
-                        NKL: row.ytdSummary.NKL,
-                      };
-
-                return (
-                  <tr key={row.employeeId} className="hover:bg-zinc-50/70">
-                    <td className="sticky left-0 z-10 border-r border-zinc-200 bg-white px-1.5 py-1.5 text-center text-[11px] text-zinc-500 tabular-nums">
-                      {idx + 1}
-                    </td>
-                    <td className="sticky left-9 z-10 border-r border-zinc-200 bg-white px-2.5 py-1.5 whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => setDetailEmp(row)}
-                        className="font-medium text-emerald-900 hover:underline text-left cursor-pointer flex items-center gap-1"
-                        title="Xem chi tiết 12 tháng & chỉnh quỹ phép"
-                      >
-                        <span>{row.fullName}</span>
-                        <CaddieNumberTag caddieNumber={row.caddieNumber} compact />
-                        {canEditLeaveLedger && <Settings2 className="h-3 w-3 text-zinc-400" />}
-                      </button>
-                    </td>
-                    <td className="border-r border-zinc-200 px-2 py-1.5 text-center font-mono text-[11px] text-zinc-600 tabular-nums">
-                      {row.employeeCode}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center">
-                      <EmploymentTypeBadge type={row.employmentType} />
-                    </td>
-                    <td className="border-r border-zinc-200 px-2 py-1.5 text-[11px] text-zinc-600 whitespace-nowrap">
-                      {row.departmentCode}
-                    </td>
-                    <td
-                      onClick={() => canEditLeaveLedger && setDetailEmp(row)}
-                      title={canEditLeaveLedger ? 'Bấm để chỉnh sửa ngày HĐLĐ & quỹ phép' : undefined}
-                      className={cn(
-                        'border-r border-zinc-200 px-2 py-1.5 text-center text-[11px] text-zinc-500 tabular-nums',
-                        canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
-                      )}
-                    >
-                      {row.contractDate.split('-').reverse().join('/')}
-                    </td>
-                    <td
-                      onClick={() => canEditLeaveLedger && setDetailEmp(row)}
-                      title={canEditLeaveLedger ? 'Bấm để chỉnh sửa phép năm' : undefined}
-                      className={cn(
-                        'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums',
-                        canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
-                      )}
-                    >
-                      {formatNum(row.config.annualEntitlement)}
-                    </td>
-                    <td
-                      onClick={() => canEditLeaveLedger && setDetailEmp(row)}
-                      title={canEditLeaveLedger ? 'Bấm để chỉnh sửa thâm niên' : undefined}
-                      className={cn(
-                        'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums',
-                        canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
-                      )}
-                    >
-                      {formatNum(row.config.seniorityDays)}
-                    </td>
-                    <td
-                      onClick={() => canEditLeaveLedger && setDetailEmp(row)}
-                      title={canEditLeaveLedger ? 'Bấm để chỉnh sửa phép tồn' : undefined}
-                      className={cn(
-                        'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums text-amber-800',
-                        canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
-                      )}
-                    >
-                      {formatNum(row.config.carryOverDays)}
-                    </td>
-                    <td className="border-r border-zinc-300 bg-emerald-50/60 px-1.5 py-1.5 text-center font-bold text-emerald-950 tabular-nums">
-                      {formatNum(row.config.totalEntitlement)}
-                    </td>
-
-                    {daysArray.map((d, dIdx) => {
-                      const ymd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                      return (
-                        <td key={d} className="border-r border-zinc-200 p-0 align-middle">
-                          <LeaveLedgerCellEditor
-                            entry={row.monthDays[ymd]}
-                            canEdit={canEditLeaveLedger}
-                            rowIndex={idx}
-                            colIndex={dIdx}
-                            onNavigate={(dr, dc) => navigateCell(idx, dIdx, dr, dc)}
-                            onSave={(payload) =>
-                              cellMutation.mutate({
-                                employeeId: row.employeeId,
-                                workDate: ymd,
-                                shiftCode: payload.shiftCode,
-                                ...(payload.cellNote !== undefined ? { cellNote: payload.cellNote } : {}),
-                              })
-                            }
-                          />
-                        </td>
-                      );
-                    })}
-
-                    <td className="border-r border-zinc-200 bg-orange-50/40 px-1.5 py-1.5 text-center font-semibold text-orange-900 tabular-nums">
-                      {formatNum(metrics.TN)}
-                    </td>
-                    <td
-                      className={cn(
-                        'border-r border-zinc-200 px-1.5 py-1.5 text-center font-bold tabular-nums',
-                        metrics.PC < 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50/70 text-emerald-900'
-                      )}
-                      title={`Khả dụng đến T${String(month).padStart(2, '0')}: ${formatNum(sm.availableEndOfMonth)} | Còn cả năm: ${formatNum(row.ytdSummary.fullYearRemaining)}`}
-                    >
-                      {formatNum(metrics.PC)}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NL || ''}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NBL || ''}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NT || ''}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NBT || ''}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NO || ''}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NCO || ''}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NBH || ''}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NTS || ''}
-                    </td>
-                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
-                      {metrics.NKL || ''}
-                    </td>
-                    <td className="p-0 align-middle">
-                      <InlineNoteCell
-                        value={row.config.notes}
-                        canEdit={canEditLeaveLedger}
-                        placeholder="Thêm ghi chú..."
-                        onSave={(next) =>
-                          noteMutation.mutate({ employeeId: row.employeeId, notes: next })
-                        }
-                      />
-                    </td>
-                  </tr>
-                );
-              })}
+              {visibleRows.map((row, idx) => (
+                <LeaveLedgerRowItem
+                  key={row.employeeId}
+                  row={row}
+                  idx={idx}
+                  year={year}
+                  month={month}
+                  daysArray={daysArray}
+                  summaryMode={summaryMode}
+                  canEditLeaveLedger={canEditLeaveLedger}
+                  onOpenDetail={handleOpenDetail}
+                  onNavigateCell={navigateCell}
+                  onSaveCell={handleSaveCell}
+                  onSaveNote={handleSaveNote}
+                />
+              ))}
             </tbody>
           </table>
+          {hasMoreRows && (
+            <div className="flex items-center justify-center gap-3 border-t border-zinc-200 bg-zinc-50 px-4 py-3 text-xs text-zinc-600">
+              <span>
+                Đang hiển thị <strong>{visibleRows.length}</strong> / <strong>{rows.length}</strong> nhân sự
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setVisibleCount((prev) => Math.min(prev + 60, rows.length))}
+              >
+                Tải thêm 60 dòng
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setVisibleCount(rows.length)}
+              >
+                Hiện tất cả ({rows.length})
+              </Button>
+            </div>
+          )}
+          </>
         )}
       </div>
 
@@ -613,6 +594,202 @@ export function LeaveLedgerPage() {
     </div>
   );
 }
+
+const LeaveLedgerRowItem = memo(function LeaveLedgerRowItem({
+  row,
+  idx,
+  year,
+  month,
+  daysArray,
+  summaryMode,
+  canEditLeaveLedger,
+  onOpenDetail,
+  onNavigateCell,
+  onSaveCell,
+  onSaveNote,
+}: {
+  row: LeaveLedgerRow;
+  idx: number;
+  year: number;
+  month: number;
+  daysArray: number[];
+  summaryMode: 'MONTH' | 'YTD';
+  canEditLeaveLedger: boolean;
+  onOpenDetail: (row: LeaveLedgerRow) => void;
+  onNavigateCell: (rowIndex: number, colIndex: number, dRow: number, dCol: number) => void;
+  onSaveCell: (
+    employeeId: string,
+    workDate: string,
+    payload: { shiftCode: string; cellNote?: string | null }
+  ) => void;
+  onSaveNote: (employeeId: string, notes: string | null) => void;
+}) {
+  const sm = row.selectedMonthSummary;
+  const metrics =
+    summaryMode === 'MONTH'
+      ? {
+          TN: sm.usedAnnualInMonth,
+          PC: sm.availableEndOfMonth,
+          NL: sm.counts.NL,
+          NBL: sm.counts.NBL,
+          NT: sm.counts.NT,
+          NBT: sm.counts.NBT,
+          NO: sm.counts.NO,
+          NCO: sm.counts.NCO,
+          NBH: sm.counts.NBH,
+          NTS: sm.counts.NTS,
+          NKL: sm.counts.NKL,
+        }
+      : {
+          TN: row.ytdSummary.TN,
+          PC: row.ytdSummary.fullYearRemaining,
+          NL: row.ytdSummary.NL,
+          NBL: row.ytdSummary.NBL,
+          NT: row.ytdSummary.NT,
+          NBT: row.ytdSummary.NBT,
+          NO: row.ytdSummary.NO,
+          NCO: row.ytdSummary.NCO,
+          NBH: row.ytdSummary.NBH,
+          NTS: row.ytdSummary.NTS,
+          NKL: row.ytdSummary.NKL,
+        };
+
+  return (
+    <tr className="hover:bg-zinc-50/70">
+      <td className="sticky left-0 z-10 border-r border-zinc-200 bg-white px-1.5 py-1.5 text-center text-[11px] text-zinc-500 tabular-nums">
+        {idx + 1}
+      </td>
+      <td className="sticky left-9 z-10 border-r border-zinc-200 bg-white px-2.5 py-1.5 whitespace-nowrap">
+        <button
+          type="button"
+          onClick={() => onOpenDetail(row)}
+          className="font-medium text-emerald-900 hover:underline text-left cursor-pointer flex items-center gap-1"
+          title="Xem chi tiết 12 tháng & chỉnh quỹ phép"
+        >
+          <span>{row.fullName}</span>
+          <CaddieNumberTag caddieNumber={row.caddieNumber} compact />
+          {canEditLeaveLedger && <Settings2 className="h-3 w-3 text-zinc-400" />}
+        </button>
+      </td>
+      <td className="border-r border-zinc-200 px-2 py-1.5 text-center font-mono text-[11px] text-zinc-600 tabular-nums">
+        {row.employeeCode}
+      </td>
+      <td className="border-r border-zinc-200 px-1.5 py-1.5 text-center">
+        <EmploymentTypeBadge type={row.employmentType} />
+      </td>
+      <td className="border-r border-zinc-200 px-2 py-1.5 text-[11px] text-zinc-600 whitespace-nowrap">
+        {row.departmentCode}
+      </td>
+      <td
+        onClick={() => canEditLeaveLedger && onOpenDetail(row)}
+        title={canEditLeaveLedger ? 'Bấm để chỉnh sửa ngày HĐLĐ & quỹ phép' : undefined}
+        className={cn(
+          'border-r border-zinc-200 px-2 py-1.5 text-center text-[11px] text-zinc-500 tabular-nums',
+          canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
+        )}
+      >
+        {row.contractDate.split('-').reverse().join('/')}
+      </td>
+      <td
+        onClick={() => canEditLeaveLedger && onOpenDetail(row)}
+        title={canEditLeaveLedger ? 'Bấm để chỉnh sửa phép năm' : undefined}
+        className={cn(
+          'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums',
+          canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
+        )}
+      >
+        {formatNum(row.config.annualEntitlement)}
+      </td>
+      <td
+        onClick={() => canEditLeaveLedger && onOpenDetail(row)}
+        title={canEditLeaveLedger ? 'Bấm để chỉnh sửa thâm niên' : undefined}
+        className={cn(
+          'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums',
+          canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
+        )}
+      >
+        {formatNum(row.config.seniorityDays)}
+      </td>
+      <td
+        onClick={() => canEditLeaveLedger && onOpenDetail(row)}
+        title={canEditLeaveLedger ? 'Bấm để chỉnh sửa phép tồn' : undefined}
+        className={cn(
+          'border-r border-zinc-200 px-1.5 py-1.5 text-center tabular-nums text-amber-800',
+          canEditLeaveLedger && 'cursor-pointer hover:bg-emerald-50/70'
+        )}
+      >
+        {formatNum(row.config.carryOverDays)}
+      </td>
+      <td className="border-r border-zinc-300 bg-emerald-50/60 px-1.5 py-1.5 text-center font-bold text-emerald-950 tabular-nums">
+        {formatNum(row.config.totalEntitlement)}
+      </td>
+
+      {daysArray.map((d, dIdx) => {
+        const ymd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        return (
+          <td key={d} className="border-r border-zinc-200 p-0 align-middle">
+            <LeaveLedgerCellEditor
+              entry={row.monthDays[ymd]}
+              canEdit={canEditLeaveLedger}
+              rowIndex={idx}
+              colIndex={dIdx}
+              onNavigate={(dr, dc) => onNavigateCell(idx, dIdx, dr, dc)}
+              onSave={(payload) => onSaveCell(row.employeeId, ymd, payload)}
+            />
+          </td>
+        );
+      })}
+
+      <td className="border-r border-zinc-200 bg-orange-50/40 px-1.5 py-1.5 text-center font-semibold text-orange-900 tabular-nums">
+        {formatNum(metrics.TN)}
+      </td>
+      <td
+        className={cn(
+          'border-r border-zinc-200 px-1.5 py-1.5 text-center font-bold tabular-nums',
+          metrics.PC < 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50/70 text-emerald-900'
+        )}
+        title={`Khả dụng đến T${String(month).padStart(2, '0')}: ${formatNum(sm.availableEndOfMonth)} | Còn cả năm: ${formatNum(row.ytdSummary.fullYearRemaining)}`}
+      >
+        {formatNum(metrics.PC)}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NL || ''}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NBL || ''}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NT || ''}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NBT || ''}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NO || ''}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NCO || ''}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NBH || ''}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NTS || ''}
+      </td>
+      <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
+        {metrics.NKL || ''}
+      </td>
+      <td className="p-0 align-middle">
+        <InlineNoteCell
+          value={row.config.notes}
+          canEdit={canEditLeaveLedger}
+          placeholder="Thêm ghi chú..."
+          onSave={(next) => onSaveNote(row.employeeId, next)}
+        />
+      </td>
+    </tr>
+  );
+});
 
 function EmployeeLeaveDetailDrawer({
   row,

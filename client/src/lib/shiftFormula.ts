@@ -328,58 +328,49 @@ export function computeCompanyTotals(
 }
 
 /**
- * Trả về class màu pastel phẳng, tối giản theo đúng docs/05-ui-ux-design-spec.md & docs/10
- * Trong đó Ca đêm C luôn dùng nền vàng nổi bật (yellow-200) tách biệt hoàn toàn với ca B và nhóm nghỉ.
+ * Quy chuẩn màu sắc bảng:
+ * - Ngày đi làm bình thường (HC, A, B, C, AB, G, CT, 1/2HC...): nền trắng sạch.
+ * - NT, NP (và P, 1/2P): xanh lá cây tô đậm (dùng green-* để không bị đổi màu theo theme).
+ * - Các ngày phát sinh nghỉ khác: tô màu nổi bật theo từng nhóm.
  */
 export function getShiftCellTone(shiftCode: string): string {
   const code = normalizeShiftCode(shiftCode).toUpperCase();
   if (!code) return 'bg-white text-zinc-400';
-  if (code === 'C') {
-    return 'bg-yellow-300 text-yellow-950 font-bold ring-1 ring-inset ring-yellow-400/70';
+
+  if (code === 'NT' || code === 'NP' || code === 'P') {
+    return 'bg-green-600 text-white font-bold';
   }
-  if (code === 'NT') return 'bg-slate-200/75 text-slate-700 font-medium';
-  if (
-    ['NP', 'NBT', 'NBG', 'NL', 'NBL', 'P', '1/2P', 'NB', 'BL', 'L'].includes(code) ||
-    /^NB[-\s]?\d/i.test(code)
-  ) {
-    return 'bg-orange-100/90 text-orange-900 font-medium';
+  if (code === '1/2P' || code.includes('1/2P')) {
+    return 'bg-green-500 text-white font-bold';
+  }
+  if (['NL', 'NBL', 'L', 'BL'].includes(code)) {
+    return 'bg-sky-200 text-sky-950 font-semibold';
+  }
+  if (['NBT', 'NBG', 'NB'].includes(code) || /^NB[-\s]?\d/i.test(code)) {
+    return 'bg-amber-200 text-amber-950 font-semibold';
   }
   if (
     ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS', 'CĐ', 'CD'].includes(code)
   ) {
-    return 'bg-rose-100/90 text-rose-800 font-medium';
+    return 'bg-rose-200 text-rose-950 font-semibold';
   }
-  if (code === 'CT') {
-    return 'bg-cyan-100/85 text-cyan-900 font-medium';
-  }
-  if (code.startsWith('HC') || code === '1/2HC') {
-    return 'bg-white text-slate-900 font-medium';
-  }
-  if (code.startsWith('A') || code === '1/2A') {
-    return 'bg-emerald-100/90 text-emerald-900 font-medium';
-  }
-  if (code.startsWith('B')) {
-    return 'bg-sky-100/90 text-sky-900 font-medium';
-  }
-  if (code.startsWith('G')) {
-    return 'bg-violet-100/85 text-violet-900 font-medium';
-  }
-  return 'bg-white text-slate-900';
+
+  return 'bg-white text-slate-900 font-medium';
 }
 
 export const COMPANY_SHIFT_LEGEND = [
   { code: 'HC', toneCode: 'HC', desc: 'Hành chính' },
   { code: 'A / A4..A12', toneCode: 'A', desc: 'Ca sáng (3h00-5h30 + 8/8.5h hoặc theo giờ vào ca)' },
   { code: 'B / B13..B15', toneCode: 'B', desc: 'Ca chiều (11h00-19h30)' },
-  { code: 'C', toneCode: 'C', desc: 'Ca đêm (màu vàng)' },
+  { code: 'C', toneCode: 'C', desc: 'Ca đêm' },
   { code: 'AB', toneCode: 'A', desc: 'Ca từ 5h00 - Hết khách' },
   { code: 'G / G3..G5', toneCode: 'G', desc: 'Ca gãy' },
   { code: '1/2HC / 1/2A', toneCode: '1/2HC', desc: 'Đi làm nửa ca (0.5 công)' },
   { code: 'CT', toneCode: 'CT', desc: 'Đi công tác' },
-  { code: 'NT', toneCode: 'NT', desc: 'Nghỉ tuần' },
+  { code: 'NT', toneCode: 'NT', desc: 'Nghỉ tuần (xanh lá đậm)' },
   { code: 'NBT', toneCode: 'NBT', desc: 'Nghỉ bù tuần' },
   { code: 'NBG', toneCode: 'NBG', desc: 'Nghỉ bù giờ' },
-  { code: 'NP', toneCode: 'NP', desc: 'Nghỉ phép' },
+  { code: 'NP', toneCode: 'NP', desc: 'Nghỉ phép (xanh lá đậm)' },
   { code: 'NL', toneCode: 'NL', desc: 'Nghỉ lễ' },
   { code: 'NBL', toneCode: 'NBL', desc: 'Nghỉ bù lễ' },
   { code: 'NỐ', toneCode: 'NỐ', desc: 'Nghỉ ốm' },

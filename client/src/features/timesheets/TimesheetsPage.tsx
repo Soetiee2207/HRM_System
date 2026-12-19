@@ -1,8 +1,10 @@
-import { Fragment, useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Fragment, memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   Download,
   Lock,
@@ -63,6 +65,12 @@ export function TimesheetsPage() {
 
   const [legendOpen, setLegendOpen] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
+  const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
+  const [visibleCount, setVisibleCount] = useState<number>(60);
+
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [year, month, departmentId, employmentType, statusFilter, mismatchFilter, search]);
 
   const { data: departmentsList = [] } = useQuery<Department[]>({
     queryKey: ['departments-list'],
@@ -72,19 +80,23 @@ export function TimesheetsPage() {
     },
   });
 
-  const queryKey = [
-    'timesheets',
-    year,
-    month,
-    departmentId,
-    employmentType,
-    statusFilter,
-    mismatchFilter,
-    search,
-  ];
+  const queryKey = useMemo(
+    () =>
+      [
+        'timesheets',
+        year,
+        month,
+        departmentId,
+        employmentType,
+        statusFilter,
+        mismatchFilter,
+      ] as const,
+    [year, month, departmentId, employmentType, statusFilter, mismatchFilter]
+  );
 
   const { data, isLoading } = useQuery<TimesheetResponse>({
     queryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const res = await http.get('/timesheets', {
         params: {
@@ -94,7 +106,6 @@ export function TimesheetsPage() {
           ...(employmentType ? { employmentType } : {}),
           status: statusFilter,
           mismatchFilter,
-          ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
       return res.data.data;
@@ -157,19 +168,50 @@ export function TimesheetsPage() {
             };
           }),
         }));
+
+        let matchCount = 0;
+        let mismatchCount = 0;
+        let underCount = 0;
+        let overCount = 0;
+        let totalActualWorkDays = 0;
+        let totalPaidLeaveDays = 0;
+        for (const d of nextDepts) {
+          for (const emp of d.employees) {
+            if (emp.totals.mismatchStatus === 'MATCH') matchCount += 1;
+            else {
+              mismatchCount += 1;
+              if (emp.totals.mismatchStatus === 'UNDER') underCount += 1;
+              else overCount += 1;
+            }
+            totalActualWorkDays += emp.totals.actualWorkDays;
+            totalPaidLeaveDays += emp.totals.paidLeaveDays;
+          }
+        }
+
         queryClient.setQueryData<TimesheetResponse>(queryKey, {
           ...prev,
+          companySummary: {
+            ...prev.companySummary,
+            matchCount,
+            mismatchCount,
+            underCount,
+            overCount,
+            totalActualWorkDays: Math.round(totalActualWorkDays * 10) / 10,
+            totalPaidLeaveDays: Math.round(totalPaidLeaveDays * 10) / 10,
+          },
           departments: nextDepts,
         });
       }
       return { prev };
     },
+    onSuccess: (_data, vars) => {
+      if (vars.resetToSchedule) {
+        queryClient.invalidateQueries({ queryKey });
+      }
+    },
     onError: (err, _vars, ctx) => {
       if (ctx?.prev) queryClient.setQueryData(queryKey, ctx.prev);
       toast.error(getApiErrorMessage(err));
-    },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ['timesheets'] });
     },
   });
 
@@ -216,11 +258,29 @@ export function TimesheetsPage() {
         note,
       });
     },
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey });
+      const prev = queryClient.getQueryData<TimesheetResponse>(queryKey);
+      if (prev) {
+        queryClient.setQueryData<TimesheetResponse>(queryKey, {
+          ...prev,
+          departments: prev.departments.map((d) => ({
+            ...d,
+            employees: d.employees.map((emp) =>
+              emp.employeeId === vars.employeeId ? { ...emp, rowNote: vars.note } : emp
+            ),
+          })),
+        });
+      }
+      return { prev };
+    },
     onSuccess: (_d, vars) => {
       toast.success(vars.note ? 'Đã lưu ghi chú chấm công.' : 'Đã xóa ghi chú chấm công.');
-      queryClient.invalidateQueries({ queryKey: ['timesheets'] });
     },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
+    onError: (err, _vars, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(queryKey, ctx.prev);
+      toast.error(getApiErrorMessage(err));
+    },
   });
 
   const handleExport = async () => {
@@ -259,28 +319,102 @@ export function TimesheetsPage() {
   const days = period?.days ?? [];
   const isLocked = data?.lock.isLocked ?? false;
   const canEditTimesheet = hasPermission(user, 'timesheets.manage') && !isLocked;
-  const departments = data?.departments ?? [];
+  const rawDepartments = data?.departments ?? [];
+  const departments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return rawDepartments;
+    return rawDepartments
+      .map((dept) => ({
+        ...dept,
+        employees: dept.employees.filter(
+          (e) =>
+            e.fullName.toLowerCase().includes(q) ||
+            e.employeeCode.toLowerCase().includes(q) ||
+            (e.caddieNumber ?? '').toLowerCase().includes(q) ||
+            e.position.toLowerCase().includes(q) ||
+            (e.teamName ?? '').toLowerCase().includes(q)
+        ),
+      }))
+      .filter((dept) => dept.employees.length > 0);
+  }, [rawDepartments, search]);
+
+  const totalFilteredEmployees = useMemo(
+    () => departments.reduce((sum, d) => sum + d.employees.length, 0),
+    [departments]
+  );
+
+  const visibleDepartments = useMemo(() => {
+    let remaining = visibleCount;
+    const out: Array<typeof departments[number]> = [];
+    for (const d of departments) {
+      if (remaining <= 0) break;
+      if (collapsedDepts[d.departmentId]) {
+        out.push(d);
+        continue;
+      }
+      const sliced = d.employees.slice(0, remaining);
+      remaining -= sliced.length;
+      out.push({ ...d, employees: sliced, _totalInDept: d.employees.length } as typeof d);
+    }
+    return out;
+  }, [departments, visibleCount, collapsedDepts]);
+
+  const hasMoreEmployees = useMemo(() => {
+    let shown = 0;
+    for (const d of visibleDepartments) {
+      if (!collapsedDepts[d.departmentId]) shown += d.employees.length;
+    }
+    return shown < totalFilteredEmployees && departments.some((d) => !collapsedDepts[d.departmentId]);
+  }, [visibleDepartments, collapsedDepts, totalFilteredEmployees, departments]);
+
   const summary = data?.companySummary;
 
   const flatRows = useMemo(() => {
     const out: TimesheetEmployeeRow[] = [];
-    for (const d of departments) {
+    for (const d of visibleDepartments) {
+      if (collapsedDepts[d.departmentId]) continue;
       for (const e of d.employees) out.push(e);
     }
     return out;
-  }, [departments]);
+  }, [visibleDepartments, collapsedDepts]);
 
-  const navigateCell = (rowIndex: number, colIndex: number, dr: number, dc: number) => {
-    const nextRow = rowIndex + dr;
-    const nextCol = colIndex + dc;
-    if (nextRow < 0 || nextRow >= flatRows.length || nextCol < 0 || nextCol >= days.length) {
-      return;
-    }
-    const el = document.querySelector<HTMLButtonElement>(
-      `button[data-ts-coord="${nextRow}-${nextCol}"]`
-    );
-    el?.focus();
-  };
+  const navigateCell = useCallback(
+    (rowIndex: number, colIndex: number, dr: number, dc: number) => {
+      const nextRow = rowIndex + dr;
+      const nextCol = colIndex + dc;
+      if (nextRow < 0 || nextRow >= flatRows.length || nextCol < 0 || nextCol >= days.length) {
+        return;
+      }
+      const el = document.querySelector<HTMLButtonElement>(
+        `button[data-ts-coord="${nextRow}-${nextCol}"]`
+      );
+      el?.focus();
+    },
+    [flatRows.length, days.length]
+  );
+
+  const handleSaveCell = useCallback(
+    (
+      employeeId: string,
+      workDate: string,
+      payload: {
+        symbol: string;
+        sourceCode?: string | null;
+        note?: string | null;
+        resetToSchedule?: boolean;
+      }
+    ) => {
+      cellMutation.mutate({ employeeId, workDate, ...payload });
+    },
+    [cellMutation]
+  );
+
+  const handleSaveRowNote = useCallback(
+    (employeeId: string, note: string | null) => {
+      rowNoteMutation.mutate({ employeeId, note });
+    },
+    [rowNoteMutation]
+  );
 
   let rowCounter = 0;
 
@@ -507,7 +641,16 @@ export function TimesheetsPage() {
       )}
 
       {/* Main Grid */}
-      <div className="flex-1 overflow-auto pb-20 md:pb-2 print:overflow-visible">
+      <div
+        className="flex-1 overflow-auto pb-20 md:pb-2 print:overflow-visible"
+        onScroll={(e) => {
+          if (!hasMoreEmployees) return;
+          const el = e.currentTarget;
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+            setVisibleCount((prev) => Math.min(prev + 60, totalFilteredEmployees));
+          }
+        }}
+      >
         {isLoading ? (
           <div className="py-12 text-center text-xs text-zinc-500">
             Đang tổng hợp Bảng chấm công {getPeriodOptionLabel(year, month)}...
@@ -517,6 +660,7 @@ export function TimesheetsPage() {
             Không có nhân sự phù hợp với bộ lọc hiện tại.
           </div>
         ) : (
+          <>
           <table className="w-max min-w-full border-collapse text-xs">
             <thead className="sticky top-0 z-20 bg-emerald-50 text-[11px] font-semibold text-slate-800 shadow-2xs">
               <tr>
@@ -640,164 +784,86 @@ export function TimesheetsPage() {
             </thead>
 
             <tbody>
-              {departments.map((dept) => (
-                <Fragment key={dept.departmentId}>
-                  <tr className="border-t-2 border-b border-zinc-300 bg-zinc-100/90">
-                    <td
-                      colSpan={6 + days.length + 9}
-                      className="px-3 py-1.5 text-xs font-semibold text-zinc-950"
-                    >
-                      {dept.code}{' '}
-                      <span className="font-normal text-zinc-600">— {dept.name}</span>
-                      <Badge tone="neutral" className="ml-2 tabular-nums">
-                        {dept.employees.length} NV
-                      </Badge>
-                    </td>
-                  </tr>
-
-                  {dept.employees.map((emp, idx) => {
-                    const currentFlatIdx = rowCounter++;
-                    const isMismatch = emp.totals.mismatchStatus !== 'MATCH';
-
-                    return (
-                      <tr
-                        key={emp.employeeId}
-                        className={cn(
-                          'border-b border-zinc-200 transition-colors',
-                          isMismatch
-                            ? 'bg-red-50/95 hover:bg-red-100/80 border-l-4 border-l-red-600'
-                            : 'bg-white hover:bg-zinc-50/70'
-                        )}
+              {visibleDepartments.map((dept) => {
+                const isCollapsed = Boolean(collapsedDepts[dept.departmentId]);
+                const fullDeptCount =
+                  departments.find((d) => d.departmentId === dept.departmentId)?.employees.length ??
+                  dept.employees.length;
+                return (
+                  <Fragment key={dept.departmentId}>
+                    <tr className="border-t-2 border-b border-zinc-300 bg-zinc-100/90">
+                      <td
+                        colSpan={6 + days.length + 9}
+                        className="px-3 py-1.5 text-xs font-semibold text-zinc-950"
                       >
-                        <td
-                          className={cn(
-                            'sticky left-0 z-10 border-r border-zinc-200 px-1.5 py-1 text-center text-[11px] tabular-nums',
-                            isMismatch ? 'bg-red-50 text-red-900 font-semibold' : 'bg-white text-zinc-500'
-                          )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedDepts((prev) => ({
+                              ...prev,
+                              [dept.departmentId]: !prev[dept.departmentId],
+                            }))
+                          }
+                          className="flex items-center gap-1.5 text-left cursor-pointer"
                         >
-                          {idx + 1}
-                        </td>
-                        <td
-                          className={cn(
-                            'sticky left-10 z-10 border-r border-zinc-200 px-2 py-1 font-mono text-[11px] tabular-nums',
-                            isMismatch ? 'bg-red-50 text-red-900' : 'bg-white text-zinc-700'
-                          )}
-                        >
-                          {emp.employeeCode}
-                        </td>
-                        <td
-                          className={cn(
-                            'sticky left-[120px] z-10 border-r border-zinc-200 px-2.5 py-1 font-medium whitespace-nowrap',
-                            isMismatch ? 'bg-red-50 text-red-950' : 'bg-white text-zinc-950'
-                          )}
-                          title={[
-                            emp.fullName,
-                            emp.phone ? `SĐT: ${emp.phone}` : null,
-                            emp.joinDate ? `Vào làm: ${emp.joinDate}` : null,
-                            emp.contractDate ? `HĐ: ${emp.contractDate}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span>{emp.fullName}</span>
-                            <CaddieNumberTag caddieNumber={emp.caddieNumber} compact />
-                            <EmploymentTypeBadge type={emp.employmentType} compact />
-                          </div>
-                        </td>
-                        <td className="border-r border-zinc-200 px-2 py-1 text-[11px] text-zinc-700 whitespace-nowrap">
-                          {emp.departmentCode}
-                        </td>
-                        <td className="border-r border-zinc-200 px-2 py-1 text-[11px] text-zinc-600 whitespace-nowrap">
-                          {emp.position}
-                          {emp.teamName ? ` · ${emp.teamName}` : ''}
-                        </td>
-                        <td className="border-r border-zinc-200 px-2 py-1 text-center text-[11px] text-zinc-600 whitespace-nowrap">
-                          {EMP_TYPE_SHORT[emp.employmentType]}
-                        </td>
-
-                        {days.map((d, dIdx) => (
-                          <td key={d.date} className="border-r border-zinc-200 p-0 align-middle">
-                            <TimesheetCellEditor
-                              cell={emp.days[d.date]}
-                              isSunday={d.isSunday}
-                              isMismatchRow={isMismatch}
-                              canEdit={canEditTimesheet}
-                              rowIndex={currentFlatIdx}
-                              colIndex={dIdx}
-                              onNavigate={(dr, dc) => navigateCell(currentFlatIdx, dIdx, dr, dc)}
-                              onSave={(payload) =>
-                                cellMutation.mutate({
-                                  employeeId: emp.employeeId,
-                                  workDate: d.date,
-                                  ...payload,
-                                })
-                              }
-                            />
-                          </td>
-                        ))}
-
-                        <td className="border-r border-zinc-200 bg-sky-50/40 px-1.5 py-1 text-center font-medium text-sky-950 tabular-nums">
-                          {emp.totals.standardWorkDays}
-                        </td>
-                        <td className="border-r border-zinc-200 px-1.5 py-1 text-center font-medium text-zinc-800 tabular-nums">
-                          {fmtNum(emp.totals.workedDays)}
-                        </td>
-                        <td className="border-r border-zinc-200 bg-orange-50/50 px-1.5 py-1 text-center font-bold text-orange-800 tabular-nums">
-                          {fmtNum(emp.totals.paidLeaveDays)}
-                        </td>
-                        <td className="border-r border-zinc-200 px-1.5 py-1 text-center text-sky-800 tabular-nums">
-                          {fmtNum(emp.totals.holidayDays)}
-                        </td>
-                        <td className="border-r border-zinc-200 px-1.5 py-1 text-center text-slate-700 tabular-nums">
-                          {emp.totals.unpaidOffDays}
-                        </td>
-                        <td
-                          className={cn(
-                            'border-r border-zinc-200 px-1.5 py-1 text-center font-bold tabular-nums',
-                            isMismatch
-                              ? 'bg-red-200/80 text-red-950'
-                              : 'bg-emerald-50 text-emerald-950'
-                          )}
-                        >
-                          {fmtNum(emp.totals.actualWorkDays)}
-                        </td>
-                        <td
-                          className={cn(
-                            'border-r border-zinc-200 px-1.5 py-1 text-center font-bold tabular-nums',
-                            isMismatch ? 'bg-red-100 text-red-800' : 'text-emerald-700'
-                          )}
-                        >
-                          {emp.totals.variance === 0 ? (
-                            <Badge tone="success">Đủ</Badge>
-                          ) : emp.totals.variance > 0 ? (
-                            `+${fmtNum(emp.totals.variance)}`
+                          {isCollapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
                           ) : (
-                            fmtNum(emp.totals.variance)
+                            <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
                           )}
-                        </td>
-                        <td className="border-r border-zinc-200 px-1.5 py-1 text-center font-medium text-violet-800 tabular-nums">
-                          {emp.totals.overtimeHours > 0
-                            ? `${emp.totals.overtimeHours.toFixed(1)}h`
-                            : '—'}
-                        </td>
-                        <td className="p-0 align-middle">
-                          <InlineNoteCell
-                            value={emp.rowNote}
-                            canEdit={canEditTimesheet}
-                            placeholder="Thêm ghi chú..."
-                            onSave={(next) =>
-                              rowNoteMutation.mutate({ employeeId: emp.employeeId, note: next })
-                            }
+                          <span>{dept.code}</span>
+                          <span className="font-normal text-zinc-600">— {dept.name}</span>
+                          <Badge tone="neutral" className="ml-1 tabular-nums">
+                            {fullDeptCount} NV
+                          </Badge>
+                        </button>
+                      </td>
+                    </tr>
+
+                    {!isCollapsed &&
+                      dept.employees.map((emp, idx) => {
+                        const currentFlatIdx = rowCounter++;
+                        return (
+                          <TimesheetEmployeeRowItem
+                            key={emp.employeeId}
+                            emp={emp}
+                            idx={idx}
+                            flatRowIdx={currentFlatIdx}
+                            days={days}
+                            canEditTimesheet={canEditTimesheet}
+                            onNavigateCell={navigateCell}
+                            onSaveCell={handleSaveCell}
+                            onSaveRowNote={handleSaveRowNote}
                           />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </Fragment>
-              ))}
+                        );
+                      })}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
+          {hasMoreEmployees && (
+            <div className="flex items-center justify-center gap-3 border-t border-zinc-200 bg-zinc-50 px-4 py-3 text-xs text-zinc-600 print:hidden">
+              <span>
+                Đang hiển thị tối đa <strong>{visibleCount}</strong> / <strong>{totalFilteredEmployees}</strong> nhân sự
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setVisibleCount((prev) => Math.min(prev + 60, totalFilteredEmployees))}
+              >
+                Tải thêm 60 dòng
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setVisibleCount(totalFilteredEmployees)}
+              >
+                Hiện tất cả ({totalFilteredEmployees})
+              </Button>
+            </div>
+          )}
+          </>
         )}
       </div>
 
@@ -835,3 +901,156 @@ export function TimesheetsPage() {
     </div>
   );
 }
+
+const TimesheetEmployeeRowItem = memo(function TimesheetEmployeeRowItem({
+  emp,
+  idx,
+  flatRowIdx,
+  days,
+  canEditTimesheet,
+  onNavigateCell,
+  onSaveCell,
+  onSaveRowNote,
+}: {
+  emp: TimesheetEmployeeRow;
+  idx: number;
+  flatRowIdx: number;
+  days: TimesheetResponse['period']['days'];
+  canEditTimesheet: boolean;
+  onNavigateCell: (rowIndex: number, colIndex: number, dr: number, dc: number) => void;
+  onSaveCell: (
+    employeeId: string,
+    workDate: string,
+    payload: {
+      symbol: string;
+      sourceCode?: string | null;
+      note?: string | null;
+      resetToSchedule?: boolean;
+    }
+  ) => void;
+  onSaveRowNote: (employeeId: string, note: string | null) => void;
+}) {
+  const isMismatch = emp.totals.mismatchStatus !== 'MATCH';
+
+  return (
+    <tr
+      className={cn(
+        'border-b border-zinc-200 transition-colors',
+        isMismatch
+          ? 'bg-red-50/95 hover:bg-red-100/80 border-l-4 border-l-red-600'
+          : 'bg-white hover:bg-zinc-50/70'
+      )}
+    >
+      <td
+        className={cn(
+          'sticky left-0 z-10 border-r border-zinc-200 px-1.5 py-1 text-center text-[11px] tabular-nums',
+          isMismatch ? 'bg-red-50 text-red-900 font-semibold' : 'bg-white text-zinc-500'
+        )}
+      >
+        {idx + 1}
+      </td>
+      <td
+        className={cn(
+          'sticky left-10 z-10 border-r border-zinc-200 px-2 py-1 font-mono text-[11px] tabular-nums',
+          isMismatch ? 'bg-red-50 text-red-900' : 'bg-white text-zinc-700'
+        )}
+      >
+        {emp.employeeCode}
+      </td>
+      <td
+        className={cn(
+          'sticky left-[120px] z-10 border-r border-zinc-200 px-2.5 py-1 font-medium whitespace-nowrap',
+          isMismatch ? 'bg-red-50 text-red-950' : 'bg-white text-zinc-950'
+        )}
+        title={[
+          emp.fullName,
+          emp.phone ? `SĐT: ${emp.phone}` : null,
+          emp.joinDate ? `Vào làm: ${emp.joinDate}` : null,
+          emp.contractDate ? `HĐ: ${emp.contractDate}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      >
+        <div className="flex items-center gap-1.5">
+          <span>{emp.fullName}</span>
+          <CaddieNumberTag caddieNumber={emp.caddieNumber} compact />
+          <EmploymentTypeBadge type={emp.employmentType} compact />
+        </div>
+      </td>
+      <td className="border-r border-zinc-200 px-2 py-1 text-[11px] text-zinc-700 whitespace-nowrap">
+        {emp.departmentCode}
+      </td>
+      <td className="border-r border-zinc-200 px-2 py-1 text-[11px] text-zinc-600 whitespace-nowrap">
+        {emp.position}
+        {emp.teamName ? ` · ${emp.teamName}` : ''}
+      </td>
+      <td className="border-r border-zinc-200 px-2 py-1 text-center text-[11px] text-zinc-600 whitespace-nowrap">
+        {EMP_TYPE_SHORT[emp.employmentType]}
+      </td>
+
+      {days.map((d, dIdx) => (
+        <td key={d.date} className="border-r border-zinc-200 p-0 align-middle">
+          <TimesheetCellEditor
+            cell={emp.days[d.date]}
+            isSunday={d.isSunday}
+            isMismatchRow={isMismatch}
+            canEdit={canEditTimesheet}
+            rowIndex={flatRowIdx}
+            colIndex={dIdx}
+            onNavigate={(dr, dc) => onNavigateCell(flatRowIdx, dIdx, dr, dc)}
+            onSave={(payload) => onSaveCell(emp.employeeId, d.date, payload)}
+          />
+        </td>
+      ))}
+
+      <td className="border-r border-zinc-200 bg-sky-50/40 px-1.5 py-1 text-center font-medium text-sky-950 tabular-nums">
+        {emp.totals.standardWorkDays}
+      </td>
+      <td className="border-r border-zinc-200 px-1.5 py-1 text-center font-medium text-zinc-800 tabular-nums">
+        {fmtNum(emp.totals.workedDays)}
+      </td>
+      <td className="border-r border-zinc-200 bg-orange-50/50 px-1.5 py-1 text-center font-bold text-orange-800 tabular-nums">
+        {fmtNum(emp.totals.paidLeaveDays)}
+      </td>
+      <td className="border-r border-zinc-200 px-1.5 py-1 text-center text-sky-800 tabular-nums">
+        {fmtNum(emp.totals.holidayDays)}
+      </td>
+      <td className="border-r border-zinc-200 px-1.5 py-1 text-center text-slate-700 tabular-nums">
+        {emp.totals.unpaidOffDays}
+      </td>
+      <td
+        className={cn(
+          'border-r border-zinc-200 px-1.5 py-1 text-center font-bold tabular-nums',
+          isMismatch ? 'bg-red-200/80 text-red-950' : 'bg-emerald-50 text-emerald-950'
+        )}
+      >
+        {fmtNum(emp.totals.actualWorkDays)}
+      </td>
+      <td
+        className={cn(
+          'border-r border-zinc-200 px-1.5 py-1 text-center font-bold tabular-nums',
+          isMismatch ? 'bg-red-100 text-red-800' : 'text-emerald-700'
+        )}
+      >
+        {emp.totals.variance === 0 ? (
+          <Badge tone="success">Đủ</Badge>
+        ) : emp.totals.variance > 0 ? (
+          `+${fmtNum(emp.totals.variance)}`
+        ) : (
+          fmtNum(emp.totals.variance)
+        )}
+      </td>
+      <td className="border-r border-zinc-200 px-1.5 py-1 text-center font-medium text-violet-800 tabular-nums">
+        {emp.totals.overtimeHours > 0 ? `${emp.totals.overtimeHours.toFixed(1)}h` : '—'}
+      </td>
+      <td className="p-0 align-middle">
+        <InlineNoteCell
+          value={emp.rowNote}
+          canEdit={canEditTimesheet}
+          placeholder="Thêm ghi chú..."
+          onSave={(next) => onSaveRowNote(emp.employeeId, next)}
+        />
+      </td>
+    </tr>
+  );
+});

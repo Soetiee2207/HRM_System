@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronLeft,
   ChevronRight,
@@ -138,10 +138,14 @@ export function SchedulesPage() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const weeklyQueryKey = ['weekly-schedule', 2027, weekNumber, selectedDeptId, empTypeFilter, search];
+  const weeklyQueryKey = useMemo(
+    () => ['weekly-schedule', 2027, weekNumber, selectedDeptId, empTypeFilter] as const,
+    [weekNumber, selectedDeptId, empTypeFilter]
+  );
 
   const { data: scheduleData, isLoading } = useQuery<WeeklyScheduleResponse>({
     queryKey: weeklyQueryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const res = await http.get('/schedules/weekly', {
         params: {
@@ -149,7 +153,6 @@ export function SchedulesPage() {
           week: weekNumber,
           ...(selectedDeptId ? { departmentId: selectedDeptId } : {}),
           ...(empTypeFilter ? { employmentType: empTypeFilter } : {}),
-          ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
       return res.data.data;
@@ -395,7 +398,24 @@ export function SchedulesPage() {
   };
 
   const days = scheduleData?.week.days ?? [];
-  const departments = scheduleData?.departments ?? [];
+  const rawDepartments = scheduleData?.departments ?? [];
+  const departments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return rawDepartments;
+    return rawDepartments
+      .map((dept) => ({
+        ...dept,
+        employees: dept.employees.filter(
+          (e) =>
+            e.fullName.toLowerCase().includes(q) ||
+            e.employeeCode.toLowerCase().includes(q) ||
+            (e.caddieNumber ?? '').toLowerCase().includes(q) ||
+            e.position.toLowerCase().includes(q) ||
+            (e.teamName ?? '').toLowerCase().includes(q)
+        ),
+      }))
+      .filter((dept) => dept.employees.length > 0);
+  }, [rawDepartments, search]);
   const canEdit = scheduleData?.week.canEdit ?? false;
   const isPastWeek = scheduleData?.week.isPastWeek ?? false;
 
@@ -1197,151 +1217,202 @@ function DepartmentSection({
 
       {/* Employee Rows */}
       {!collapsed &&
-        dept.employees.map((emp, idx) => {
-          const empWeekWorkUnits = days.reduce((sum, d) => {
-            if (!d.inTargetYear) return sum;
-            const entry = emp.days[d.date];
-            return sum + (entry ? entry.workUnits : 0);
-          }, 0);
-
-          const offSummary = computeEmployeeWeeklyOffSummary(emp, days);
-          const offTooltip =
-            offSummary.totalOffDays > 0
-              ? `${offSummary.breakdown
-                  .map((b) => {
-                    const countText = Number.isInteger(b.count) ? b.count : b.count.toFixed(1);
-                    const desc = OFF_CODE_LABELS[b.code.toUpperCase()];
-                    return desc ? `${countText} ngày ${b.code} (${desc})` : `${countText} ngày ${b.code}`;
-                  })
-                  .join(', ')} — Công thực tế: ${empWeekWorkUnits.toFixed(1)}`
-              : `Không có ngày nghỉ trong tuần — Công thực tế: ${empWeekWorkUnits.toFixed(1)}`;
-
-          const flatRowIndex = rowStartOffset + idx;
-
-          return (
-            <tr
-              key={emp.id}
-              className="group/row border-b border-zinc-200 hover:bg-zinc-50/60"
-            >
-              <td className="sticky left-0 z-10 border-r border-zinc-200 bg-white px-2 py-1 text-center text-[11px] text-zinc-500 tabular-nums">
-                {idx + 1}
-              </td>
-              <td className="sticky left-10 z-10 border-r border-zinc-200 bg-white px-2.5 py-1 text-[13px] font-medium text-zinc-950 whitespace-nowrap">
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1 min-w-0">
-                    <span className="truncate">{emp.fullName}</span>
-                    <CaddieNumberTag caddieNumber={emp.caddieNumber} compact />
-                    <EmploymentTypeBadge type={emp.employmentType} compact />
-                  </div>
-                  {canEdit && (
-                    <QuickRowMenu
-                      employeeName={emp.fullName}
-                      shiftRules={dept.shiftRules}
-                      weekNumber={weekNumber}
-                      onFillPattern={(code) => onRowFill(emp.id, 'FILL_SHIFT_PATTERN', code)}
-                      onCopyPrevWeek={() => onRowFill(emp.id, 'COPY_PREVIOUS_WEEK')}
-                      onClearRow={() => onRowFill(emp.id, 'CLEAR_ROW')}
-                    />
-                  )}
-                </div>
-              </td>
-              <td className="border-r border-zinc-200 px-2 py-1 text-xs text-zinc-600 whitespace-nowrap">
-                {dept.code}
-              </td>
-              <td className="border-r border-zinc-200 px-2 py-1 text-xs text-zinc-600 whitespace-nowrap">
-                {emp.position}
-              </td>
-
-              {days.map((d, dIdx) => (
-                <td
-                  key={d.date}
-                  className="border-r border-zinc-200 p-0 align-middle"
-                >
-                  <ShiftCellEditor
-                    entry={emp.days[d.date]}
-                    pendingLeave={emp.pendingLeaves?.[d.date]}
-                    approvedLeave={emp.approvedLeaves?.[d.date]}
-                    overtimes={emp.overtimes?.[d.date]}
-                    shiftRules={dept.shiftRules}
-                    isAdmin={isAdmin}
-                    canEdit={canEdit}
-                    inTargetYear={d.inTargetYear}
-                    rowIndex={flatRowIndex}
-                    colIndex={dIdx}
-                    onNavigate={(dr, dc) => onNavigateCell(flatRowIndex, dIdx, dr, dc)}
-                    onSave={(payload) => onSaveCell(emp.id, d.date, payload)}
-                  />
-                </td>
-              ))}
-
-              <td className="border-r border-zinc-200 bg-emerald-50/50 px-2 py-1 text-center text-xs font-semibold text-emerald-900 tabular-nums">
-                {empWeekWorkUnits.toFixed(1)}
-              </td>
-
-              <td
-                title={offTooltip}
-                className="border-r border-zinc-200 bg-orange-50/45 px-1.5 py-0.5 text-center tabular-nums"
-              >
-                {offSummary.totalOffDays > 0 ? (
-                  <div className="flex flex-col items-center leading-tight">
-                    <span className="text-xs font-bold text-orange-700">
-                      {Number.isInteger(offSummary.totalOffDays)
-                        ? offSummary.totalOffDays
-                        : offSummary.totalOffDays.toFixed(1)}
-                    </span>
-                    <span
-                      className="max-w-[98px] truncate text-[10px] text-orange-800/80"
-                      title={offTooltip}
-                    >
-                      {offSummary.summaryText}
-                    </span>
-                  </div>
-                ) : (
-                  <span className="text-xs text-zinc-400">0</span>
-                )}
-              </td>
-
-              <td className="border-r border-zinc-200 p-0">
-                <input
-                  key={`${emp.id}-${weekNumber}-nb-${emp.weeklyMeta.compOffText}`}
-                  defaultValue={emp.weeklyMeta.compOffText}
-                  disabled={!canEdit}
-                  onBlur={(e) => {
-                    if (e.target.value !== emp.weeklyMeta.compOffText) {
-                      onSaveMeta(emp.id, { compOffText: e.target.value });
-                    }
-                  }}
-                  className="h-[34px] w-full bg-transparent px-1.5 text-center text-xs tabular-nums focus:bg-zinc-50 focus:outline-none disabled:text-zinc-400"
-                />
-              </td>
-
-              <td className="border-r border-zinc-200 p-0">
-                <input
-                  key={`${emp.id}-${weekNumber}-np-${emp.weeklyMeta.annualLeaveText}`}
-                  defaultValue={emp.weeklyMeta.annualLeaveText}
-                  disabled={!canEdit}
-                  onBlur={(e) => {
-                    if (e.target.value !== emp.weeklyMeta.annualLeaveText) {
-                      onSaveMeta(emp.id, { annualLeaveText: e.target.value });
-                    }
-                  }}
-                  className="h-[34px] w-full bg-transparent px-1.5 text-center text-xs tabular-nums focus:bg-zinc-50 focus:outline-none disabled:text-zinc-400"
-                />
-              </td>
-
-              <td className="p-0 align-middle">
-                <InlineNoteCell
-                  value={emp.weeklyMeta.note}
-                  canEdit={canEdit}
-                  placeholder="Thêm ghi chú..."
-                  className="h-[34px]"
-                  inputClassName="h-[34px]"
-                  onSave={(next) => onSaveMeta(emp.id, { note: next ?? '' })}
-                />
-              </td>
-            </tr>
-          );
-        })}
+        dept.employees.map((emp, idx) => (
+          <ScheduleEmployeeRow
+            key={emp.id}
+            emp={emp}
+            idx={idx}
+            deptCode={dept.code}
+            shiftRules={dept.shiftRules}
+            isAdmin={isAdmin}
+            weekNumber={weekNumber}
+            flatRowIndex={rowStartOffset + idx}
+            days={days}
+            canEdit={canEdit}
+            onNavigateCell={onNavigateCell}
+            onSaveCell={onSaveCell}
+            onSaveMeta={onSaveMeta}
+            onRowFill={onRowFill}
+          />
+        ))}
     </>
   );
 }
+
+const ScheduleEmployeeRow = memo(function ScheduleEmployeeRow({
+  emp,
+  idx,
+  deptCode,
+  shiftRules,
+  isAdmin,
+  weekNumber,
+  flatRowIndex,
+  days,
+  canEdit,
+  onNavigateCell,
+  onSaveCell,
+  onSaveMeta,
+  onRowFill,
+}: {
+  emp: WeeklyDepartmentGroup['employees'][number];
+  idx: number;
+  deptCode: string;
+  shiftRules: WeeklyDepartmentGroup['shiftRules'];
+  isAdmin: boolean;
+  weekNumber: number;
+  flatRowIndex: number;
+  days: WeeklyScheduleResponse['week']['days'];
+  canEdit: boolean;
+  onNavigateCell: (fromRow: number, fromCol: number, dRow: number, dCol: number) => void;
+  onSaveCell: (
+    employeeId: string,
+    workDate: string,
+    payload: {
+      shiftCode: string;
+      manualMealOverride?: { hasLunch: boolean; hasDinner: boolean } | null;
+      cellNote?: string | null;
+    }
+  ) => void;
+  onSaveMeta: (
+    employeeId: string,
+    patch: { compOffText?: string; annualLeaveText?: string; note?: string }
+  ) => void;
+  onRowFill: (
+    employeeId: string,
+    mode: 'COPY_PREVIOUS_WEEK' | 'FILL_SHIFT_PATTERN' | 'CLEAR_ROW',
+    workShiftCode?: string
+  ) => void;
+}) {
+  const empWeekWorkUnits = days.reduce((sum, d) => {
+    if (!d.inTargetYear) return sum;
+    const entry = emp.days[d.date];
+    return sum + (entry ? entry.workUnits : 0);
+  }, 0);
+
+  const offSummary = computeEmployeeWeeklyOffSummary(emp, days);
+  const offTooltip =
+    offSummary.totalOffDays > 0
+      ? `${offSummary.breakdown
+          .map((b) => {
+            const countText = Number.isInteger(b.count) ? b.count : b.count.toFixed(1);
+            const desc = OFF_CODE_LABELS[b.code.toUpperCase()];
+            return desc ? `${countText} ngày ${b.code} (${desc})` : `${countText} ngày ${b.code}`;
+          })
+          .join(', ')} — Công thực tế: ${empWeekWorkUnits.toFixed(1)}`
+      : `Không có ngày nghỉ trong tuần — Công thực tế: ${empWeekWorkUnits.toFixed(1)}`;
+
+  return (
+    <tr className="group/row border-b border-zinc-200 hover:bg-zinc-50/60">
+      <td className="sticky left-0 z-10 border-r border-zinc-200 bg-white px-2 py-1 text-center text-[11px] text-zinc-500 tabular-nums">
+        {idx + 1}
+      </td>
+      <td className="sticky left-10 z-10 border-r border-zinc-200 bg-white px-2.5 py-1 text-[13px] font-medium text-zinc-950 whitespace-nowrap">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1 min-w-0">
+            <span className="truncate">{emp.fullName}</span>
+            <CaddieNumberTag caddieNumber={emp.caddieNumber} compact />
+            <EmploymentTypeBadge type={emp.employmentType} compact />
+          </div>
+          {canEdit && (
+            <QuickRowMenu
+              employeeName={emp.fullName}
+              shiftRules={shiftRules}
+              weekNumber={weekNumber}
+              onFillPattern={(code) => onRowFill(emp.id, 'FILL_SHIFT_PATTERN', code)}
+              onCopyPrevWeek={() => onRowFill(emp.id, 'COPY_PREVIOUS_WEEK')}
+              onClearRow={() => onRowFill(emp.id, 'CLEAR_ROW')}
+            />
+          )}
+        </div>
+      </td>
+      <td className="border-r border-zinc-200 px-2 py-1 text-xs text-zinc-600 whitespace-nowrap">
+        {deptCode}
+      </td>
+      <td className="border-r border-zinc-200 px-2 py-1 text-xs text-zinc-600 whitespace-nowrap">
+        {emp.position}
+      </td>
+
+      {days.map((d, dIdx) => (
+        <td key={d.date} className="border-r border-zinc-200 p-0 align-middle">
+          <ShiftCellEditor
+            entry={emp.days[d.date]}
+            pendingLeave={emp.pendingLeaves?.[d.date]}
+            approvedLeave={emp.approvedLeaves?.[d.date]}
+            overtimes={emp.overtimes?.[d.date]}
+            shiftRules={shiftRules}
+            isAdmin={isAdmin}
+            canEdit={canEdit}
+            inTargetYear={d.inTargetYear}
+            rowIndex={flatRowIndex}
+            colIndex={dIdx}
+            onNavigate={(dr, dc) => onNavigateCell(flatRowIndex, dIdx, dr, dc)}
+            onSave={(payload) => onSaveCell(emp.id, d.date, payload)}
+          />
+        </td>
+      ))}
+
+      <td className="border-r border-zinc-200 bg-emerald-50/50 px-2 py-1 text-center text-xs font-semibold text-emerald-900 tabular-nums">
+        {empWeekWorkUnits.toFixed(1)}
+      </td>
+
+      <td
+        title={offTooltip}
+        className="border-r border-zinc-200 bg-orange-50/45 px-1.5 py-0.5 text-center tabular-nums"
+      >
+        {offSummary.totalOffDays > 0 ? (
+          <div className="flex flex-col items-center leading-tight">
+            <span className="text-xs font-bold text-orange-700">
+              {Number.isInteger(offSummary.totalOffDays)
+                ? offSummary.totalOffDays
+                : offSummary.totalOffDays.toFixed(1)}
+            </span>
+            <span className="max-w-[98px] truncate text-[10px] text-orange-800/80" title={offTooltip}>
+              {offSummary.summaryText}
+            </span>
+          </div>
+        ) : (
+          <span className="text-xs text-zinc-400">0</span>
+        )}
+      </td>
+
+      <td className="border-r border-zinc-200 p-0">
+        <input
+          key={`${emp.id}-${weekNumber}-nb-${emp.weeklyMeta.compOffText}`}
+          defaultValue={emp.weeklyMeta.compOffText}
+          disabled={!canEdit}
+          onBlur={(e) => {
+            if (e.target.value !== emp.weeklyMeta.compOffText) {
+              onSaveMeta(emp.id, { compOffText: e.target.value });
+            }
+          }}
+          className="h-[34px] w-full bg-transparent px-1.5 text-center text-xs tabular-nums focus:bg-zinc-50 focus:outline-none disabled:text-zinc-400"
+        />
+      </td>
+
+      <td className="border-r border-zinc-200 p-0">
+        <input
+          key={`${emp.id}-${weekNumber}-np-${emp.weeklyMeta.annualLeaveText}`}
+          defaultValue={emp.weeklyMeta.annualLeaveText}
+          disabled={!canEdit}
+          onBlur={(e) => {
+            if (e.target.value !== emp.weeklyMeta.annualLeaveText) {
+              onSaveMeta(emp.id, { annualLeaveText: e.target.value });
+            }
+          }}
+          className="h-[34px] w-full bg-transparent px-1.5 text-center text-xs tabular-nums focus:bg-zinc-50 focus:outline-none disabled:text-zinc-400"
+        />
+      </td>
+
+      <td className="p-0 align-middle">
+        <InlineNoteCell
+          value={emp.weeklyMeta.note}
+          canEdit={canEdit}
+          placeholder="Thêm ghi chú..."
+          className="h-[34px]"
+          inputClassName="h-[34px]"
+          onSave={(next) => onSaveMeta(emp.id, { note: next ?? '' })}
+        />
+      </td>
+    </tr>
+  );
+});

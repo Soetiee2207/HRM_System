@@ -189,7 +189,7 @@ router.get(
       actorUserId: req.user!.id,
     });
 
-    const [departments, locks, pendingLeaves, approvedLeaves, overtimeRows] = await Promise.all([
+    const [departments, locks, leaveRequests, overtimeRows] = await Promise.all([
       prisma.department.findMany({
         where: {
           isActive: true,
@@ -197,6 +197,16 @@ router.get(
         },
         include: {
           shiftRules: {
+            select: {
+              id: true,
+              shiftCode: true,
+              category: true,
+              countsAsWork: true,
+              workDaysWeight: true,
+              countsAsLunch: true,
+              countsAsDinner: true,
+              description: true,
+            },
             orderBy: [{ sortOrder: 'asc' }, { shiftCode: 'asc' }],
           },
           employees: {
@@ -226,10 +236,25 @@ router.get(
                     lte: parseYMD(week.endDate),
                   },
                 },
+                select: {
+                  workDate: true,
+                  shiftCode: true,
+                  isWorking: true,
+                  workUnits: true,
+                  hasLunch: true,
+                  hasDinner: true,
+                  isManualMealOverride: true,
+                  cellNote: true,
+                },
               },
               weeklyMetas: {
                 where: { year, weekNumber: week.weekNumber },
                 take: 1,
+                select: {
+                  compOffText: true,
+                  annualLeaveText: true,
+                  note: true,
+                },
               },
             },
             orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
@@ -248,25 +273,7 @@ router.get(
         where: {
           year,
           weekNumber: week.weekNumber,
-          status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
-          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
-        },
-        select: {
-          id: true,
-          employeeId: true,
-          workDate: true,
-          requestedShiftCode: true,
-          compOffHours: true,
-          compOffSession: true,
-          reason: true,
-          status: true,
-        },
-      }),
-      prisma.leaveRequest.findMany({
-        where: {
-          year,
-          weekNumber: week.weekNumber,
-          status: 'APPROVED',
+          status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR', 'APPROVED'] },
           ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
         },
         select: {
@@ -278,6 +285,7 @@ router.get(
           compOffHours: true,
           compOffSession: true,
           reason: true,
+          status: true,
           hrReviewedAt: true,
           hrReviewedBy: { select: { fullName: true } },
         },
@@ -314,17 +322,6 @@ router.get(
         status: string;
       }
     >();
-    for (const lr of pendingLeaves) {
-      pendingByEmpDate.set(`${lr.employeeId}_${formatYMD(lr.workDate)}`, {
-        id: lr.id,
-        requestedShiftCode: lr.requestedShiftCode,
-        compOffHours: lr.compOffHours != null ? Number(lr.compOffHours) : null,
-        compOffSession: lr.compOffSession ?? null,
-        reason: lr.reason,
-        status: lr.status,
-      });
-    }
-
     const approvedByEmpDate = new Map<
       string,
       {
@@ -338,17 +335,29 @@ router.get(
         hrReviewedByName: string | null;
       }
     >();
-    for (const lr of approvedLeaves) {
-      approvedByEmpDate.set(`${lr.employeeId}_${formatYMD(lr.workDate)}`, {
-        id: lr.id,
-        requestedShiftCode: lr.requestedShiftCode,
-        previousShiftCode: lr.previousShiftCode,
-        compOffHours: lr.compOffHours != null ? Number(lr.compOffHours) : null,
-        compOffSession: lr.compOffSession ?? null,
-        reason: lr.reason,
-        hrReviewedAt: lr.hrReviewedAt ? lr.hrReviewedAt.toISOString() : null,
-        hrReviewedByName: lr.hrReviewedBy?.fullName ?? null,
-      });
+    for (const lr of leaveRequests) {
+      const key = `${lr.employeeId}_${formatYMD(lr.workDate)}`;
+      if (lr.status === 'APPROVED') {
+        approvedByEmpDate.set(key, {
+          id: lr.id,
+          requestedShiftCode: lr.requestedShiftCode,
+          previousShiftCode: lr.previousShiftCode,
+          compOffHours: lr.compOffHours != null ? Number(lr.compOffHours) : null,
+          compOffSession: lr.compOffSession ?? null,
+          reason: lr.reason,
+          hrReviewedAt: lr.hrReviewedAt ? lr.hrReviewedAt.toISOString() : null,
+          hrReviewedByName: lr.hrReviewedBy?.fullName ?? null,
+        });
+      } else {
+        pendingByEmpDate.set(key, {
+          id: lr.id,
+          requestedShiftCode: lr.requestedShiftCode,
+          compOffHours: lr.compOffHours != null ? Number(lr.compOffHours) : null,
+          compOffSession: lr.compOffSession ?? null,
+          reason: lr.reason,
+          status: lr.status,
+        });
+      }
     }
 
     const overtimesByEmpDate = new Map<

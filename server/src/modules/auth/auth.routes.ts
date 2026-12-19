@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { prisma } from '../../config/db';
 import { env } from '../../config/env';
-import { authenticate } from '../../middlewares/auth.middleware';
+import { authenticate, invalidateAuthUserCache } from '../../middlewares/auth.middleware';
 import { isAdminOrHR } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { normalizeCaddieNumber } from '../../utils/caddieImport.util';
@@ -352,6 +352,8 @@ router.patch(
       select: { id: true, fullName: true, nickname: true, theme: true },
     });
 
+    invalidateAuthUserCache(req.user!.id);
+
     const summaryParts: string[] = [];
     if (body.nickname !== undefined) {
       summaryParts.push(
@@ -434,6 +436,8 @@ router.patch(
       where: { id: dbUser.id },
       data: { passwordHash },
     });
+
+    invalidateAuthUserCache(dbUser.id);
 
     res.json({ success: true, data: { message: 'Đổi mật khẩu thành công.' } });
   })
@@ -733,6 +737,8 @@ router.patch(
       where: { id: dbUser.id },
       data: { passwordHash },
     });
+
+    invalidateAuthUserCache(dbUser.id);
 
     res.json({ success: true, data: { message: 'Đã đổi mã PIN thành công.' } });
   })

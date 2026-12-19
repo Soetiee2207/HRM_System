@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Pencil, Search, Trash2, UserX, ArrowUp, ArrowDown, KeyRound, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
@@ -72,20 +72,39 @@ export function EmployeesPage() {
     },
   });
 
-  const { data: employees = [], isLoading } = useQuery<Employee[]>({
-    queryKey: ['employees', deptFilter, statusFilter, empTypeFilter, search],
+  const employeesQueryKey = useMemo(
+    () => ['employees', deptFilter, statusFilter, empTypeFilter] as const,
+    [deptFilter, statusFilter, empTypeFilter]
+  );
+
+  const { data: allEmployees = [], isLoading } = useQuery<Employee[]>({
+    queryKey: employeesQueryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const res = await http.get('/employees', {
         params: {
           ...(deptFilter ? { departmentId: deptFilter } : {}),
           ...(statusFilter ? { status: statusFilter } : {}),
           ...(empTypeFilter ? { employmentType: empTypeFilter } : {}),
-          ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
       return res.data.data;
     },
   });
+
+  const employees = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return allEmployees;
+    return allEmployees.filter(
+      (e) =>
+        e.fullName.toLowerCase().includes(q) ||
+        e.employeeCode.toLowerCase().includes(q) ||
+        (e.caddieNumber ?? '').toLowerCase().includes(q) ||
+        e.position.toLowerCase().includes(q) ||
+        (e.teamName ?? '').toLowerCase().includes(q) ||
+        (e.phone ?? '').toLowerCase().includes(q)
+    );
+  }, [allEmployees, search]);
 
   const resetPinMutation = useMutation({
     mutationFn: async () => {
@@ -187,11 +206,24 @@ export function EmployeesPage() {
     mutationFn: async ({ id, notes }: { id: string; notes: string | null }) => {
       await http.patch(`/employees/${id}`, { notes });
     },
+    onMutate: async (vars) => {
+      await queryClient.cancelQueries({ queryKey: employeesQueryKey });
+      const previous = queryClient.getQueryData<Employee[]>(employeesQueryKey);
+      if (previous) {
+        queryClient.setQueryData<Employee[]>(
+          employeesQueryKey,
+          previous.map((e) => (e.id === vars.id ? { ...e, notes: vars.notes } : e))
+        );
+      }
+      return { previous };
+    },
     onSuccess: (_data, vars) => {
       toast.success(vars.notes ? 'Đã lưu ghi chú nhân sự.' : 'Đã xóa ghi chú nhân sự.');
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
     },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(employeesQueryKey, ctx.previous);
+      toast.error(getApiErrorMessage(err));
+    },
   });
 
   const canReorder = Boolean(isAdminOrHR && deptFilter && !statusFilter && !search.trim());

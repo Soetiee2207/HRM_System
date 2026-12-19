@@ -123,10 +123,27 @@ async function buildTimesheetReport(params: {
               where: {
                 workDate: { gte: startDateObj, lte: endDateObj },
               },
+              select: {
+                workDate: true,
+                shiftCode: true,
+                isWorking: true,
+                workUnits: true,
+                cellNote: true,
+              },
             },
             timesheetEntries: {
               where: {
                 workDate: { gte: startDateObj, lte: endDateObj },
+              },
+              select: {
+                workDate: true,
+                symbol: true,
+                sourceCode: true,
+                workValue: true,
+                leaveValue: true,
+                holidayValue: true,
+                isManualOverride: true,
+                note: true,
               },
             },
             timesheetNotes: {
@@ -135,6 +152,9 @@ async function buildTimesheetReport(params: {
                 periodMonth: params.month,
               },
               take: 1,
+              select: {
+                note: true,
+              },
             },
           },
           orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
@@ -413,7 +433,7 @@ router.put(
       });
     }
 
-    await recordSystemLog({
+    void recordSystemLog({
       req,
       module: 'TIMESHEETS',
       action: normalizedNote ? 'UPDATE_ROW_NOTE' : 'DELETE_ROW_NOTE',
@@ -423,6 +443,8 @@ router.put(
       summary: normalizedNote
         ? `Cập nhật ghi chú bảng chấm công T${pad2(body.periodMonth)}/${body.periodYear} cho ${employee.fullName}: "${normalizedNote}"`
         : `Xóa ghi chú bảng chấm công T${pad2(body.periodMonth)}/${body.periodYear} của ${employee.fullName}`,
+    }).catch((err) => {
+      console.error('[SystemLog] background write failed:', err);
     });
 
     res.json({

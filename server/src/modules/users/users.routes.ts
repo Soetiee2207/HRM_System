@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { prisma } from '../../config/db';
-import { authenticate } from '../../middlewares/auth.middleware';
+import { authenticate, invalidateAuthUserCache } from '../../middlewares/auth.middleware';
 import { requirePermission } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
@@ -253,6 +253,8 @@ router.patch(
       },
     });
 
+    invalidateAuthUserCache(targetId);
+
     await recordSystemLog({
       req,
       module: 'USERS',
@@ -326,6 +328,8 @@ router.patch(
       },
     });
 
+    invalidateAuthUserCache(targetId);
+
     await recordSystemLog({
       req,
       module: 'USERS',
@@ -391,6 +395,8 @@ router.delete(
     if (!existing) throw Errors.notFound('Không tìm thấy tài khoản.');
 
     await prisma.user.delete({ where: { id: targetId } });
+
+    invalidateAuthUserCache(targetId);
 
     await recordSystemLog({
       req,

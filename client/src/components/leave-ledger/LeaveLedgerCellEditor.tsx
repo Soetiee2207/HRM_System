@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { getShiftCellTone, isOffShiftCodeClient } from '@/lib/shiftFormula';
@@ -34,7 +34,7 @@ const OTHER_OFF_CODES = [
   { code: 'NKL', desc: 'Nghỉ không lương' },
 ];
 
-export function LeaveLedgerCellEditor({
+export const LeaveLedgerCellEditor = memo(function LeaveLedgerCellEditor({
   entry,
   canEdit,
   rowIndex,
@@ -170,7 +170,7 @@ export function LeaveLedgerCellEditor({
         title={tooltip}
         className={cn(
           'relative flex h-[32px] w-full items-center justify-center px-0.5 text-[10px] leading-none tabular-nums transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-600',
-          showOff ? getShiftCellTone(entry.shiftCode) : 'text-zinc-300',
+          showOff ? getShiftCellTone(entry.shiftCode) : 'bg-white text-zinc-300',
           canEdit
             ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-emerald-500'
             : 'cursor-default'
@@ -214,8 +214,8 @@ export function LeaveLedgerCellEditor({
                   title={item.desc}
                   onClick={() => commit(item.code)}
                   className={cn(
-                    'rounded border border-orange-200 bg-orange-50 py-1.5 text-xs font-bold text-orange-900 hover:bg-orange-100 cursor-pointer',
-                    entry?.shiftCode === item.code && 'ring-1 ring-emerald-600'
+                    'rounded border border-green-700 bg-green-600 py-1.5 text-xs font-bold text-white hover:bg-green-700 cursor-pointer',
+                    entry?.shiftCode === item.code && 'ring-2 ring-zinc-900'
                   )}
                 >
                   {item.label}
@@ -339,4 +339,4 @@ export function LeaveLedgerCellEditor({
         )}
     </div>
   );
-}
+});

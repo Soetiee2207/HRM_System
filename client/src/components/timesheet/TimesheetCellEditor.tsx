@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { TimesheetCellData } from '@/types';
@@ -21,7 +21,7 @@ interface TimesheetCellEditorProps {
   }) => void;
 }
 
-export function TimesheetCellEditor({
+export const TimesheetCellEditor = memo(function TimesheetCellEditor({
   cell,
   isSunday,
   isMismatchRow,
@@ -184,7 +184,7 @@ export function TimesheetCellEditor({
         title={tooltip}
         className={cn(
           'relative flex h-[32px] w-full items-center justify-center px-0.5 text-[11px] leading-none transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-600',
-          getTimesheetCellTone(cell?.symbol ?? '', isSunday, isMismatchRow),
+          getTimesheetCellTone(cell?.symbol ?? '', isSunday, isMismatchRow, cell?.sourceCode),
           canEdit
             ? 'cursor-pointer hover:ring-1 hover:ring-inset hover:ring-emerald-500'
             : 'cursor-default'
@@ -230,28 +230,28 @@ export function TimesheetCellEditor({
               <button
                 type="button"
                 onClick={() => commit('+', '+')}
-                className="rounded border border-emerald-200 bg-emerald-50 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                className="rounded border border-zinc-300 bg-white py-1.5 text-xs font-bold text-slate-900 hover:bg-zinc-100 cursor-pointer"
               >
                 + (1.0)
               </button>
               <button
                 type="button"
                 onClick={() => commit('1/2', '1/2')}
-                className="rounded border border-teal-200 bg-teal-50 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                className="rounded border border-zinc-300 bg-white py-1.5 text-xs font-bold text-slate-900 hover:bg-zinc-100 cursor-pointer"
               >
                 1/2
               </button>
               <button
                 type="button"
                 onClick={() => commit('P', 'NP')}
-                className="rounded border border-orange-200 bg-orange-50 py-1.5 text-xs font-bold text-orange-900 hover:bg-orange-100 cursor-pointer"
+                className="rounded border border-green-700 bg-green-600 py-1.5 text-xs font-bold text-white hover:bg-green-700 cursor-pointer"
               >
                 P (Phép)
               </button>
               <button
                 type="button"
                 onClick={() => commit('1/2P', '1/2P')}
-                className="rounded border border-amber-200 bg-amber-50 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                className="rounded border border-green-600 bg-green-500 py-1.5 text-xs font-bold text-white hover:bg-green-600 cursor-pointer"
               >
                 1/2P
               </button>
@@ -268,7 +268,12 @@ export function TimesheetCellEditor({
                     type="button"
                     title={opt.desc}
                     onClick={() => commit('O', opt.sourceCode)}
-                    className="rounded border border-slate-200 bg-slate-100 px-1.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-200 cursor-pointer"
+                    className={cn(
+                      'rounded border px-1.5 py-1 text-[11px] font-semibold cursor-pointer',
+                      opt.sourceCode === 'NT'
+                        ? 'border-green-700 bg-green-600 text-white hover:bg-green-700'
+                        : 'border-rose-300 bg-rose-100 text-rose-900 hover:bg-rose-200'
+                    )}
                   >
                     {opt.label}
                   </button>
@@ -278,17 +283,17 @@ export function TimesheetCellEditor({
 
             <div className="grid grid-cols-4 gap-1">
               {[
-                { s: 'L', src: 'NL', desc: 'Nghỉ lễ' },
-                { s: 'BL', src: 'NBL', desc: 'Bù lễ' },
-                { s: 'BT', src: 'NBT', desc: 'Bù tuần' },
-                { s: 'B', src: 'NBG', desc: 'Bù giờ' },
+                { s: 'L', src: 'NL', desc: 'Nghỉ lễ', cls: 'border-sky-300 bg-sky-200 text-sky-950 hover:bg-sky-300' },
+                { s: 'BL', src: 'NBL', desc: 'Bù lễ', cls: 'border-sky-300 bg-sky-200 text-sky-950 hover:bg-sky-300' },
+                { s: 'BT', src: 'NBT', desc: 'Bù tuần', cls: 'border-amber-300 bg-amber-200 text-amber-950 hover:bg-amber-300' },
+                { s: 'B', src: 'NBG', desc: 'Bù giờ', cls: 'border-amber-300 bg-amber-200 text-amber-950 hover:bg-amber-300' },
               ].map((b) => (
                 <button
                   key={b.s}
                   type="button"
                   title={b.desc}
                   onClick={() => commit(b.s, b.src)}
-                  className="rounded border border-sky-200 bg-sky-50 py-1 text-[11px] font-semibold text-sky-900 hover:bg-sky-100 cursor-pointer"
+                  className={cn('rounded border py-1 text-[11px] font-semibold cursor-pointer', b.cls)}
                 >
                   {b.s}
                 </button>
@@ -373,4 +378,4 @@ export function TimesheetCellEditor({
         )}
     </div>
   );
-}
+});

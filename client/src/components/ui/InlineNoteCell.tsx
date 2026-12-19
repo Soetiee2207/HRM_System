@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -13,7 +13,7 @@ interface InlineNoteCellProps {
   onSave: (nextValue: string | null) => void;
 }
 
-export function InlineNoteCell({
+export const InlineNoteCell = memo(function InlineNoteCell({
   value,
   canEdit,
   placeholder = 'Thêm ghi chú...',
@@ -102,4 +102,4 @@ export function InlineNoteCell({
       )}
     </div>
   );
-}
+});

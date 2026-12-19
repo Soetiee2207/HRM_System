@@ -14,15 +14,15 @@ export const TIMESHEET_O_OPTIONS = [
 ] as const;
 
 export const TIMESHEET_LEGEND = [
-  { symbol: '+', label: 'Đi làm đủ ngày công (1.0 công)', tone: 'bg-emerald-100 text-emerald-900' },
-  { symbol: '1/2', label: 'Đi làm nửa ngày công (0.5 công)', tone: 'bg-teal-100 text-teal-900' },
-  { symbol: 'P', label: 'Nghỉ phép năm (1.0 phép — tính công)', tone: 'bg-orange-100 text-orange-900' },
-  { symbol: '1/2P', label: 'Làm nửa ngày + Nghỉ phép nửa ngày (0.5 công + 0.5 phép)', tone: 'bg-amber-100 text-amber-900' },
-  { symbol: 'O', label: 'Không tính công: NT / BH / Ố / CỐ / TS / KL', tone: 'bg-slate-200 text-slate-800' },
-  { symbol: 'L', label: 'Nghỉ lễ hưởng nguyên lương (1.0 công)', tone: 'bg-sky-100 text-sky-900' },
-  { symbol: 'BL', label: 'Nghỉ bù lễ', tone: 'bg-indigo-100 text-indigo-900' },
-  { symbol: 'BT', label: 'Nghỉ bù tuần', tone: 'bg-indigo-100 text-indigo-900' },
-  { symbol: 'B', label: 'Nghỉ bù giờ', tone: 'bg-indigo-100 text-indigo-900' },
+  { symbol: '+', label: 'Đi làm đủ ngày công (1.0 công)', tone: 'bg-white border border-zinc-300 text-slate-900' },
+  { symbol: '1/2', label: 'Đi làm nửa ngày công (0.5 công)', tone: 'bg-white border border-zinc-300 text-slate-900' },
+  { symbol: 'P', label: 'Nghỉ phép năm (1.0 phép — xanh lá đậm)', tone: 'bg-green-600 text-white' },
+  { symbol: '1/2P', label: 'Làm nửa ngày + Nghỉ phép nửa ngày (xanh lá đậm)', tone: 'bg-green-500 text-white' },
+  { symbol: 'O', label: 'O (NT) màu xanh lá đậm; O khác (BH/Ố/CỐ/TS/KL) màu hồng đỏ', tone: 'bg-rose-200 text-rose-950' },
+  { symbol: 'L', label: 'Nghỉ lễ hưởng nguyên lương (1.0 công)', tone: 'bg-sky-200 text-sky-950' },
+  { symbol: 'BL', label: 'Nghỉ bù lễ', tone: 'bg-sky-200 text-sky-950' },
+  { symbol: 'BT', label: 'Nghỉ bù tuần', tone: 'bg-amber-200 text-amber-950' },
+  { symbol: 'B', label: 'Nghỉ bù giờ', tone: 'bg-amber-200 text-amber-950' },
 ] as const;
 
 function round1(n: number): number {
@@ -118,20 +118,29 @@ export function computeEmployeeTimesheetTotalsClient(
   };
 }
 
-export function getTimesheetCellTone(symbol: string, isSunday: boolean, isMismatchRow: boolean): string {
+export function getTimesheetCellTone(
+  symbol: string,
+  _isSunday: boolean,
+  isMismatchRow: boolean,
+  sourceCode?: string | null
+): string {
   const s = symbol.trim().toUpperCase();
+  const src = (sourceCode ?? '').trim().toUpperCase();
+
   if (!s) {
     if (isMismatchRow) return 'text-red-400';
-    return isSunday ? 'bg-rose-50/40 text-zinc-400' : 'text-zinc-400';
+    return 'bg-white text-zinc-400';
   }
-  if (s === '+') {
-    return isMismatchRow ? 'text-emerald-900 font-semibold' : 'bg-emerald-50/60 text-emerald-900 font-semibold';
+  if (s === '+' || s === '1/2') {
+    return isMismatchRow
+      ? 'text-slate-900 font-semibold'
+      : 'bg-white text-slate-900 font-semibold';
   }
-  if (s === '1/2') return 'bg-teal-50 text-teal-900 font-semibold';
-  if (s === 'P') return 'bg-orange-100/90 text-orange-900 font-bold';
-  if (s === '1/2P') return 'bg-amber-100/90 text-amber-900 font-bold';
-  if (s === 'O') return 'bg-slate-200/80 text-slate-800 font-semibold';
-  if (s === 'L') return 'bg-sky-100 text-sky-900 font-bold';
-  if (s === 'BL' || s === 'BT' || s === 'B') return 'bg-indigo-100/80 text-indigo-900 font-semibold';
-  return 'text-zinc-800';
+  if (s === 'P') return 'bg-green-600 text-white font-bold';
+  if (s === '1/2P') return 'bg-green-500 text-white font-bold';
+  if (s === 'O' && src === 'NT') return 'bg-green-600 text-white font-bold';
+  if (s === 'O') return 'bg-rose-200 text-rose-950 font-semibold';
+  if (s === 'L' || s === 'BL') return 'bg-sky-200 text-sky-950 font-bold';
+  if (s === 'BT' || s === 'B') return 'bg-amber-200 text-amber-950 font-semibold';
+  return isMismatchRow ? 'text-zinc-800' : 'bg-white text-zinc-800';
 }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { ApprovedLeaveCell, DailyEntry, OvertimeCell, PendingLeaveCell, ShiftRule } from '@/types';
@@ -24,7 +24,7 @@ interface ShiftCellEditorProps {
   }) => void;
 }
 
-export function ShiftCellEditor({
+export const ShiftCellEditor = memo(function ShiftCellEditor({
   entry,
   pendingLeave,
   approvedLeave,
@@ -585,4 +585,4 @@ export function ShiftCellEditor({
         )}
     </div>
   );
-}
+});

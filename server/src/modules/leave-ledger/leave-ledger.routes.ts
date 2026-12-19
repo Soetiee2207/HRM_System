@@ -64,6 +64,8 @@ const upsertLeaveCellSchema = z.object({
   workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không đúng định dạng YYYY-MM-DD.'),
   shiftCode: z.string().trim().max(40).optional().default(''),
   cellNote: z.string().trim().max(255, 'Ghi chú tối đa 255 ký tự.').nullable().optional(),
+  year: z.coerce.number().int().min(2024).max(2035).optional(),
+  month: z.coerce.number().int().min(1).max(12).optional(),
 });
 
 const rolloverSchema = z.object({
@@ -75,6 +77,7 @@ async function buildLeaveLedgerRows(params: {
   year: number;
   month: number;
   departmentId?: string;
+  employeeId?: string;
   status?: string;
   employmentType?: string;
   search?: string;
@@ -89,9 +92,13 @@ async function buildLeaveLedgerRows(params: {
 
   const yearStart = parseYMD(`${params.year}-01-01`);
   const yearEnd = parseYMD(`${params.year}-12-31`);
+  const daysInMonth = new Date(Date.UTC(params.year, params.month, 0)).getUTCDate();
+  const monthStart = parseYMD(`${params.year}-${pad2(params.month)}-01`);
+  const monthEnd = parseYMD(`${params.year}-${pad2(params.month)}-${pad2(daysInMonth)}`);
 
   const employees = await prisma.employee.findMany({
     where: {
+      ...(params.employeeId ? { id: params.employeeId } : {}),
       ...(params.departmentId ? { departmentId: params.departmentId } : {}),
       ...(params.status && Object.values(EmployeeStatus).includes(params.status as EmployeeStatus)
         ? { status: params.status as EmployeeStatus }
@@ -111,15 +118,41 @@ async function buildLeaveLedgerRows(params: {
           }
         : {}),
     },
-    include: {
+    select: {
+      id: true,
+      employeeCode: true,
+      caddieNumber: true,
+      fullName: true,
+      position: true,
+      employmentType: true,
+      status: true,
+      joinDate: true,
+      contractDate: true,
       department: { select: { id: true, code: true, name: true, sortOrder: true } },
       annualLeaveConfigs: {
         where: { year: params.year },
         take: 1,
+        select: {
+          annualEntitlement: true,
+          seniorityDaysOverride: true,
+          carryOverDays: true,
+          carryOverExpiryDate: true,
+          notes: true,
+        },
       },
       schedules: {
         where: {
           workDate: { gte: yearStart, lte: yearEnd },
+          OR: [
+            { workDate: { gte: monthStart, lte: monthEnd } },
+            { isWorking: false },
+            { shiftCode: { contains: '1/2P', mode: 'insensitive' } },
+          ],
+        },
+        select: {
+          workDate: true,
+          shiftCode: true,
+          cellNote: true,
         },
         orderBy: { workDate: 'asc' },
       },
@@ -221,7 +254,6 @@ async function buildLeaveLedgerRows(params: {
     };
   });
 
-  const daysInMonth = new Date(Date.UTC(params.year, params.month, 0)).getUTCDate();
   return {
     year: params.year,
     month: params.month,
@@ -447,7 +479,7 @@ router.patch(
       },
     });
 
-    await recordSystemLog({
+    void recordSystemLog({
       req,
       module: 'LEAVE_LEDGER',
       action: normalizedNote ? 'UPDATE_LEAVE_NOTE' : 'DELETE_LEAVE_NOTE',
@@ -457,6 +489,8 @@ router.patch(
       summary: normalizedNote
         ? `Cập nhật ghi chú bảng phép năm ${body.year} cho ${emp.fullName}: "${normalizedNote}"`
         : `Xóa ghi chú bảng phép năm ${body.year} của ${emp.fullName}`,
+    }).catch((err) => {
+      console.error('[SystemLog] background write failed:', err);
     });
 
     res.json({
@@ -501,10 +535,13 @@ router.put(
       },
     });
 
+    const targetYear = body.year ?? Number(body.workDate.slice(0, 4));
+    const targetMonth = body.month ?? Number(body.workDate.slice(5, 7));
+
     if (!trimmedCode) {
       if (existing) {
         await prisma.dailySchedule.delete({ where: { id: existing.id } });
-        await recordSystemLog({
+        void recordSystemLog({
           req,
           module: 'LEAVE_LEDGER',
           action: 'DELETE_LEAVE_CELL',
@@ -512,11 +549,21 @@ router.put(
           targetId: existing.id,
           targetLabel: `${emp.fullName} (${emp.employeeCode}) — ${body.workDate}`,
           summary: `Xóa ô ngày ${body.workDate} (mã cũ: ${existing.shiftCode}) trên Bảng phép năm`,
+        }).catch((err) => {
+          console.error('[SystemLog] background write failed:', err);
         });
       }
+      const single = await buildLeaveLedgerRows({
+        year: targetYear,
+        month: targetMonth,
+        employeeId: emp.id,
+      });
+      const updatedRow = single.rows[0]
+        ? (({ _fullCalc, ...rest }) => rest)(single.rows[0])
+        : null;
       return res.json({
         success: true,
-        data: { deleted: true, employeeId: emp.id, workDate: body.workDate },
+        data: { deleted: true, employeeId: emp.id, workDate: body.workDate, updatedRow },
       });
     }
 
@@ -577,7 +624,7 @@ router.put(
       },
     });
 
-    await recordSystemLog({
+    void recordSystemLog({
       req,
       module: 'LEAVE_LEDGER',
       action: 'UPDATE_LEAVE_CELL',
@@ -585,7 +632,18 @@ router.put(
       targetId: saved.id,
       targetLabel: `${emp.fullName} (${emp.employeeCode}) — ${body.workDate}`,
       summary: `Cập nhật ô ${body.workDate} trên Bảng phép năm: ${existing?.shiftCode || 'Trống'} → ${saved.shiftCode}${resolvedNote ? ` (Ghi chú: "${resolvedNote}")` : ''}`,
+    }).catch((err) => {
+      console.error('[SystemLog] background write failed:', err);
     });
+
+    const single = await buildLeaveLedgerRows({
+      year: targetYear,
+      month: targetMonth,
+      employeeId: emp.id,
+    });
+    const updatedRow = single.rows[0]
+      ? (({ _fullCalc, ...rest }) => rest)(single.rows[0])
+      : null;
 
     res.json({
       success: true,
@@ -594,6 +652,7 @@ router.put(
         workDate: body.workDate,
         shiftCode: saved.shiftCode,
         cellNote: saved.cellNote ?? null,
+        updatedRow,
       },
     });
   })

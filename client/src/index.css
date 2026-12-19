@@ -409,6 +409,28 @@
   color: #c4b5fd !important;
 }
 
+/* Keep leave cell colors crisp and high-contrast on Dark Mode */
+:root[data-theme="dark"] .bg-green-600 {
+  background-color: #16a34a !important;
+  color: #ffffff !important;
+}
+:root[data-theme="dark"] .bg-green-500 {
+  background-color: #22c55e !important;
+  color: #ffffff !important;
+}
+:root[data-theme="dark"] .bg-sky-200 {
+  background-color: #0284c7 !important;
+  color: #f0f9ff !important;
+}
+:root[data-theme="dark"] .bg-amber-200.text-amber-950 {
+  background-color: #d97706 !important;
+  color: #ffffff !important;
+}
+:root[data-theme="dark"] .bg-rose-200 {
+  background-color: #e11d48 !important;
+  color: #fff1f2 !important;
+}
+
 /* Form controls */
 :root[data-theme="dark"] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
 :root[data-theme="dark"] select,
