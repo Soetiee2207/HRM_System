@@ -53,6 +53,11 @@ const updateConfigSchema = z.object({
   notes: z.string().max(255).nullable().optional(),
 });
 
+const updateNoteSchema = z.object({
+  year: z.coerce.number().int().min(2024).max(2035),
+  notes: z.string().trim().max(255, 'Ghi chú tối đa 255 ký tự.').nullable(),
+});
+
 const rolloverSchema = z.object({
   fromYear: z.coerce.number().int().min(2024).max(2034),
   toYear: z.coerce.number().int().min(2025).max(2035),
@@ -318,13 +323,15 @@ router.get(
 
 router.put(
   '/config/:employeeId',
-  requirePermission('leave_ledger.manage'),
+  requirePermission('leave_ledger.edit', 'leave_ledger.manage'),
   asyncHandler(async (req, res) => {
     const employeeId = String(req.params.employeeId);
     const body = updateConfigSchema.parse(req.body);
 
     const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
     if (!emp) throw Errors.notFound('Không tìm thấy nhân sự.');
+
+    resolveScopedDepartmentId(req, emp.departmentId);
 
     const saved = await prisma.$transaction(async (tx) => {
       if (body.contractDate !== undefined) {
@@ -395,6 +402,61 @@ router.put(
           saved.seniorityDaysOverride !== null ? Number(saved.seniorityDaysOverride) : null,
         carryOverDays: Number(saved.carryOverDays),
         carryOverExpiryDate: formatYMD(saved.carryOverExpiryDate),
+      },
+    });
+  })
+);
+
+router.patch(
+  '/note/:employeeId',
+  requirePermission('leave_ledger.edit', 'leave_ledger.manage'),
+  asyncHandler(async (req, res) => {
+    const employeeId = String(req.params.employeeId);
+    const body = updateNoteSchema.parse(req.body);
+
+    const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
+    if (!emp) throw Errors.notFound('Không tìm thấy nhân sự.');
+
+    resolveScopedDepartmentId(req, emp.departmentId);
+
+    const normalizedNote = body.notes && body.notes.trim().length > 0 ? body.notes.trim() : null;
+    const saved = await prisma.employeeAnnualLeaveConfig.upsert({
+      where: {
+        uq_employee_leave_year: { employeeId, year: body.year },
+      },
+      update: {
+        notes: normalizedNote,
+        updatedById: req.user!.id,
+      },
+      create: {
+        employeeId,
+        year: body.year,
+        annualEntitlement: 12,
+        carryOverDays: 0,
+        carryOverExpiryDate: buildDefaultCarryOverExpiry(body.year),
+        notes: normalizedNote,
+        updatedById: req.user!.id,
+      },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'LEAVE_LEDGER',
+      action: normalizedNote ? 'UPDATE_LEAVE_NOTE' : 'DELETE_LEAVE_NOTE',
+      targetType: 'Employee',
+      targetId: employeeId,
+      targetLabel: `${emp.fullName} (${emp.employeeCode}) — ${body.year}`,
+      summary: normalizedNote
+        ? `Cập nhật ghi chú bảng phép năm ${body.year} cho ${emp.fullName}: "${normalizedNote}"`
+        : `Xóa ghi chú bảng phép năm ${body.year} của ${emp.fullName}`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        employeeId,
+        year: body.year,
+        notes: saved.notes ?? null,
       },
     });
   })
@@ -591,6 +653,7 @@ router.get(
       'NBH',
       'NTS',
       'NKL',
+      'GHI CHÚ',
     ];
     const allHeaders = [...fixedHeaders, ...dayHeaders, ...summaryHeaders];
 
@@ -625,6 +688,7 @@ router.get(
       if (idx === 4) return { width: 12 };
       if (idx >= 5 && idx <= 8) return { width: 10 };
       if (idx >= 9 && idx < 9 + data.daysInMonth) return { width: 5.5 };
+      if (idx === allHeaders.length - 1) return { width: 24 };
       return { width: 8 };
     });
 
@@ -663,7 +727,8 @@ router.get(
         sm.counts.NCO,
         sm.counts.NBH,
         sm.counts.NTS,
-        sm.counts.NKL
+        sm.counts.NKL,
+        row.config.notes ?? ''
       );
 
       vals.forEach((v, cIdx) => {
@@ -672,7 +737,7 @@ router.get(
         cell.font = { name: 'Arial', size: 9, bold: cIdx === 8 || cIdx === 9 + data.daysInMonth + 1 };
         cell.border = border;
         cell.alignment = {
-          horizontal: cIdx === 2 ? 'left' : 'center',
+          horizontal: cIdx === 2 || cIdx === allHeaders.length - 1 ? 'left' : 'center',
           vertical: 'middle',
         };
       });

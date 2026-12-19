@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage, http } from '@/api/http';
+import { hasPermission } from '@/lib/permissions';
+import { useAuth } from '@/stores/auth.context';
 import type {
   Department,
   EmploymentType,
@@ -25,6 +27,7 @@ import {
   evaluateManualTimesheetSymbolClient,
 } from '@/lib/timesheetFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
+import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { TimesheetCellEditor } from '@/components/timesheet/TimesheetCellEditor';
 import { cn } from '@/lib/utils';
@@ -47,6 +50,7 @@ function getPeriodOptionLabel(year: number, month: number): string {
 }
 
 export function TimesheetsPage() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
 
   const [year] = useState<number>(2027);
@@ -203,6 +207,22 @@ export function TimesheetsPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
+  const rowNoteMutation = useMutation({
+    mutationFn: async ({ employeeId, note }: { employeeId: string; note: string | null }) => {
+      await http.put('/timesheets/row-note', {
+        employeeId,
+        periodYear: year,
+        periodMonth: month,
+        note,
+      });
+    },
+    onSuccess: (_d, vars) => {
+      toast.success(vars.note ? 'Đã lưu ghi chú chấm công.' : 'Đã xóa ghi chú chấm công.');
+      queryClient.invalidateQueries({ queryKey: ['timesheets'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   const handleExport = async () => {
     setExporting(true);
     try {
@@ -238,6 +258,7 @@ export function TimesheetsPage() {
   const period = data?.period;
   const days = period?.days ?? [];
   const isLocked = data?.lock.isLocked ?? false;
+  const canEditTimesheet = hasPermission(user, 'timesheets.manage') && !isLocked;
   const departments = data?.departments ?? [];
   const summary = data?.companySummary;
 
@@ -592,9 +613,15 @@ export function TimesheetsPage() {
                 </th>
                 <th
                   rowSpan={2}
-                  className="w-16 border-b border-zinc-300 bg-violet-50 px-1.5 py-2 text-center text-violet-950"
+                  className="w-16 border-r border-b border-zinc-300 bg-violet-50 px-1.5 py-2 text-center text-violet-950"
                 >
                   Tăng ca (h)
+                </th>
+                <th
+                  rowSpan={2}
+                  className="min-w-[160px] border-b border-zinc-300 bg-emerald-50 px-2 py-2 text-left text-slate-800"
+                >
+                  Ghi chú
                 </th>
               </tr>
               <tr>
@@ -617,7 +644,7 @@ export function TimesheetsPage() {
                 <Fragment key={dept.departmentId}>
                   <tr className="border-t-2 border-b border-zinc-300 bg-zinc-100/90">
                     <td
-                      colSpan={6 + days.length + 8}
+                      colSpan={6 + days.length + 9}
                       className="px-3 py-1.5 text-xs font-semibold text-zinc-950"
                     >
                       {dept.code}{' '}
@@ -695,7 +722,7 @@ export function TimesheetsPage() {
                               cell={emp.days[d.date]}
                               isSunday={d.isSunday}
                               isMismatchRow={isMismatch}
-                              canEdit={!isLocked}
+                              canEdit={canEditTimesheet}
                               rowIndex={currentFlatIdx}
                               colIndex={dIdx}
                               onNavigate={(dr, dc) => navigateCell(currentFlatIdx, dIdx, dr, dc)}
@@ -749,10 +776,20 @@ export function TimesheetsPage() {
                             fmtNum(emp.totals.variance)
                           )}
                         </td>
-                        <td className="px-1.5 py-1 text-center font-medium text-violet-800 tabular-nums">
+                        <td className="border-r border-zinc-200 px-1.5 py-1 text-center font-medium text-violet-800 tabular-nums">
                           {emp.totals.overtimeHours > 0
                             ? `${emp.totals.overtimeHours.toFixed(1)}h`
                             : '—'}
+                        </td>
+                        <td className="p-0 align-middle">
+                          <InlineNoteCell
+                            value={emp.rowNote}
+                            canEdit={canEditTimesheet}
+                            placeholder="Thêm ghi chú..."
+                            onSave={(next) =>
+                              rowNoteMutation.mutate({ employeeId: emp.employeeId, note: next })
+                            }
+                          />
                         </td>
                       </tr>
                     );

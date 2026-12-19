@@ -20,6 +20,8 @@ import {
   ClipboardList,
   Bell,
   ScrollText,
+  UserCircle2,
+  ChevronRight,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -252,14 +254,46 @@ export function AppShell() {
             </button>
           )}
           {!collapsed && user && (
-            <div className="mb-2 rounded-md border border-emerald-800/80 bg-emerald-900/50 px-2.5 py-2">
-              <div className="truncate text-xs font-medium text-white">{user.fullName}</div>
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+              title="Xem & chỉnh sửa thông tin cá nhân, biệt danh"
+              className={cn(
+                'mb-2 w-full rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer',
+                location.pathname === '/profile'
+                  ? 'border-emerald-400 bg-emerald-700/80 shadow-xs'
+                  : 'border-emerald-800/80 bg-emerald-900/50 hover:border-emerald-600 hover:bg-emerald-800/80'
+              )}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="truncate text-xs font-semibold text-white">
+                  {user.nickname || user.fullName}
+                </div>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-emerald-300/80" />
+              </div>
+              {user.nickname && (
+                <div className="truncate text-[10px] text-emerald-200/75">{user.fullName}</div>
+              )}
               <div className="truncate text-[11px] text-emerald-200/80">{user.email}</div>
               <div className="mt-1.5">{roleBadge}</div>
-            </div>
+            </button>
           )}
 
           <div className={cn('flex gap-1', collapsed ? 'flex-col items-center' : 'items-center')}>
+            {collapsed && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className={cn(
+                  'text-emerald-100 hover:bg-emerald-800/70 hover:text-white',
+                  location.pathname === '/profile' && 'bg-emerald-600 text-white'
+                )}
+                onClick={() => navigate('/profile')}
+                title={`Thông tin cá nhân (${user?.nickname || user?.fullName || ''})`}
+              >
+                <UserCircle2 className="h-3.5 w-3.5" />
+              </Button>
+            )}
             <Button
               variant="ghost"
               size={collapsed ? 'icon' : 'sm'}
@@ -401,11 +435,26 @@ export function AppShell() {
         <div className="fixed inset-0 z-50 md:hidden">
           <div className="absolute inset-0 bg-black/40" onClick={() => setMoreOpen(false)} />
           <div className="absolute inset-x-0 bottom-0 rounded-t-2xl bg-white p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl space-y-3">
-            <div className="flex items-center justify-between border-b border-zinc-100 pb-2">
-              <div>
-                <div className="text-sm font-semibold text-zinc-950">{user?.fullName}</div>
-                <div className="text-xs text-zinc-500">{user?.email}</div>
-              </div>
+            <div className="flex items-center justify-between border-b border-zinc-100 pb-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  navigate('/profile');
+                }}
+                className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md p-1 -m-1 text-left hover:bg-zinc-50 cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-zinc-950">
+                    {user?.nickname || user?.fullName}
+                  </div>
+                  {user?.nickname && (
+                    <div className="truncate text-[11px] text-zinc-500">{user.fullName}</div>
+                  )}
+                  <div className="truncate text-xs text-zinc-500">{user?.email}</div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" />
+              </button>
               <button
                 type="button"
                 onClick={() => setMoreOpen(false)}

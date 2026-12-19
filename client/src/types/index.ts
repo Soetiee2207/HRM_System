@@ -29,6 +29,7 @@ export interface AuthUser {
   id: string;
   email: string;
   fullName: string;
+  nickname?: string | null;
   role: Role;
   departmentId: string | null;
   department: DepartmentLite | null;
@@ -48,6 +49,7 @@ export interface UserAccount {
   id: string;
   email: string;
   fullName: string;
+  nickname?: string | null;
   role: Role;
   departmentId: string | null;
   department: DepartmentLite | null;
@@ -167,10 +169,52 @@ export interface Employee {
   } | null;
 }
 
+export interface UserProfileResponse {
+  account: {
+    id: string;
+    email: string;
+    fullName: string;
+    nickname: string | null;
+    role: Role;
+    isActive: boolean;
+    lastLoginAt: string | null;
+    createdAt: string;
+    updatedAt: string;
+    departmentId: string | null;
+    department: DepartmentLite | null;
+    useCustomPermissions: boolean;
+    permissions: string[];
+    effectivePermissions: string[];
+  };
+  employee: {
+    id: string;
+    employeeCode: string;
+    caddieNumber: string | null;
+    fullName: string;
+    position: string;
+    teamName: string | null;
+    employmentType: EmploymentType;
+    status: EmployeeStatus;
+    gender: Gender | null;
+    dateOfBirth: string | null;
+    phone: string | null;
+    email: string | null;
+    nationalId: string | null;
+    address: string | null;
+    joinDate: string;
+    contractDate: string | null;
+    annualLeaveBalance: number;
+    compOffBalance: number;
+    notes: string | null;
+    department: DepartmentLite;
+  } | null;
+}
+
 export interface SystemUser {
   id: string;
   email: string;
   fullName: string;
+  nickname?: string | null;
   role: Role;
   departmentId: string | null;
   employeeId: string | null;
@@ -740,6 +784,7 @@ export interface TimesheetEmployeeRow {
   phone: string | null;
   email: string | null;
   hasManualOverride: boolean;
+  rowNote?: string | null;
   days: Record<string, TimesheetCellData>;
   totals: TimesheetEmployeeTotals;
 }

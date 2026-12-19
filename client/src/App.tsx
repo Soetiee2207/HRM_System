@@ -43,6 +43,9 @@ const UsersPage = lazy(() =>
 const SystemLogsPage = lazy(() =>
   import('@/features/system-logs/SystemLogsPage').then((m) => ({ default: m.SystemLogsPage }))
 );
+const ProfilePage = lazy(() =>
+  import('@/features/profile/ProfilePage').then((m) => ({ default: m.ProfilePage }))
+);
 const CaddieShell = lazy(() =>
   import('@/features/caddie/CaddieShell').then((m) => ({ default: m.CaddieShell }))
 );
@@ -204,6 +207,7 @@ export function App() {
                     </PermissionRoute>
                   }
                 />
+                <Route path="profile" element={<ProfilePage />} />
               </Route>
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>

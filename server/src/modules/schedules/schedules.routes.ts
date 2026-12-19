@@ -756,22 +756,6 @@ router.put(
       throw Errors.forbiddenRole('Chỉ Admin hoặc Phòng HCNS mới có quyền tùy chỉnh suất ăn ngoại lệ.');
     }
 
-    // 4. Ngoài Nghỉ tuần (NT), các mã nghỉ còn lại phải đi qua quy trình nhập lý do & gửi Phòng HCNS duyệt
-    if (!isPrivileged && trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
-      throw Errors.validation(
-        `Mã nghỉ "${trimmedCode}" bắt buộc phải nhập lý do và gửi Phòng HCNS duyệt.`
-      );
-    }
-
-    // 5. Luật mỗi tuần tối đa 1 ngày Nghỉ tuần (NT)
-    await assertMaxOneWeeklyOffPerWeek({
-      db: prisma,
-      employeeId: employee.id,
-      workDateYMD: body.workDate,
-      shiftCode: trimmedCode,
-      year: week.year,
-    });
-
     const existing = await prisma.dailySchedule.findUnique({
       where: {
         uq_employee_work_date: {
@@ -780,6 +764,32 @@ router.put(
         },
       },
     });
+
+    const isNoteOnlySameShift = Boolean(
+      existing &&
+        trimmedCode &&
+        existing.shiftCode.trim().toUpperCase() === trimmedCode.toUpperCase() &&
+        body.cellNote !== undefined &&
+        !body.manualMealOverride
+    );
+
+    if (!isNoteOnlySameShift) {
+      // 4. Ngoài Nghỉ tuần (NT), các mã nghỉ còn lại phải đi qua quy trình nhập lý do & gửi Phòng HCNS duyệt
+      if (!isPrivileged && trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
+        throw Errors.validation(
+          `Mã nghỉ "${trimmedCode}" bắt buộc phải nhập lý do và gửi Phòng HCNS duyệt.`
+        );
+      }
+
+      // 5. Luật mỗi tuần tối đa 1 ngày Nghỉ tuần (NT)
+      await assertMaxOneWeeklyOffPerWeek({
+        db: prisma,
+        employeeId: employee.id,
+        workDateYMD: body.workDate,
+        shiftCode: trimmedCode,
+        year: week.year,
+      });
+    }
 
     const pastWeekEdit = isPastWeek(week, today);
 
@@ -813,7 +823,7 @@ router.put(
     }
 
     let canonicalRawCode = trimmedCode;
-    if (!isPrivileged) {
+    if (!isPrivileged && !isNoteOnlySameShift) {
       const matchedRule = findMatchingDeptRule(employee.department.shiftRules, trimmedCode);
       if (!matchedRule) {
         throw Errors.validation(
@@ -883,9 +893,17 @@ router.put(
       !existing ||
       existing.shiftCode !== saved.shiftCode ||
       existing.hasLunch !== saved.hasLunch ||
-      existing.hasDinner !== saved.hasDinner;
+      existing.hasDinner !== saved.hasDinner ||
+      (existing.cellNote ?? null) !== (saved.cellNote ?? null);
 
     if (changed) {
+      const noteOnlyChanged =
+        Boolean(existing) &&
+        existing!.shiftCode === saved.shiftCode &&
+        existing!.hasLunch === saved.hasLunch &&
+        existing!.hasDinner === saved.hasDinner &&
+        (existing!.cellNote ?? null) !== (saved.cellNote ?? null);
+
       await prisma.scheduleAuditLog.create({
         data: {
           employeeId: employee.id,
@@ -900,6 +918,11 @@ router.put(
           oldHasDinner: existing?.hasDinner ?? null,
           newHasDinner: saved.hasDinner,
           isPastWeekEdit: pastWeekEdit,
+          summary: noteOnlyChanged
+            ? saved.cellNote
+              ? `Cập nhật ghi chú ô ca: "${saved.cellNote}"`
+              : 'Xóa ghi chú ô ca'
+            : null,
           changedById: req.user!.id,
         },
       });

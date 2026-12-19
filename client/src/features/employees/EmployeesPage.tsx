@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Search, Trash2, UserX, ArrowUp, ArrowDown, KeyRound } from 'lucide-react';
+import { Plus, Pencil, Search, Trash2, UserX, ArrowUp, ArrowDown, KeyRound, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, Employee, EmployeeStatus, EmploymentType, Gender } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 
 const STATUS_LABELS: Record<EmployeeStatus, { label: string; tone: 'success' | 'warning' | 'neutral' | 'danger' }> = {
@@ -182,6 +183,17 @@ export function EmployeesPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
+  const noteMutation = useMutation({
+    mutationFn: async ({ id, notes }: { id: string; notes: string | null }) => {
+      await http.patch(`/employees/${id}`, { notes });
+    },
+    onSuccess: (_data, vars) => {
+      toast.success(vars.notes ? 'Đã lưu ghi chú nhân sự.' : 'Đã xóa ghi chú nhân sự.');
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   const canReorder = Boolean(isAdminOrHR && deptFilter && !statusFilter && !search.trim());
 
   const moveEmployee = (idx: number, delta: -1 | 1) => {
@@ -315,19 +327,20 @@ export function EmployeesPage() {
                 <th className="px-3 py-2.5">Liên hệ</th>
                 <th className="px-3 py-2.5 text-center">Suất ăn</th>
                 <th className="px-3 py-2.5 text-center">Trạng thái</th>
+                <th className="min-w-[160px] px-3 py-2.5">Ghi chú</th>
                 <th className="px-3 py-2.5 text-right">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-200">
               {isLoading ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-8 text-center text-xs text-zinc-500">
+                  <td colSpan={10} className="px-4 py-8 text-center text-xs text-zinc-500">
                     Đang tải danh sách nhân sự...
                   </td>
                 </tr>
               ) : employees.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-8 text-center text-xs text-zinc-500">
+                  <td colSpan={10} className="px-4 py-8 text-center text-xs text-zinc-500">
                     Không tìm thấy nhân sự phù hợp.
                   </td>
                 </tr>
@@ -379,6 +392,14 @@ export function EmployeesPage() {
                       </td>
                       <td className="px-3 py-2 text-center">
                         <Badge tone={st.tone}>{st.label}</Badge>
+                      </td>
+                      <td className="px-1 py-1 align-middle">
+                        <InlineNoteCell
+                          value={emp.notes}
+                          canEdit={isAdminOrHR}
+                          placeholder="Thêm ghi chú..."
+                          onSave={(next) => noteMutation.mutate({ id: emp.id, notes: next })}
+                        />
                       </td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
@@ -685,6 +706,28 @@ export function EmployeesPage() {
               )}
             </div>
           )}
+
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <Label className="mb-0">Ghi chú hồ sơ</Label>
+              {form.notes.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, notes: '' })}
+                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-rose-600 hover:underline cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  <span>Xóa ghi chú</span>
+                </button>
+              )}
+            </div>
+            <Input
+              value={form.notes}
+              maxLength={255}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              placeholder="Ghi chú nội bộ về nhân sự..."
+            />
+          </div>
 
           <div className="flex justify-end gap-2 border-t border-zinc-100 pt-3">
             <Button variant="outline" onClick={() => setDrawerOpen(false)}>

@@ -9,6 +9,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
 import { formatDMY, formatYMD, parseYMD } from '../../utils/week2027.util';
+import { recordSystemLog } from '../../utils/systemLog.util';
 import {
   computeEmployeeTimesheetTotals,
   evaluateManualTimesheetSymbol,
@@ -42,6 +43,13 @@ const lockSchema = z.object({
   month: z.coerce.number().int().min(1).max(12),
   isLocked: z.boolean(),
   note: z.string().trim().max(255).optional().nullable(),
+});
+
+const upsertRowNoteSchema = z.object({
+  employeeId: z.string().uuid('Nhân sự không hợp lệ.'),
+  periodYear: z.coerce.number().int().min(2025).max(2035).default(2027),
+  periodMonth: z.coerce.number().int().min(1).max(12),
+  note: z.string().trim().max(255, 'Ghi chú tối đa 255 ký tự.').nullable(),
 });
 
 function pad2(n: number) {
@@ -120,6 +128,13 @@ async function buildTimesheetReport(params: {
               where: {
                 workDate: { gte: startDateObj, lte: endDateObj },
               },
+            },
+            timesheetNotes: {
+              where: {
+                periodYear: params.year,
+                periodMonth: params.month,
+              },
+              take: 1,
             },
           },
           orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
@@ -259,6 +274,7 @@ async function buildTimesheetReport(params: {
           phone: emp.phone,
           email: emp.email,
           hasManualOverride: hasManualAny,
+          rowNote: emp.timesheetNotes[0]?.note ?? null,
           days,
           totals: {
             ...totals,
@@ -336,6 +352,88 @@ router.get(
     });
 
     res.json({ success: true, data });
+  })
+);
+
+router.put(
+  '/row-note',
+  asyncHandler(async (req, res) => {
+    const body = upsertRowNoteSchema.parse(req.body);
+
+    const lock = await prisma.timesheetPeriodLock.findUnique({
+      where: {
+        uq_timesheet_period_lock: {
+          year: body.periodYear,
+          month: body.periodMonth,
+        },
+      },
+    });
+    if (lock?.isLocked) {
+      throw Errors.weekLocked(
+        `Kỳ chấm công Tháng ${pad2(body.periodMonth)}/${body.periodYear} đã chốt sổ. Vui lòng mở khóa kỳ trước khi chỉnh sửa ghi chú.`
+      );
+    }
+
+    const employee = await prisma.employee.findUnique({
+      where: { id: body.employeeId },
+      select: { id: true, fullName: true, employeeCode: true },
+    });
+    if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
+
+    const normalizedNote = body.note && body.note.trim().length > 0 ? body.note.trim() : null;
+
+    if (normalizedNote === null) {
+      await prisma.timesheetEmployeeNote.deleteMany({
+        where: {
+          employeeId: body.employeeId,
+          periodYear: body.periodYear,
+          periodMonth: body.periodMonth,
+        },
+      });
+    } else {
+      await prisma.timesheetEmployeeNote.upsert({
+        where: {
+          uq_timesheet_emp_note: {
+            employeeId: body.employeeId,
+            periodYear: body.periodYear,
+            periodMonth: body.periodMonth,
+          },
+        },
+        update: {
+          note: normalizedNote,
+          updatedById: req.user!.id,
+        },
+        create: {
+          employeeId: body.employeeId,
+          periodYear: body.periodYear,
+          periodMonth: body.periodMonth,
+          note: normalizedNote,
+          updatedById: req.user!.id,
+        },
+      });
+    }
+
+    await recordSystemLog({
+      req,
+      module: 'TIMESHEETS',
+      action: normalizedNote ? 'UPDATE_ROW_NOTE' : 'DELETE_ROW_NOTE',
+      targetType: 'Employee',
+      targetId: employee.id,
+      targetLabel: `${employee.fullName} (${employee.employeeCode}) — T${pad2(body.periodMonth)}/${body.periodYear}`,
+      summary: normalizedNote
+        ? `Cập nhật ghi chú bảng chấm công T${pad2(body.periodMonth)}/${body.periodYear} cho ${employee.fullName}: "${normalizedNote}"`
+        : `Xóa ghi chú bảng chấm công T${pad2(body.periodMonth)}/${body.periodYear} của ${employee.fullName}`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        employeeId: body.employeeId,
+        periodYear: body.periodYear,
+        periodMonth: body.periodMonth,
+        rowNote: normalizedNote,
+      },
+    });
   })
 );
 
@@ -640,7 +738,8 @@ router.get(
     const actualCol = lastDayCol + 6;
     const varCol = lastDayCol + 7;
     const otCol = lastDayCol + 8;
-    const totalCols = otCol;
+    const noteCol = lastDayCol + 9;
+    const totalCols = noteCol;
 
     const stdLet = colLetter(stdCol);
     const workedLet = colLetter(workedCol);
@@ -716,6 +815,7 @@ router.get(
       'CÔNG THỰC TẾ',
       'CHÊNH LỆCH',
       'TĂNG CA (H)',
+      'GHI CHÚ',
     ];
     summaryHeaders.forEach((h, i) => {
       const col = stdCol + i;
@@ -827,8 +927,9 @@ router.get(
           result: emp.totals.variance,
         };
         row.getCell(otCol).value = emp.totals.overtimeHours;
+        row.getCell(noteCol).value = emp.rowNote ?? '';
 
-        for (let c = stdCol; c <= otCol; c++) {
+        for (let c = stdCol; c <= noteCol; c++) {
           const cell = row.getCell(c);
           const highlightMismatch = isMismatch && (c === actualCol || c === varCol);
           cell.font = {
@@ -844,7 +945,7 @@ router.get(
               fgColor: { argb: highlightMismatch ? 'FFFECACA' : 'FFFEE2E2' },
             };
           }
-          cell.alignment = { horizontal: 'center', vertical: 'middle' };
+          cell.alignment = { horizontal: c === noteCol ? 'left' : 'center', vertical: 'middle' };
           cell.border = thinBorder;
         }
 
@@ -888,6 +989,7 @@ router.get(
     for (let c = stdCol; c <= otCol; c++) {
       ws.getColumn(c).width = 11;
     }
+    ws.getColumn(noteCol).width = 24;
 
     const buf = Buffer.from(await wb.xlsx.writeBuffer());
     const filename = `BANG_CHAM_CONG_T${pad2(month)}_${year}.xlsx`;

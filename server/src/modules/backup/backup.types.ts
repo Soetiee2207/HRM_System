@@ -20,6 +20,7 @@ export interface BackupCounts {
   scheduleAuditLogs: number;
   overtimeRecords: number;
   timesheetEntries: number;
+  timesheetEmployeeNotes?: number;
   timesheetPeriodLocks: number;
 }
 
@@ -34,6 +35,7 @@ export interface BackupDataPayload {
   scheduleAuditLogs: Array<Record<string, unknown>>;
   overtimeRecords?: Array<Record<string, unknown>>;
   timesheetEntries?: Array<Record<string, unknown>>;
+  timesheetEmployeeNotes?: Array<Record<string, unknown>>;
   timesheetPeriodLocks?: Array<Record<string, unknown>>;
 }
 
@@ -104,6 +106,7 @@ export const backupFileSchema = z.object({
     scheduleAuditLogs: recordArraySchema.optional().default([]),
     overtimeRecords: recordArraySchema.optional().default([]),
     timesheetEntries: recordArraySchema.optional().default([]),
+    timesheetEmployeeNotes: recordArraySchema.optional().default([]),
     timesheetPeriodLocks: recordArraySchema.optional().default([]),
   }),
 });

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
 import type { TimesheetCellData } from '@/types';
 import { TIMESHEET_O_OPTIONS, getTimesheetCellTone } from '@/lib/timesheetFormula';
 import { cn } from '@/lib/utils';
@@ -196,6 +197,12 @@ export function TimesheetCellEditor({
             title="HCNS đã chỉnh tay"
           />
         )}
+        {cell?.note && (
+          <span
+            className="pointer-events-none absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-amber-500"
+            title={`Ghi chú: ${cell.note}`}
+          />
+        )}
       </button>
 
       {editing &&
@@ -288,14 +295,61 @@ export function TimesheetCellEditor({
               ))}
             </div>
 
-            <div>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Ghi chú HCNS (tùy chọn)..."
-                className="w-full rounded border border-zinc-200 px-2 py-1 text-[11px] text-zinc-900 focus:border-emerald-600 focus:outline-none"
-              />
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-medium text-zinc-500">
+                <span>Ghi chú ô công</span>
+                {cell?.symbol && note.trim() !== (cell.note ?? '') && (
+                  <button
+                    type="button"
+                    onClick={() => commit(cell.symbol, cell.sourceCode ?? null, false)}
+                    className="font-semibold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Lưu ghi chú
+                  </button>
+                )}
+              </div>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  maxLength={255}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && cell?.symbol) {
+                      e.preventDefault();
+                      commit(cell.symbol, cell.sourceCode ?? null, false);
+                    }
+                  }}
+                  placeholder="Ghi chú HCNS (tùy chọn)..."
+                  className={cn(
+                    'w-full rounded border border-zinc-200 px-2 py-1 text-[11px] text-zinc-900 focus:border-emerald-600 focus:outline-none',
+                    note.trim().length > 0 && 'pr-6'
+                  )}
+                />
+                {note.trim().length > 0 && (
+                  <button
+                    type="button"
+                    title="Xóa ghi chú"
+                    aria-label="Xóa ghi chú"
+                    onClick={() => {
+                      setNote('');
+                      if (cell?.symbol && cell.note) {
+                        setEditing(false);
+                        onSave({
+                          symbol: cell.symbol,
+                          sourceCode: cell.sourceCode ?? null,
+                          note: null,
+                          resetToSchedule: false,
+                        });
+                        triggerRef.current?.focus();
+                      }
+                    }}
+                    className="absolute right-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-zinc-400 hover:bg-rose-100 hover:text-rose-700 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-2 pt-1">

@@ -8,6 +8,7 @@ import {
   CalendarRange,
   Settings2,
   Info,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
@@ -21,6 +22,7 @@ import type {
 } from '@/types';
 import { getShiftCellTone, isOffShiftCodeClient } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { cn } from '@/lib/utils';
 
@@ -30,8 +32,9 @@ function formatNum(v: number) {
 
 export function LeaveLedgerPage() {
   const { user, serverToday } = useAuth();
-  const isAdminOrHR = hasPermission(user, 'leave_ledger.manage');
-  const canViewAllDepts = hasPermission(user, 'employees.view_all_depts') || isAdminOrHR;
+  const canManageLeaveLedger = hasPermission(user, 'leave_ledger.manage');
+  const canEditLeaveLedger = hasPermission(user, 'leave_ledger.edit') || canManageLeaveLedger;
+  const canViewAllDepts = hasPermission(user, 'employees.view_all_depts') || canManageLeaveLedger;
   const queryClient = useQueryClient();
 
   const defaultYear = 2027;
@@ -116,6 +119,17 @@ export function LeaveLedgerPage() {
         `Đã chốt chuyển phép tồn cho ${data.updatedCount} nhân sự sang năm ${data.toYear} (tối đa 2 ngày, hạn 31/03/${data.toYear}).`
       );
       setRolloverOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const noteMutation = useMutation({
+    mutationFn: async ({ employeeId, notes }: { employeeId: string; notes: string | null }) => {
+      await http.patch(`/leave-ledger/note/${employeeId}`, { year, notes });
+    },
+    onSuccess: (_data, vars) => {
+      toast.success(vars.notes ? 'Đã lưu ghi chú bảng phép.' : 'Đã xóa ghi chú bảng phép.');
       queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
@@ -232,7 +246,7 @@ export function LeaveLedgerPage() {
             </button>
           </div>
 
-          {canViewAllDepts && (
+          {canManageLeaveLedger && (
             <>
               <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
                 <Upload className="h-3.5 w-3.5" />
@@ -334,7 +348,8 @@ export function LeaveLedgerPage() {
                 <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NCỐ</th>
                 <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NBH</th>
                 <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NTS</th>
-                <th className="min-w-[36px] px-1 py-2 text-center">NKL</th>
+                <th className="min-w-[36px] border-r border-zinc-200 px-1 py-2 text-center">NKL</th>
+                <th className="min-w-[160px] px-2 py-2 text-left">Ghi chú</th>
               </tr>
             </thead>
 
@@ -384,7 +399,7 @@ export function LeaveLedgerPage() {
                       >
                         <span>{row.fullName}</span>
                         <CaddieNumberTag caddieNumber={row.caddieNumber} compact />
-                        {isAdminOrHR && <Settings2 className="h-3 w-3 text-zinc-400" />}
+                        {canEditLeaveLedger && <Settings2 className="h-3 w-3 text-zinc-400" />}
                       </button>
                     </td>
                     <td className="border-r border-zinc-200 px-2 py-1.5 text-center font-mono text-[11px] text-zinc-600 tabular-nums">
@@ -466,8 +481,18 @@ export function LeaveLedgerPage() {
                     <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
                       {metrics.NTS || ''}
                     </td>
-                    <td className="px-1 py-1.5 text-center tabular-nums text-zinc-700">
+                    <td className="border-r border-zinc-200 px-1 py-1.5 text-center tabular-nums text-zinc-700">
                       {metrics.NKL || ''}
+                    </td>
+                    <td className="p-0 align-middle">
+                      <InlineNoteCell
+                        value={row.config.notes}
+                        canEdit={canEditLeaveLedger}
+                        placeholder="Thêm ghi chú..."
+                        onSave={(next) =>
+                          noteMutation.mutate({ employeeId: row.employeeId, notes: next })
+                        }
+                      />
                     </td>
                   </tr>
                 );
@@ -482,14 +507,14 @@ export function LeaveLedgerPage() {
         <EmployeeLeaveDetailDrawer
           row={detailEmp}
           year={year}
-          canEdit={isAdminOrHR}
+          canEdit={canEditLeaveLedger}
           onClose={() => setDetailEmp(null)}
           onUpdated={() => queryClient.invalidateQueries({ queryKey: ['leave-ledger'] })}
         />
       )}
 
       {/* Import Excel Modal */}
-      {isAdminOrHR && (
+      {canManageLeaveLedger && (
         <LeaveImportModal
           open={importOpen}
           year={year}
@@ -650,9 +675,22 @@ function EmployeeLeaveDetailDrawer({
                 />
               </div>
               <div>
-                <Label>Ghi chú</Label>
+                <div className="mb-1 flex items-center justify-between">
+                  <Label className="mb-0">Ghi chú</Label>
+                  {notes.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setNotes('')}
+                      className="inline-flex items-center gap-0.5 text-[10px] font-medium text-rose-600 hover:underline cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>Xóa ghi chú</span>
+                    </button>
+                  )}
+                </div>
                 <Input
                   value={notes}
+                  maxLength={255}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Ghi chú HCNS..."
                 />

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
 import type { ApprovedLeaveCell, DailyEntry, OvertimeCell, PendingLeaveCell, ShiftRule } from '@/types';
 import { getShiftCellTone } from '@/lib/shiftFormula';
 import { cn } from '@/lib/utils';
@@ -19,6 +20,7 @@ interface ShiftCellEditorProps {
   onSave: (payload: {
     shiftCode: string;
     manualMealOverride?: { hasLunch: boolean; hasDinner: boolean } | null;
+    cellNote?: string | null;
   }) => void;
 }
 
@@ -42,6 +44,7 @@ export function ShiftCellEditor({
   const [showMealOverride, setShowMealOverride] = useState(false);
   const [customLunch, setCustomLunch] = useState(entry?.hasLunch ?? false);
   const [customDinner, setCustomDinner] = useState(entry?.hasDinner ?? false);
+  const [noteDraft, setNoteDraft] = useState(entry?.cellNote ?? '');
   const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
     top: 0,
     left: 0,
@@ -61,6 +64,7 @@ export function ShiftCellEditor({
       }
       setCustomLunch(entry?.hasLunch ?? false);
       setCustomDinner(entry?.hasDinner ?? false);
+      setNoteDraft(entry?.cellNote ?? '');
       setShowMealOverride(Boolean(isAdmin && entry?.isManualMealOverride));
       setTimeout(() => {
         if (!inputRef.current) return;
@@ -170,16 +174,25 @@ export function ShiftCellEditor({
   const commit = (
     codeValue: string,
     overrideMeals?: { hasLunch: boolean; hasDinner: boolean } | null,
-    moveDir?: { dRow: number; dCol: number }
+    moveDir?: { dRow: number; dCol: number },
+    explicitNote?: string | null
   ) => {
     setEditing(false);
     const cleaned = codeValue.trim();
-    const shouldSave = cleaned !== (entry?.shiftCode ?? '') || overrideMeals !== undefined;
+    const resolvedNote =
+      explicitNote !== undefined ? explicitNote : noteDraft.trim() || null;
+    const prevNote = entry?.cellNote ?? null;
+    const noteChanged = resolvedNote !== prevNote;
+    const shouldSave =
+      cleaned !== (entry?.shiftCode ?? '') ||
+      overrideMeals !== undefined ||
+      (Boolean(cleaned) && noteChanged);
 
     if (shouldSave) {
       onSave({
         shiftCode: cleaned,
         manualMealOverride: overrideMeals === undefined ? null : overrideMeals,
+        ...(noteChanged || explicitNote !== undefined ? { cellNote: resolvedNote } : {}),
       });
     }
 
@@ -279,6 +292,12 @@ export function ShiftCellEditor({
         <span className="truncate max-w-[82px]">
           {pendingLeave ? pendingLeave.requestedShiftCode : (entry?.shiftCode || '')}
         </span>
+        {entry?.cellNote && (
+          <span
+            className="pointer-events-none absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-amber-500"
+            title={`Ghi chú: ${entry.cellNote}`}
+          />
+        )}
         {pendingLeave ? (
           <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-red-900/80 px-1 text-[9px] font-semibold leading-tight text-white">
             Chờ HCNS
@@ -493,6 +512,61 @@ export function ShiftCellEditor({
                 )}
               </div>
             )}
+
+            {/* Ghi chú ô ca */}
+            <div className="mt-2 border-t border-zinc-100 pt-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-medium text-zinc-500">
+                <span>Ghi chú ô ca</span>
+                {entry?.shiftCode && noteDraft.trim() !== (entry.cellNote ?? '') && (
+                  <button
+                    type="button"
+                    onClick={() => commit(entry.shiftCode, undefined, undefined, noteDraft.trim() || null)}
+                    className="font-semibold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Lưu ghi chú
+                  </button>
+                )}
+              </div>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  maxLength={255}
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && entry?.shiftCode) {
+                      e.preventDefault();
+                      commit(entry.shiftCode, undefined, undefined, noteDraft.trim() || null);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditing(false);
+                      setTimeout(() => triggerRef.current?.focus(), 0);
+                    }
+                  }}
+                  placeholder="Nhập ghi chú (tùy chọn)..."
+                  className={cn(
+                    'h-7 w-full rounded border border-zinc-200 px-2 text-[11px] text-zinc-900 focus:border-emerald-600 focus:outline-none',
+                    noteDraft.trim().length > 0 && 'pr-6'
+                  )}
+                />
+                {noteDraft.trim().length > 0 && (
+                  <button
+                    type="button"
+                    title="Xóa ghi chú"
+                    aria-label="Xóa ghi chú"
+                    onClick={() => {
+                      setNoteDraft('');
+                      if (entry?.shiftCode && entry.cellNote) {
+                        commit(entry.shiftCode, undefined, undefined, null);
+                      }
+                    }}
+                    className="absolute right-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-zinc-400 hover:bg-rose-100 hover:text-rose-700 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
 
             <div className="mt-2 flex items-center justify-between border-t border-zinc-100 pt-1.5">
               <button

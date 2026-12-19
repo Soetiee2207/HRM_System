@@ -13,6 +13,7 @@ export const PERMISSION_KEYS = [
   'approvals.submit_leave',
   'approvals.approve_leave_ot',
   'approvals.approve_all_depts',
+  'leave_ledger.edit',
   'leave_ledger.manage',
   'employees.view_all_depts',
   'employees.manage',
@@ -139,11 +140,21 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     defaultRoles: ['ADMIN', 'HR_MANAGER'],
   },
   {
+    key: 'leave_ledger.edit',
+    groupKey: 'approvals',
+    groupLabel: 'Nghỉ phép, Tăng ca & Bảng phép',
+    label: 'Chỉnh sửa Bảng phép năm & Ghi chú',
+    description:
+      'Chỉnh sửa quỹ phép đầu năm (phép năm, thâm niên, phép tồn, ngày HĐLĐ) và thêm/sửa/xóa ghi chú trên Bảng phép năm.',
+    defaultRoles: ['ADMIN', 'HR_MANAGER'],
+  },
+  {
     key: 'leave_ledger.manage',
     groupKey: 'approvals',
     groupLabel: 'Nghỉ phép, Tăng ca & Bảng phép',
-    label: 'Quản lý Bảng phép năm & Công thức nghỉ',
-    description: 'Xem, cấu hình phép tồn, thâm niên và quy tắc nghỉ phép cho các bộ phận.',
+    label: 'Quản trị Bảng phép năm (Import Excel & Chốt tồn)',
+    description:
+      'Import Excel bảng phép năm, chốt chuyển phép tồn sang năm mới và xem thông báo HCNS.',
     defaultRoles: ['ADMIN', 'HR_MANAGER'],
   },
   {

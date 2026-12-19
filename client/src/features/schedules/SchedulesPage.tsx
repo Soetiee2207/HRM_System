@@ -39,6 +39,7 @@ import {
   requiresLeaveApprovalClient,
 } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
+import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { ShiftCellEditor } from '@/components/schedule/ShiftCellEditor';
 import { LeaveReasonModal, type LeaveReasonTarget } from '@/components/schedule/LeaveReasonModal';
@@ -163,12 +164,14 @@ export function SchedulesPage() {
       workDate: string;
       shiftCode: string;
       manualMealOverride?: { hasLunch: boolean; hasDinner: boolean } | null;
+      cellNote?: string | null;
     }) => {
       const res = await http.put('/schedules/cell', {
         employeeId: vars.employeeId,
         workDate: vars.workDate,
         shiftCode: vars.shiftCode,
         manualMealOverride: vars.manualMealOverride ?? null,
+        ...(vars.cellNote !== undefined ? { cellNote: vars.cellNote } : {}),
       });
       return res.data.data;
     },
@@ -189,6 +192,7 @@ export function SchedulesPage() {
                 if (!vars.shiftCode.trim()) {
                   delete nextDays[vars.workDate];
                 } else {
+                  const prevNote = emp.days[vars.workDate]?.cellNote ?? null;
                   nextDays[vars.workDate] = evaluateShiftClient({
                     departmentCode: dept.code,
                     rawShiftCode: vars.shiftCode,
@@ -196,6 +200,7 @@ export function SchedulesPage() {
                     includeInLunch: emp.includeInLunch,
                     includeInDinner: emp.includeInDinner,
                     manualMealOverride: vars.manualMealOverride,
+                    cellNote: vars.cellNote !== undefined ? vars.cellNote : prevNote,
                   });
                 }
                 return { ...emp, days: nextDays };
@@ -825,34 +830,41 @@ export function SchedulesPage() {
                   onSaveCell={(employeeId, workDate, payload) => {
                     const emp = dept.employees.find((e) => e.id === employeeId);
                     const trimmed = payload.shiftCode.trim();
+                    const existingCode = emp?.days[workDate]?.shiftCode?.trim() ?? '';
+                    const isNoteOnlySameShift =
+                      Boolean(trimmed) &&
+                      trimmed.toUpperCase() === existingCode.toUpperCase() &&
+                      payload.cellNote !== undefined;
 
-                    // Luật 1: Tối đa 1 ngày Nghỉ tuần (NT) mỗi tuần
-                    if (emp && isWeeklyOffCodeClient(trimmed)) {
-                      const otherNtDate = Object.entries(emp.days).find(
-                        ([dt, entry]) => dt !== workDate && isWeeklyOffCodeClient(entry.shiftCode)
-                      );
-                      if (otherNtDate) {
-                        toast.error(
-                          `Mỗi tuần chỉ được tối đa 1 ngày Nghỉ tuần (NT). ${emp.fullName} đã có NT vào ngày ${otherNtDate[0]}.`
+                    if (!isNoteOnlySameShift) {
+                      // Luật 1: Tối đa 1 ngày Nghỉ tuần (NT) mỗi tuần
+                      if (emp && isWeeklyOffCodeClient(trimmed)) {
+                        const otherNtDate = Object.entries(emp.days).find(
+                          ([dt, entry]) => dt !== workDate && isWeeklyOffCodeClient(entry.shiftCode)
                         );
+                        if (otherNtDate) {
+                          toast.error(
+                            `Mỗi tuần chỉ được tối đa 1 ngày Nghỉ tuần (NT). ${emp.fullName} đã có NT vào ngày ${otherNtDate[0]}.`
+                          );
+                          return;
+                        }
+                      }
+
+                      // Luật 2: Ngoài NT, mọi mã nghỉ khác bắt buộc popup nhập lý do & quy trình duyệt 2 cấp
+                      if (trimmed && requiresLeaveApprovalClient(trimmed)) {
+                        const dayMeta = days.find((d) => d.date === workDate);
+                        setLeaveTarget({
+                          employeeId,
+                          employeeCode: emp?.employeeCode ?? '',
+                          employeeName: emp?.fullName ?? '',
+                          departmentCode: dept.code,
+                          workDate,
+                          dayLabel: dayMeta ? `${dayMeta.dayLabel} (${dayMeta.shortDate})` : workDate,
+                          shiftCode: trimmed,
+                          previousShiftCode: emp?.days[workDate]?.shiftCode,
+                        });
                         return;
                       }
-                    }
-
-                    // Luật 2: Ngoài NT, mọi mã nghỉ khác bắt buộc popup nhập lý do & quy trình duyệt 2 cấp
-                    if (trimmed && requiresLeaveApprovalClient(trimmed)) {
-                      const dayMeta = days.find((d) => d.date === workDate);
-                      setLeaveTarget({
-                        employeeId,
-                        employeeCode: emp?.employeeCode ?? '',
-                        employeeName: emp?.fullName ?? '',
-                        departmentCode: dept.code,
-                        workDate,
-                        dayLabel: dayMeta ? `${dayMeta.dayLabel} (${dayMeta.shortDate})` : workDate,
-                        shiftCode: trimmed,
-                        previousShiftCode: emp?.days[workDate]?.shiftCode,
-                      });
-                      return;
                     }
 
                     cellMutation.mutate({
@@ -861,6 +873,7 @@ export function SchedulesPage() {
                       workDate,
                       shiftCode: payload.shiftCode,
                       manualMealOverride: payload.manualMealOverride,
+                      ...(payload.cellNote !== undefined ? { cellNote: payload.cellNote } : {}),
                     });
                   }}
                   onSaveMeta={(employeeId, patch) =>
@@ -1053,7 +1066,11 @@ function DepartmentSection({
   onSaveCell: (
     employeeId: string,
     workDate: string,
-    payload: { shiftCode: string; manualMealOverride?: { hasLunch: boolean; hasDinner: boolean } | null }
+    payload: {
+      shiftCode: string;
+      manualMealOverride?: { hasLunch: boolean; hasDinner: boolean } | null;
+      cellNote?: string | null;
+    }
   ) => void;
   onSaveMeta: (
     employeeId: string,
@@ -1312,18 +1329,14 @@ function DepartmentSection({
                 />
               </td>
 
-              <td className="p-0">
-                <input
-                  key={`${emp.id}-${weekNumber}-note-${emp.weeklyMeta.note}`}
-                  defaultValue={emp.weeklyMeta.note}
-                  disabled={!canEdit}
-                  onBlur={(e) => {
-                    if (e.target.value !== emp.weeklyMeta.note) {
-                      onSaveMeta(emp.id, { note: e.target.value });
-                    }
-                  }}
-                  placeholder={canEdit ? '...' : ''}
-                  className="h-[34px] w-full bg-transparent px-2 text-xs text-zinc-700 focus:bg-zinc-50 focus:outline-none disabled:text-zinc-400"
+              <td className="p-0 align-middle">
+                <InlineNoteCell
+                  value={emp.weeklyMeta.note}
+                  canEdit={canEdit}
+                  placeholder="Thêm ghi chú..."
+                  className="h-[34px]"
+                  inputClassName="h-[34px]"
+                  onSave={(next) => onSaveMeta(emp.id, { note: next ?? '' })}
                 />
               </td>
             </tr>

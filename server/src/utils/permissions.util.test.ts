@@ -20,6 +20,7 @@ test('ADMIN always receives all administrative permissions regardless of custom 
 
 test('Role defaults match 1-tier approval and Sunday past-week lock policies', () => {
   const hrPerms = getDefaultPermissionsForRole('HR_MANAGER');
+  assert.equal(hrPerms.includes('leave_ledger.edit'), true);
   assert.equal(hrPerms.includes('leave_ledger.manage'), true);
   assert.equal(hrPerms.includes('employees.manage'), true);
   assert.equal(hrPerms.includes('timesheets.manage'), true);
@@ -30,6 +31,7 @@ test('Role defaults match 1-tier approval and Sunday past-week lock policies', (
   assert.equal(mgrPerms.includes('schedules.edit'), true);
   assert.equal(mgrPerms.includes('schedules.edit_past_week'), false);
   assert.equal(mgrPerms.includes('schedules.edit_all_depts'), false);
+  assert.equal(mgrPerms.includes('leave_ledger.edit'), false);
 
   const caddiePerms = getDefaultPermissionsForRole('CADDIE');
   assert.deepEqual(caddiePerms, ['caddie.self_service']);
@@ -47,9 +49,12 @@ test('Custom permission override sanitizes invalid keys and replaces role defaul
   const custom = resolveEffectivePermissions('DEPARTMENT_MANAGER', true, [
     'schedules.edit',
     'employees.manage',
+    'leave_ledger.edit',
   ]);
-  assert.deepEqual(custom, ['schedules.edit', 'employees.manage']);
+  assert.deepEqual(custom, ['schedules.edit', 'leave_ledger.edit', 'employees.manage']);
   assert.equal(hasEffectivePermission(custom, 'employees.manage'), true);
+  assert.equal(hasEffectivePermission(custom, 'leave_ledger.edit'), true);
+  assert.equal(hasEffectivePermission(custom, 'leave_ledger.manage'), false);
   assert.equal(hasEffectivePermission(custom, 'users.manage'), false);
 
   const reverted = resolveEffectivePermissions('DEPARTMENT_MANAGER', false, ['employees.manage']);

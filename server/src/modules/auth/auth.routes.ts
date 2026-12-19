@@ -41,6 +41,10 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(6, 'Mật khẩu mới tối thiểu 6 ký tự.'),
 });
 
+const updateProfileSchema = z.object({
+  nickname: z.string().trim().max(80, 'Biệt danh tối đa 80 ký tự.').nullable().optional(),
+});
+
 const caddieCheckSchema = z.object({
   caddieNumber: z.string().min(1, 'Vui lòng nhập mã Caddie.').max(20),
 });
@@ -173,6 +177,7 @@ router.post(
           id: user.id,
           email: user.email,
           fullName: user.fullName,
+          nickname: user.nickname ?? null,
           role: user.role,
           departmentId: user.departmentId,
           department: user.department,
@@ -207,6 +212,7 @@ router.get(
           id: user.id,
           email: user.email,
           fullName: user.fullName,
+          nickname: user.nickname ?? null,
           role: user.role,
           departmentId: user.departmentId,
           department: user.departmentId
@@ -222,6 +228,138 @@ router.get(
           employeeId: user.employeeId,
           employee: user.employee,
         },
+      },
+    });
+  })
+);
+
+router.get(
+  '/profile',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    const dbUser = await prisma.user.findUnique({
+      where: { id: req.user!.id },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        nickname: true,
+        role: true,
+        isActive: true,
+        useCustomPermissions: true,
+        permissions: true,
+        lastLoginAt: true,
+        createdAt: true,
+        updatedAt: true,
+        departmentId: true,
+        department: {
+          select: { id: true, code: true, name: true },
+        },
+        employeeId: true,
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            caddieNumber: true,
+            fullName: true,
+            position: true,
+            teamName: true,
+            employmentType: true,
+            status: true,
+            gender: true,
+            dateOfBirth: true,
+            phone: true,
+            email: true,
+            nationalId: true,
+            address: true,
+            joinDate: true,
+            contractDate: true,
+            annualLeaveBalance: true,
+            compOffBalance: true,
+            notes: true,
+            department: {
+              select: { id: true, code: true, name: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!dbUser || !dbUser.isActive) {
+      throw Errors.unauthorized('Tài khoản không tồn tại hoặc đã bị khóa.');
+    }
+
+    res.json({
+      success: true,
+      data: {
+        account: {
+          id: dbUser.id,
+          email: dbUser.email,
+          fullName: dbUser.fullName,
+          nickname: dbUser.nickname ?? null,
+          role: dbUser.role,
+          isActive: dbUser.isActive,
+          lastLoginAt: dbUser.lastLoginAt,
+          createdAt: dbUser.createdAt,
+          updatedAt: dbUser.updatedAt,
+          departmentId: dbUser.departmentId,
+          department: dbUser.department,
+          useCustomPermissions: dbUser.useCustomPermissions,
+          permissions: sanitizePermissions(dbUser.permissions),
+          effectivePermissions: resolveEffectivePermissions(
+            dbUser.role,
+            dbUser.useCustomPermissions,
+            dbUser.permissions
+          ),
+        },
+        employee: dbUser.employee
+          ? {
+              ...dbUser.employee,
+              annualLeaveBalance: Number(dbUser.employee.annualLeaveBalance),
+              compOffBalance: Number(dbUser.employee.compOffBalance),
+            }
+          : null,
+      },
+    });
+  })
+);
+
+router.patch(
+  '/profile',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    const body = updateProfileSchema.parse(req.body);
+    const normalizedNickname =
+      body.nickname && body.nickname.trim().length > 0 ? body.nickname.trim() : null;
+
+    const updated = await prisma.user.update({
+      where: { id: req.user!.id },
+      data: { nickname: normalizedNickname },
+      select: { id: true, fullName: true, nickname: true },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'AUTH',
+      action: 'UPDATE_PROFILE_NICKNAME',
+      targetType: 'User',
+      targetId: updated.id,
+      targetLabel: `${updated.fullName} (${req.user!.email})`,
+      summary: normalizedNickname
+        ? `Cập nhật biệt danh thành "${normalizedNickname}"`
+        : 'Đã xóa biệt danh cá nhân',
+      metadata: {
+        previousNickname: req.user!.nickname ?? null,
+        nickname: normalizedNickname,
+      },
+    });
+
+    res.json({
+      success: true,
+      data: {
+        id: updated.id,
+        fullName: updated.fullName,
+        nickname: updated.nickname ?? null,
       },
     });
   })
@@ -392,6 +530,7 @@ router.post(
           id: createdUser.id,
           email: createdUser.email,
           fullName: createdUser.fullName,
+          nickname: createdUser.nickname ?? null,
           role: createdUser.role,
           departmentId: createdUser.departmentId,
           department: emp.department,
@@ -513,6 +652,7 @@ router.post(
           id: emp.user.id,
           email: emp.user.email,
           fullName: emp.user.fullName,
+          nickname: emp.user.nickname ?? null,
           role: emp.user.role,
           departmentId: emp.user.departmentId,
           department: emp.department,

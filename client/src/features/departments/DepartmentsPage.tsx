@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Pencil, Trash2, SlidersHorizontal } from 'lucide-react';
+import { Plus, Pencil, Trash2, SlidersHorizontal, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import { useAuth } from '@/stores/auth.context';
@@ -36,10 +36,14 @@ export function DepartmentsPage() {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
+      const payload = {
+        ...form,
+        description: form.description.trim() || null,
+      };
       if (editing) {
-        await http.patch(`/departments/${editing.id}`, form);
+        await http.patch(`/departments/${editing.id}`, payload);
       } else {
-        await http.post('/departments', form);
+        await http.post('/departments', payload);
       }
     },
     onSuccess: () => {
@@ -287,10 +291,23 @@ export function DepartmentsPage() {
             </div>
           </div>
           <div>
-            <Label>Mô tả</Label>
+            <div className="mb-1 flex items-center justify-between">
+              <Label className="mb-0">Mô tả / Ghi chú</Label>
+              {form.description.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, description: '' })}
+                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-rose-600 hover:underline cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  <span>Xóa ghi chú</span>
+                </button>
+              )}
+            </div>
             <Input
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Mô tả hoặc ghi chú bộ phận..."
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
