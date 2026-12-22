@@ -1,14 +1,25 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, KeyRound, Power, Trash2, Pencil, ShieldCheck, CheckSquare, RotateCcw } from 'lucide-react';
+import { Plus, KeyRound, Power, Trash2, Pencil, ShieldCheck, CheckSquare, RotateCcw, Search, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import {
+  applyPermissionDependencies,
   getDefaultPermissionsForRole,
   getGroupedPermissionCatalog,
   PERMISSION_CATALOG,
+  PERMISSION_PRESETS,
+  togglePermissionWithDependencies,
   type PermissionKey,
+  type PermissionLevel,
 } from '@/lib/permissions';
+
+const LEVEL_BADGE_MAP: Record<PermissionLevel, { label: string; tone: 'info' | 'success' | 'warning' | 'danger' }> = {
+  view: { label: 'Xem', tone: 'info' },
+  edit: { label: 'Sửa', tone: 'success' },
+  approve: { label: 'Duyệt', tone: 'warning' },
+  admin: { label: 'Quản trị', tone: 'danger' },
+};
 import type { Department, Role, SystemUser } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
 
@@ -22,6 +33,7 @@ export function UsersPage() {
 
   const [permUseCustom, setPermUseCustom] = useState(false);
   const [selectedPerms, setSelectedPerms] = useState<PermissionKey[]>([]);
+  const [permSearch, setPermSearch] = useState('');
 
   const [form, setForm] = useState({
     email: '',
@@ -39,6 +51,24 @@ export function UsersPage() {
   });
 
   const permissionGroups = useMemo(() => getGroupedPermissionCatalog(), []);
+  const filteredPermissionGroups = useMemo(() => {
+    const q = permSearch.trim().toLowerCase();
+    return permissionGroups
+      .filter((g) => g.groupKey !== 'caddie' || permTarget?.role === 'CADDIE')
+      .map((g) => ({
+        ...g,
+        items: q
+          ? g.items.filter(
+              (item) =>
+                item.label.toLowerCase().includes(q) ||
+                item.description.toLowerCase().includes(q) ||
+                g.groupLabel.toLowerCase().includes(q) ||
+                item.key.toLowerCase().includes(q)
+            )
+          : g.items,
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [permissionGroups, permSearch, permTarget?.role]);
 
   const { data: departments = [] } = useQuery<Department[]>({
     queryKey: ['departments-list'],
@@ -143,10 +173,11 @@ export function UsersPage() {
 
   const openPermissionsDrawer = (u: SystemUser) => {
     setPermTarget(u);
+    setPermSearch('');
     setPermUseCustom(Boolean(u.useCustomPermissions));
     const initial =
       u.useCustomPermissions && Array.isArray(u.permissions)
-        ? (u.permissions as PermissionKey[])
+        ? applyPermissionDependencies(u.permissions as PermissionKey[])
         : getDefaultPermissionsForRole(u.role);
     setSelectedPerms(initial);
   };
@@ -155,9 +186,7 @@ export function UsersPage() {
     if (!permUseCustom) {
       setPermUseCustom(true);
     }
-    setSelectedPerms((prev) =>
-      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
-    );
+    setSelectedPerms((prev) => togglePermissionWithDependencies(prev, key));
   };
 
   const toggleGroupKeys = (keys: PermissionKey[]) => {
@@ -167,10 +196,13 @@ export function UsersPage() {
     const allChecked = keys.every((k) => selectedPerms.includes(k));
     setSelectedPerms((prev) => {
       if (allChecked) {
-        return prev.filter((k) => !keys.includes(k));
+        let next = [...prev];
+        for (const k of keys) {
+          if (next.includes(k)) next = togglePermissionWithDependencies(next, k);
+        }
+        return next;
       }
-      const next = new Set([...prev, ...keys]);
-      return Array.from(next);
+      return applyPermissionDependencies([...prev, ...keys]);
     });
   };
 
@@ -345,7 +377,7 @@ export function UsersPage() {
             ? `${permTarget.email} · Vai trò: ${permTarget.role}${permTarget.department ? ` (${permTarget.department.code})` : ''}`
             : ''
         }
-        width="max-w-2xl"
+        width="max-w-3xl"
       >
         {permTarget && (
           <div className="space-y-4">
@@ -362,7 +394,7 @@ export function UsersPage() {
                     </div>
                     <div className="text-[11px] text-zinc-500">
                       {permUseCustom
-                        ? 'Đang dùng danh sách quyền tùy chỉnh được tích bên dưới.'
+                        ? 'Đang dùng danh sách quyền tùy chỉnh (tự động bật quyền xem khi tích quyền sửa).'
                         : 'Đang kế thừa quyền mặc định theo vai trò hiện tại.'}
                     </div>
                   </div>
@@ -389,50 +421,60 @@ export function UsersPage() {
                   </div>
                 </div>
 
-                {permUseCustom && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-2.5 text-xs">
-                    <span className="text-zinc-600">
-                      Đã bật: <strong className="text-emerald-700">{selectedPerms.length}</strong> /{' '}
-                      {PERMISSION_CATALOG.length} quyền
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedPerms(getDefaultPermissionsForRole(permTarget.role))
-                        }
-                        className="rounded border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 cursor-pointer"
-                      >
-                        Nạp theo mặc định vai trò
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedPerms(
-                            PERMISSION_CATALOG.filter((p) => p.key !== 'caddie.self_service').map(
-                              (p) => p.key
-                            )
-                          )
-                        }
-                        className="rounded border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 cursor-pointer"
-                      >
-                        Chọn tất cả
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedPerms([])}
-                        className="rounded border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 cursor-pointer"
-                      >
-                        Bỏ chọn hết
-                      </button>
-                    </div>
+                {/* Presets 1 chạm */}
+                <div className="border-t border-zinc-200 pt-2.5 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-700">
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Mẫu phân quyền nhanh (bấm 1 chạm để điền sẵn):</span>
                   </div>
-                )}
+                  <div className="flex flex-wrap gap-1.5">
+                    {PERMISSION_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        title={preset.description}
+                        onClick={() => {
+                          setPermUseCustom(true);
+                          setSelectedPerms(applyPermissionDependencies(preset.permissions));
+                        }}
+                        className="rounded-md border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50 cursor-pointer transition-colors"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPermUseCustom(true);
+                        setSelectedPerms([]);
+                      }}
+                      className="rounded-md border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 cursor-pointer"
+                    >
+                      Bỏ chọn hết
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-2.5">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
+                    <Input
+                      value={permSearch}
+                      onChange={(e) => setPermSearch(e.target.value)}
+                      placeholder="Tìm nhanh quyền (VD: phép, chấm công, xóa, zalo)..."
+                      className="h-8 pl-8 text-xs bg-white"
+                    />
+                  </div>
+                  <span className="text-xs text-zinc-600 whitespace-nowrap">
+                    Đã bật: <strong className="text-emerald-700">{selectedPerms.length}</strong> /{' '}
+                    {totalCatalogCount} quyền
+                  </span>
+                </div>
               </div>
             )}
 
             <div className="space-y-3">
-              {permissionGroups.map((group) => {
+              {filteredPermissionGroups.map((group) => {
                 const groupKeys = group.items.map((item) => item.key);
                 const checkedCount = groupKeys.filter((k) => selectedPerms.includes(k)).length;
                 const allGroupChecked = checkedCount === groupKeys.length;
@@ -466,9 +508,11 @@ export function UsersPage() {
                           permTarget.role === 'ADMIN'
                             ? item.key !== 'caddie.self_service'
                             : selectedPerms.includes(item.key);
+                        const levelMeta = LEVEL_BADGE_MAP[item.level];
                         return (
                           <label
                             key={item.key}
+                            title={`Mã quyền: ${item.key}`}
                             className={`flex items-start gap-3 px-3.5 py-2.5 text-xs ${
                               isReadOnly
                                 ? 'cursor-default opacity-80'
@@ -485,9 +529,7 @@ export function UsersPage() {
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-medium text-zinc-900">{item.label}</span>
-                                <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
-                                  {item.key}
-                                </span>
+                                <Badge tone={levelMeta.tone}>{levelMeta.label}</Badge>
                               </div>
                               <p className="mt-0.5 text-[11px] text-zinc-500">{item.description}</p>
                             </div>

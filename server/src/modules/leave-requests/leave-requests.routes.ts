@@ -97,8 +97,8 @@ function canReceiveHrNotifications(req: Request): boolean {
   if (!req.user) return false;
   return (
     isAdminOrHR(req.user.role) ||
-    hasPermission(req.user, 'approvals.approve_all_depts') ||
-    hasPermission(req.user, 'leave_ledger.manage')
+    hasPermission(req.user, 'leave_requests.approve_all_depts') ||
+    hasPermission(req.user, 'notifications.view_hr')
   );
 }
 
@@ -212,7 +212,7 @@ router.get(
         : {}),
     };
 
-    const scopeForCount = hasPermission(req.user, 'approvals.approve_all_depts')
+    const scopeForCount = hasPermission(req.user, 'leave_requests.approve_all_depts')
       ? undefined
       : req.user!.departmentId ?? undefined;
 
@@ -249,7 +249,7 @@ router.get(
       }),
     ]);
 
-    const pendingForMeCount = hasPermission(req.user, 'approvals.approve_leave_ot')
+    const pendingForMeCount = hasPermission(req.user, 'leave_requests.approve')
       ? pendingDeptCount + pendingHrCount
       : 0;
 
@@ -272,7 +272,7 @@ router.get(
 
 router.post(
   '/',
-  requirePermission('approvals.submit_leave', 'approvals.approve_leave_ot'),
+  requirePermission('leave_requests.submit', 'leave_requests.approve'),
   asyncHandler(async (req, res) => {
     const body = createLeaveRequestSchema.parse(req.body);
     const today = getTodayVN();
@@ -396,8 +396,8 @@ router.post(
 
     const canImmediateApprove =
       body.applyImmediately &&
-      hasPermission(req.user, 'approvals.approve_leave_ot') &&
-      (hasPermission(req.user, 'approvals.approve_all_depts') ||
+      hasPermission(req.user, 'leave_requests.approve') &&
+      (hasPermission(req.user, 'leave_requests.approve_all_depts') ||
         req.user!.departmentId === employee.departmentId);
 
     const pastWeekEdit = isPastWeek(week, today);
@@ -602,7 +602,7 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
   }
 
   const canApproveDept =
-    hasPermission(req.user, 'approvals.approve_all_depts') ||
+    hasPermission(req.user, 'leave_requests.approve_all_depts') ||
     (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
   if (!canApproveDept) {
     throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt đơn nghỉ cho bộ phận của mình.');
@@ -799,25 +799,25 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
 
 router.patch(
   '/:id/approve',
-  requirePermission('approvals.approve_leave_ot'),
+  requirePermission('leave_requests.approve'),
   asyncHandler(approveLeaveToOfficial)
 );
 
 router.patch(
   '/:id/dept-approve',
-  requirePermission('approvals.approve_leave_ot'),
+  requirePermission('leave_requests.approve'),
   asyncHandler(approveLeaveToOfficial)
 );
 
 router.patch(
   '/:id/hr-approve',
-  requirePermission('approvals.approve_leave_ot'),
+  requirePermission('leave_requests.approve'),
   asyncHandler(approveLeaveToOfficial)
 );
 
 router.patch(
   '/:id/reject',
-  requirePermission('approvals.approve_leave_ot'),
+  requirePermission('leave_requests.approve'),
   asyncHandler(async (req, res) => {
     const body = rejectSchema.parse(req.body);
     const id = String(req.params.id);
@@ -833,7 +833,7 @@ router.patch(
     }
 
     const canReject =
-      hasPermission(req.user, 'approvals.approve_all_depts') ||
+      hasPermission(req.user, 'leave_requests.approve_all_depts') ||
       (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
     if (!canReject) {
       throw Errors.forbiddenDepartment('Bạn chỉ có thể từ chối đơn nghỉ của bộ phận mình.');
@@ -889,9 +889,9 @@ router.patch(
     }
 
     const canCancel =
-      hasPermission(req.user, 'approvals.approve_all_depts') ||
+      hasPermission(req.user, 'leave_requests.approve_all_depts') ||
       existing.requestedById === req.user!.id ||
-      (hasPermission(req.user, 'approvals.approve_leave_ot') &&
+      (hasPermission(req.user, 'leave_requests.approve') &&
         req.user!.departmentId === existing.departmentId);
 
     if (!canCancel) {

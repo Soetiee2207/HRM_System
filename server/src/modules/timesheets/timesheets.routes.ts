@@ -18,7 +18,7 @@ import {
 } from './timesheet.util';
 
 const router = Router();
-router.use(authenticate, requireNonCaddie, requirePermission('timesheets.manage'));
+router.use(authenticate, requireNonCaddie);
 
 const upsertCellSchema = z.object({
   employeeId: z.string().uuid('Nhân sự không hợp lệ.'),
@@ -347,6 +347,7 @@ async function buildTimesheetReport(params: {
 
 router.get(
   '/',
+  requirePermission('timesheets.view'),
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const month = Number(req.query.month) || 1;
@@ -377,6 +378,7 @@ router.get(
 
 router.put(
   '/row-note',
+  requirePermission('timesheets.edit'),
   asyncHandler(async (req, res) => {
     const body = upsertRowNoteSchema.parse(req.body);
 
@@ -461,6 +463,7 @@ router.put(
 
 router.put(
   '/cell',
+  requirePermission('timesheets.edit'),
   asyncHandler(async (req, res) => {
     const body = upsertCellSchema.parse(req.body);
     const period = getTimesheetPeriod(body.periodYear, body.periodMonth);
@@ -562,6 +565,7 @@ router.put(
 
 router.post(
   '/sync',
+  requirePermission('timesheets.edit'),
   asyncHandler(async (req, res) => {
     const body = syncSchema.parse(req.body);
     const period = getTimesheetPeriod(body.year, body.month);
@@ -681,6 +685,7 @@ router.post(
 
 router.put(
   '/lock',
+  requirePermission('timesheets.lock'),
   asyncHandler(async (req, res) => {
     const body = lockSchema.parse(req.body);
     const saved = await prisma.timesheetPeriodLock.upsert({
@@ -721,6 +726,7 @@ router.put(
 
 router.get(
   '/export',
+  requirePermission('timesheets.view'),
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const month = Number(req.query.month) || 1;

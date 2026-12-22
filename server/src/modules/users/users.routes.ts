@@ -9,7 +9,6 @@ import { Errors } from '../../utils/errors';
 import {
   getGroupedPermissionCatalog,
   PERMISSION_CATALOG,
-  PERMISSION_KEYS,
   resolveEffectivePermissions,
   sanitizePermissions,
 } from '../../utils/permissions.util';
@@ -19,7 +18,7 @@ const router = Router();
 
 router.use(authenticate, requirePermission('users.manage'));
 
-const permissionEnum = z.enum(PERMISSION_KEYS);
+const permissionKeySchema = z.string().min(1).max(80);
 
 const createUserSchema = z.object({
   email: z.string().email('Email không hợp lệ.'),
@@ -30,7 +29,7 @@ const createUserSchema = z.object({
   employeeId: z.string().uuid().nullable().optional(),
   isActive: z.boolean().optional().default(true),
   useCustomPermissions: z.boolean().optional().default(false),
-  permissions: z.array(permissionEnum).optional().default([]),
+  permissions: z.array(permissionKeySchema).optional().default([]),
 });
 
 const updateUserSchema = z.object({
@@ -40,12 +39,12 @@ const updateUserSchema = z.object({
   employeeId: z.string().uuid().nullable().optional(),
   isActive: z.boolean().optional(),
   useCustomPermissions: z.boolean().optional(),
-  permissions: z.array(permissionEnum).optional(),
+  permissions: z.array(permissionKeySchema).optional(),
 });
 
 const updatePermissionsSchema = z.object({
   useCustomPermissions: z.boolean(),
-  permissions: z.array(permissionEnum).default([]),
+  permissions: z.array(permissionKeySchema).default([]),
 });
 
 const resetPasswordSchema = z.object({

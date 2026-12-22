@@ -8,6 +8,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { autoCopyPreviousWeekIfEmpty } from '../../utils/autoCopyWeek.util';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
+import { shouldShowInWeeklySchedule } from '../../utils/caddieFilter.util';
 import { recordSystemLog } from '../../utils/systemLog.util';
 import {
   formatYMD,
@@ -424,7 +425,9 @@ router.get(
           countsAsDinner: r.countsAsDinner,
           description: r.description,
         })),
-        employees: dept.employees.map((emp) => {
+        employees: dept.employees
+          .filter((emp) => shouldShowInWeeklySchedule(dept.code, emp))
+          .map((emp) => {
           const daysMap: Record<
             string,
             {
@@ -1047,7 +1050,7 @@ router.post(
       }
     }
 
-    const employees = await prisma.employee.findMany({
+    const allEmployees = await prisma.employee.findMany({
       where: {
         status: 'ACTIVE',
         ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
@@ -1056,6 +1059,9 @@ router.post(
         department: { include: { shiftRules: true } },
       },
     });
+    const employees = allEmployees.filter((emp) =>
+      shouldShowInWeeklySchedule(emp.department.code, emp)
+    );
 
     if (employees.length === 0) {
       return res.json({ success: true, data: { affected: 0 } });

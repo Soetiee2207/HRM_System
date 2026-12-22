@@ -16,6 +16,7 @@ import {
   STANDARD_OFF_CODES,
 } from '../../utils/shiftFormula.util';
 import { Errors } from '../../utils/errors';
+import { shouldShowInWeeklySchedule } from '../../utils/caddieFilter.util';
 
 const DAY_COLS = ['D', 'E', 'F', 'G', 'H', 'I', 'J'];
 
@@ -123,7 +124,7 @@ export async function generateWeeklyExcelBuffer(params: {
   const week = getWeekByNumber(params.weekNumber, params.year);
   if (!week) throw Errors.validation('Tuần không hợp lệ.');
 
-  const departments = await prisma.department.findMany({
+  const rawDepartments = await prisma.department.findMany({
     where: {
       isActive: true,
       ...(params.departmentId ? { id: params.departmentId } : {}),
@@ -151,6 +152,11 @@ export async function generateWeeklyExcelBuffer(params: {
     },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
   });
+
+  const departments = rawDepartments.map((dept) => ({
+    ...dept,
+    employees: dept.employees.filter((emp) => shouldShowInWeeklySchedule(dept.code, emp)),
+  }));
 
   const wb = new ExcelJS.Workbook();
   wb.creator = 'HRM System - Dam Vac Golf & Resort';

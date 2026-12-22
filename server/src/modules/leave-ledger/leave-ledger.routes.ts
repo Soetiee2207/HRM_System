@@ -264,6 +264,7 @@ async function buildLeaveLedgerRows(params: {
 
 router.get(
   '/',
+  requirePermission('leave_ledger.view'),
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const month = Number(req.query.month) || 1;
@@ -298,6 +299,7 @@ router.get(
 
 router.get(
   '/employee/:employeeId',
+  requirePermission('leave_ledger.view'),
   asyncHandler(async (req, res) => {
     const employeeId = String(req.params.employeeId);
     const year = Number(req.query.year) || 2027;
@@ -804,6 +806,7 @@ router.post(
 
 router.get(
   '/export-excel',
+  requirePermission('leave_ledger.view'),
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const month = Number(req.query.month) || 1;
@@ -835,8 +838,11 @@ router.get(
       'TỔNG PHÉP',
     ];
     const dayHeaders = Array.from({ length: data.daysInMonth }, (_, i) => String(i + 1));
+    const hasCumulativeCol = month >= 2;
+    const cumulativeHeader = `TN1${month}`;
     const summaryHeaders = [
       'TN',
+      ...(hasCumulativeCol ? [cumulativeHeader] : []),
       'PC (THÁNG)',
       'PC (CẢ NĂM)',
       'NL',
@@ -912,6 +918,7 @@ router.get(
       const sm = row.selectedMonthSummary;
       vals.push(
         sm.usedAnnualInMonth,
+        ...(hasCumulativeCol ? [sm.cumulativeUsedAnnual] : []),
         sm.availableEndOfMonth,
         sm.fullYearRemainingEndOfMonth,
         sm.counts.NL,
@@ -927,10 +934,11 @@ router.get(
         row.config.notes ?? ''
       );
 
+      const pcColIndex = 9 + data.daysInMonth + (hasCumulativeCol ? 2 : 1);
       vals.forEach((v, cIdx) => {
         const cell = r.getCell(cIdx + 1);
         cell.value = v;
-        cell.font = { name: 'Arial', size: 9, bold: cIdx === 8 || cIdx === 9 + data.daysInMonth + 1 };
+        cell.font = { name: 'Arial', size: 9, bold: cIdx === 8 || cIdx === pcColIndex };
         cell.border = border;
         cell.alignment = {
           horizontal: cIdx === 2 || cIdx === allHeaders.length - 1 ? 'left' : 'center',

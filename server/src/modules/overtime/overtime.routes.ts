@@ -218,7 +218,7 @@ router.get(
       success: true,
       data: {
         items: items.map(serializeOvertime),
-        pendingForMeCount: hasPermission(req.user, 'approvals.approve_leave_ot')
+        pendingForMeCount: hasPermission(req.user, 'overtime.approve')
           ? pendingHrGlobalCount
           : 0,
         summary: {
@@ -556,11 +556,11 @@ router.get(
 
 router.post(
   '/batch-approve',
-  requirePermission('approvals.approve_leave_ot'),
+  requirePermission('overtime.approve'),
   asyncHandler(async (req, res) => {
     const body = batchApproveSchema.parse(req.body);
     const uniqueIds = Array.from(new Set(body.ids));
-    const scopeDeptId = hasPermission(req.user, 'approvals.approve_all_depts')
+    const scopeDeptId = hasPermission(req.user, 'overtime.approve_all_depts')
       ? undefined
       : req.user!.departmentId ?? undefined;
 
@@ -656,11 +656,11 @@ router.post(
 
 router.post(
   '/batch-reject',
-  requirePermission('approvals.approve_leave_ot'),
+  requirePermission('overtime.approve'),
   asyncHandler(async (req, res) => {
     const body = batchRejectSchema.parse(req.body);
     const uniqueIds = Array.from(new Set(body.ids));
-    const scopeDeptId = hasPermission(req.user, 'approvals.approve_all_depts')
+    const scopeDeptId = hasPermission(req.user, 'overtime.approve_all_depts')
       ? undefined
       : req.user!.departmentId ?? undefined;
 
@@ -705,7 +705,7 @@ router.post(
 
 router.post(
   '/',
-  requirePermission('approvals.submit_leave', 'approvals.approve_leave_ot'),
+  requirePermission('overtime.submit', 'overtime.approve'),
   asyncHandler(async (req, res) => {
     const body = createOvertimeSchema.parse(req.body);
     let hours: number;
@@ -770,7 +770,7 @@ router.post(
       }
     }
 
-    const canApproveOt = hasPermission(req.user, 'approvals.approve_leave_ot');
+    const canApproveOt = hasPermission(req.user, 'overtime.approve');
     const autoApprove = canApproveOt && body.approveImmediately;
     const isDeptMgr = !isAdminOrHR(req.user!.role);
 
@@ -973,7 +973,7 @@ router.delete(
 
 router.patch(
   '/:id/approve',
-  requirePermission('approvals.approve_leave_ot'),
+  requirePermission('overtime.approve'),
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const body = approveNoteSchema.parse(req.body ?? {});
@@ -991,7 +991,7 @@ router.patch(
     }
 
     const canApprove =
-      hasPermission(req.user, 'approvals.approve_all_depts') ||
+      hasPermission(req.user, 'overtime.approve_all_depts') ||
       (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
     if (!canApprove) {
       throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt phiếu tăng ca thuộc bộ phận của mình.');
@@ -1061,7 +1061,7 @@ router.patch(
 
 router.patch(
   '/:id/reject',
-  requirePermission('approvals.approve_leave_ot'),
+  requirePermission('overtime.approve'),
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const body = rejectNoteSchema.parse(req.body);
@@ -1076,7 +1076,7 @@ router.patch(
     }
 
     const canReject =
-      hasPermission(req.user, 'approvals.approve_all_depts') ||
+      hasPermission(req.user, 'overtime.approve_all_depts') ||
       (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
     if (!canReject) {
       throw Errors.forbiddenDepartment('Bạn chỉ có thể từ chối phiếu tăng ca thuộc bộ phận của mình.');

@@ -38,6 +38,7 @@ export interface LeaveMonthSnapshot {
   annualAccruedThisMonth: number;
   expiredCarryOver: number;
   usedAnnualInMonth: number;
+  cumulativeUsedAnnual: number;
   deductedCarryOver: number;
   deductedSeniority: number;
   deductedAnnual: number;
@@ -209,6 +210,7 @@ export function calculateEmployeeLeaveLedger(
   let remCarryOver = carryOverDays;
   let remSeniority = seniorityDays;
   let remAccruedAnnual = 0;
+  let runningCumulativeUsedAnnual = 0;
 
   const months: LeaveMonthSnapshot[] = [];
   const ytdTotals = {
@@ -312,6 +314,7 @@ export function calculateEmployeeLeaveLedger(
     const availableEndOfMonth = roundHalf(remCarryOver + remSeniority + remAccruedAnnual);
     const fullYearRemainingEndOfMonth = roundHalf(availableEndOfMonth + futureAnnual);
     const isOverdrawn = remAccruedAnnual < 0;
+    runningCumulativeUsedAnnual = roundHalf(runningCumulativeUsedAnnual + counts.TN);
 
     months.push({
       month: m,
@@ -320,6 +323,7 @@ export function calculateEmployeeLeaveLedger(
       annualAccruedThisMonth: accruedThisMonth,
       expiredCarryOver,
       usedAnnualInMonth: counts.TN,
+      cumulativeUsedAnnual: runningCumulativeUsedAnnual,
       deductedCarryOver,
       deductedSeniority,
       deductedAnnual,

@@ -50,6 +50,7 @@ export function EmployeesPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   const isAdminOrHR = hasPermission(user, 'employees.manage');
+  const canDeleteEmployee = hasPermission(user, 'employees.delete');
   const canViewAllDepts = hasPermission(user, 'employees.view_all_depts') || isAdminOrHR;
   const queryClient = useQueryClient();
 
@@ -477,15 +478,17 @@ export function EmployeesPage() {
                                 <Pencil className="h-3.5 w-3.5" />
                                 <span>Sửa</span>
                               </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="text-zinc-500 hover:text-red-600"
-                                onClick={() => setDeleteTarget(emp)}
-                                title="Cho nghỉ việc / Xóa hồ sơ"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
+                              {canDeleteEmployee && (
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="text-zinc-500 hover:text-red-600"
+                                  onClick={() => setDeleteTarget(emp)}
+                                  title="Cho nghỉ việc / Xóa hồ sơ"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
                             </>
                           )}
                         </div>

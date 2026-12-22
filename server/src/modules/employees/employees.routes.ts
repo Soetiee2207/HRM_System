@@ -61,6 +61,7 @@ const updateEmployeeSchema = employeeBaseSchema.partial();
 
 router.get(
   '/',
+  requirePermission('employees.view'),
   asyncHandler(async (req, res) => {
     const requestedDeptId = typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
@@ -309,7 +310,7 @@ router.patch(
 
 router.delete(
   '/:id',
-  requirePermission('employees.manage'),
+  requirePermission('employees.delete'),
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const hard = req.query.hard === 'true';

@@ -57,7 +57,7 @@ export function SchedulesPage() {
   const canEditAllDepts = hasPermission(user, 'schedules.edit_all_depts');
   const canLockUnlock = hasPermission(user, 'schedules.lock_unlock');
   const canExcelIo = hasPermission(user, 'schedules.excel_io');
-  const canApproveLeave = hasPermission(user, 'approvals.approve_leave_ot');
+  const canApproveLeave = hasPermission(user, 'leave_requests.approve');
   const isAdminOrHR = canViewAllDepts;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1127,6 +1127,11 @@ function DepartmentSection({
             <Badge tone="neutral" className="ml-1 tabular-nums">
               {dept.employees.length} NV
             </Badge>
+            {dept.code.toUpperCase() === 'BP.CADDIE' && (
+              <Badge tone="info">
+                Chỉ hiển thị Tổ trưởng &amp; Tổ phó · Caddie báo nghỉ qua Bot Zalo
+              </Badge>
+            )}
             {dept.extraDinnerPerDay > 0 && (
               <Badge tone="info" className="tabular-nums">
                 +{dept.extraDinnerPerDay} suất tối/ngày

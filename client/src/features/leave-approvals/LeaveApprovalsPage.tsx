@@ -54,15 +54,15 @@ export function LeaveApprovalsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
 
-  const canApproveLeave = hasPermission(user, 'approvals.approve_leave_ot');
+  const canApproveLeave = hasPermission(user, 'leave_requests.approve');
   const canViewAllDepts =
-    hasPermission(user, 'approvals.approve_all_depts') ||
+    hasPermission(user, 'leave_requests.approve_all_depts') ||
     hasPermission(user, 'employees.view_all_depts');
   const canSeeHrNotifications =
     user?.role === 'ADMIN' ||
     user?.role === 'HR_MANAGER' ||
-    hasPermission(user, 'leave_ledger.manage') ||
-    hasPermission(user, 'approvals.approve_all_depts');
+    hasPermission(user, 'notifications.view_hr') ||
+    hasPermission(user, 'leave_requests.approve_all_depts');
 
   const initialTab = (searchParams.get('tab') as TabKey) || 'PENDING';
   const [tab, setTab] = useState<TabKey>(

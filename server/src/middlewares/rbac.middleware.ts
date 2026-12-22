@@ -80,7 +80,9 @@ export function resolveScopedDepartmentId(
     isAdminOrHR(req.user.role) ||
     hasPermission(req.user, 'employees.view_all_depts') ||
     hasPermission(req.user, 'schedules.view_all_depts') ||
-    hasPermission(req.user, 'approvals.approve_all_depts') ||
+    hasPermission(req.user, 'leave_ledger.view_all_depts') ||
+    hasPermission(req.user, 'leave_requests.approve_all_depts') ||
+    hasPermission(req.user, 'overtime.approve_all_depts') ||
     hasPermission(req.user, 'dashboard.view_all_depts')
   ) {
     return requestedDepartmentId || undefined;

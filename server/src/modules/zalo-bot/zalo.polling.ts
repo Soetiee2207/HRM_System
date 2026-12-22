@@ -1,0 +1,74 @@
+import { prisma } from '../../config/db';
+import { ZaloBotClient, splitZaloMessageChunks } from './zalo.client';
+import { decryptZaloSecret } from './zalo.crypto';
+import { extractIncomingEvent, processZaloIncomingMessage } from './zalo.processor';
+
+let pollingActive = false;
+let stopRequested = false;
+
+export async function startZaloPollingIfConfigured() {
+  if (process.env.VERCEL || pollingActive) return;
+
+  const config = await prisma.zaloBotConfig.findUnique({
+    where: { code: 'caddie-leave' },
+  });
+  if (!config || !config.isActive || config.mode !== 'POLLING' || !config.botTokenEnc) {
+    return;
+  }
+
+  let token: string;
+  try {
+    token = decryptZaloSecret(config.botTokenEnc);
+  } catch (err) {
+    console.error('[ZaloPolling] Không thể giải mã bot token:', err);
+    return;
+  }
+
+  const client = new ZaloBotClient({ token });
+  pollingActive = true;
+  stopRequested = false;
+  console.log('[ZaloPolling] Đã khởi động long-polling cho Bot Zalo Caddie.');
+
+  while (!stopRequested) {
+    try {
+      const event = await client.getUpdates({ timeout: 20 });
+      if (!event) continue;
+
+      const extracted = extractIncomingEvent(event);
+      if (!extracted) continue;
+
+      const result = await processZaloIncomingMessage({
+        botId: config.id,
+        botDisplayName: config.botDisplayName,
+        approvalMode: config.approvalMode,
+        autoRegisterGroups: config.autoRegisterGroups,
+        ...extracted,
+      });
+
+      if (result.shouldSendReply && result.replyText) {
+        const chunks = splitZaloMessageChunks(result.replyText);
+        for (const chunk of chunks) {
+          await client.sendMessage({ chat_id: extracted.chatId, text: chunk });
+        }
+        await prisma.zaloInboxEvent.updateMany({
+          where: { messageId: extracted.messageId },
+          data: { replySent: true },
+        });
+      }
+    } catch (err) {
+      if (stopRequested) break;
+      console.error('[ZaloPolling] Lỗi chu kỳ polling:', err instanceof Error ? err.message : err);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+
+  pollingActive = false;
+  console.log('[ZaloPolling] Đã dừng long-polling.');
+}
+
+export async function restartZaloPolling() {
+  stopRequested = true;
+  await new Promise((r) => setTimeout(r, 200));
+  pollingActive = false;
+  void startZaloPollingIfConfigured();
+}

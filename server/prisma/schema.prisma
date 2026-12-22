@@ -210,6 +210,7 @@ model Employee {
   overtimeRecords    OvertimeRecord[]
   timesheetEntries   TimesheetEntry[]
   timesheetNotes     TimesheetEmployeeNote[]
+  zaloLink           ZaloCaddieLink?
 
   @@index([departmentId, sortOrder])
   @@index([status])
@@ -507,4 +508,74 @@ model SystemLog {
   @@index([actorId])
   @@index([severity])
   @@map("system_logs")
+}
+
+model ZaloBotConfig {
+  id                 String   @id @default(uuid()) @db.Uuid
+  code               String   @unique @default("caddie-leave") @db.VarChar(50)
+  name               String   @default("Bot Zalo Nghỉ phép Caddie") @db.VarChar(150)
+  botDisplayName     String?  @map("bot_display_name") @db.VarChar(150)
+  botTokenEnc        String?  @map("bot_token_enc") @db.Text
+  webhookSecretEnc   String?  @map("webhook_secret_enc") @db.Text
+  mode               String   @default("WEBHOOK") @db.VarChar(20)
+  approvalMode       String   @default("AUTO_APPROVE") @map("approval_mode") @db.VarChar(30)
+  isActive           Boolean  @default(false) @map("is_active")
+  autoRegisterGroups Boolean  @default(true) @map("auto_register_groups")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  groups      ZaloGroup[]
+  inboxEvents ZaloInboxEvent[]
+
+  @@map("zalo_bot_configs")
+}
+
+model ZaloGroup {
+  id            String    @id @default(uuid()) @db.Uuid
+  botId         String    @map("bot_id") @db.Uuid
+  chatId        String    @unique @map("chat_id") @db.VarChar(120)
+  name          String    @db.VarChar(200)
+  isActive      Boolean   @default(true) @map("is_active")
+  lastMessageAt DateTime? @map("last_message_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  bot ZaloBotConfig @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@index([botId])
+  @@map("zalo_groups")
+}
+
+model ZaloCaddieLink {
+  id              String   @id @default(uuid()) @db.Uuid
+  zaloUserId      String   @unique @map("zalo_user_id") @db.VarChar(120)
+  zaloDisplayName String?  @map("zalo_display_name") @db.VarChar(150)
+  employeeId      String   @unique @map("employee_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@map("zalo_caddie_links")
+}
+
+model ZaloInboxEvent {
+  id              String   @id @default(uuid()) @db.Uuid
+  botId           String   @map("bot_id") @db.Uuid
+  messageId       String   @unique @map("message_id") @db.VarChar(150)
+  chatId          String   @map("chat_id") @db.VarChar(120)
+  zaloUserId      String   @map("zalo_user_id") @db.VarChar(120)
+  zaloDisplayName String?  @map("zalo_display_name") @db.VarChar(150)
+  rawText         String   @map("raw_text") @db.Text
+  parsedCommand   String?  @map("parsed_command") @db.VarChar(50)
+  outcome         String   @db.VarChar(50)
+  replyText       String?  @map("reply_text") @db.Text
+  replySent       Boolean  @default(false) @map("reply_sent")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  bot ZaloBotConfig @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@index([botId, createdAt])
+  @@index([outcome])
+  @@map("zalo_inbox_events")
 }

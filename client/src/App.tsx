@@ -46,6 +46,9 @@ const SystemLogsPage = lazy(() =>
 const ProfilePage = lazy(() =>
   import('@/features/profile/ProfilePage').then((m) => ({ default: m.ProfilePage }))
 );
+const ZaloBotPage = lazy(() =>
+  import('@/features/zalo-bot/ZaloBotPage').then((m) => ({ default: m.ZaloBotPage }))
+);
 const CaddieShell = lazy(() =>
   import('@/features/caddie/CaddieShell').then((m) => ({ default: m.CaddieShell }))
 );
@@ -164,13 +167,13 @@ export function App() {
               >
                 <Route index element={<Navigate to="/dashboard" replace />} />
                 <Route path="dashboard" element={<DashboardPage />} />
-                <Route path="schedules" element={<SchedulesPage />} />
+                <Route path="schedules" element={<PermissionRoute permission="schedules.view"><SchedulesPage /></PermissionRoute>} />
                 <Route path="leave-approvals" element={<LeaveApprovalsPage />} />
-                <Route path="leave-ledger" element={<LeaveLedgerPage />} />
+                <Route path="leave-ledger" element={<PermissionRoute permission="leave_ledger.view"><LeaveLedgerPage /></PermissionRoute>} />
                 <Route
                   path="timesheets"
                   element={
-                    <PermissionRoute permission="timesheets.manage">
+                    <PermissionRoute permission="timesheets.view">
                       <TimesheetsPage />
                     </PermissionRoute>
                   }
@@ -184,7 +187,7 @@ export function App() {
                     </PermissionRoute>
                   }
                 />
-                <Route path="employees" element={<EmployeesPage />} />
+                <Route path="employees" element={<PermissionRoute permission="employees.view"><EmployeesPage /></PermissionRoute>} />
                 <Route
                   path="departments"
                   element={
@@ -198,6 +201,14 @@ export function App() {
                   element={
                     <PermissionRoute permission="users.manage">
                       <UsersPage />
+                    </PermissionRoute>
+                  }
+                />
+                <Route
+                  path="zalo-bot"
+                  element={
+                    <PermissionRoute permission="zalo_bot.manage">
+                      <ZaloBotPage />
                     </PermissionRoute>
                   }
                 />

@@ -34,7 +34,7 @@ export function LeaveLedgerPage() {
   const { user, serverToday } = useAuth();
   const canManageLeaveLedger = hasPermission(user, 'leave_ledger.manage');
   const canEditLeaveLedger = hasPermission(user, 'leave_ledger.edit') || canManageLeaveLedger;
-  const canViewAllDepts = hasPermission(user, 'employees.view_all_depts') || canManageLeaveLedger;
+  const canViewAllDepts = hasPermission(user, 'leave_ledger.view_all_depts') || canManageLeaveLedger;
   const queryClient = useQueryClient();
 
   const defaultYear = 2027;
@@ -417,8 +417,16 @@ export function LeaveLedgerPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
           <span>
-            <strong>TN</strong>: Tổng nghỉ phép
+            <strong>TN</strong>: Nghỉ phép riêng tháng {String(month).padStart(2, '0')}
           </span>
+          {month >= 2 && (
+            <>
+              <span>·</span>
+              <span className="text-amber-900">
+                <strong>TN1{month}</strong>: Lũy kế nghỉ phép từ T01→T{String(month).padStart(2, '0')}
+              </span>
+            </>
+          )}
           <span>·</span>
           <span>
             <strong>PC</strong>: Phép còn (Khả dụng đến T{String(month).padStart(2, '0')} / Cả năm)
@@ -485,9 +493,17 @@ export function LeaveLedgerPage() {
                   </th>
                 ))}
 
-                <th className="min-w-[42px] border-r border-zinc-200 bg-orange-100/70 px-1.5 py-2 text-center text-orange-950" title="Tổng nghỉ phép (NP/1/2P)">
+                <th className="min-w-[42px] border-r border-zinc-200 bg-orange-100/70 px-1.5 py-2 text-center text-orange-950" title={`Tổng nghỉ phép riêng Tháng ${String(month).padStart(2, '0')} (NP/1/2P)`}>
                   TN
                 </th>
+                {month >= 2 && (
+                  <th
+                    className="min-w-[50px] border-r border-zinc-200 bg-amber-100/80 px-1.5 py-2 text-center text-amber-950"
+                    title={`Tổng nghỉ phép lũy kế từ Tháng 01 đến hết Tháng ${String(month).padStart(2, '0')}/${year}`}
+                  >
+                    TN1{month}
+                  </th>
+                )}
                 <th className="min-w-[56px] border-r border-zinc-200 bg-emerald-100/80 px-1.5 py-2 text-center text-emerald-950" title="Phép còn lại">
                   PC
                 </th>
@@ -741,8 +757,16 @@ const LeaveLedgerRowItem = memo(function LeaveLedgerRowItem({
       })}
 
       <td className="border-r border-zinc-200 bg-orange-50/40 px-1.5 py-1.5 text-center font-semibold text-orange-900 tabular-nums">
-        {formatNum(metrics.TN)}
+        {formatNum(sm.usedAnnualInMonth)}
       </td>
+      {month >= 2 && (
+        <td
+          className="border-r border-zinc-200 bg-amber-50/60 px-1.5 py-1.5 text-center font-semibold text-amber-950 tabular-nums"
+          title={`Lũy kế nghỉ phép từ T01 đến T${String(month).padStart(2, '0')}: ${formatNum(sm.cumulativeUsedAnnual)} ngày`}
+        >
+          {formatNum(sm.cumulativeUsedAnnual)}
+        </td>
+      )}
       <td
         className={cn(
           'border-r border-zinc-200 px-1.5 py-1.5 text-center font-bold tabular-nums',
@@ -966,6 +990,7 @@ function EmployeeLeaveDetailDrawer({
                     <th className="px-2 py-2 text-center">Tháng</th>
                     <th className="px-2 py-2 text-center">Cộng tháng</th>
                     <th className="px-2 py-2 text-center">Đã nghỉ (TN)</th>
+                    <th className="px-2 py-2 text-center bg-amber-50 text-amber-900">Lũy kế</th>
                     <th className="px-2 py-2 text-center">Trừ Tồn</th>
                     <th className="px-2 py-2 text-center">Hủy Tồn</th>
                     <th className="px-2 py-2 text-center">Trừ Th.Niên</th>
@@ -987,6 +1012,9 @@ function EmployeeLeaveDetailDrawer({
                       </td>
                       <td className="px-2 py-1.5 text-center font-medium text-orange-800">
                         {m.usedAnnualInMonth ? formatNum(m.usedAnnualInMonth) : '—'}
+                      </td>
+                      <td className="px-2 py-1.5 text-center font-semibold text-amber-900 bg-amber-50/40">
+                        {formatNum(m.cumulativeUsedAnnual)}
                       </td>
                       <td className="px-2 py-1.5 text-center">
                         {m.deductedCarryOver ? formatNum(m.deductedCarryOver) : '—'}

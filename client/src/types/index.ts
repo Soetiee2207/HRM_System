@@ -586,6 +586,7 @@ export interface LeaveLedgerMonthSnapshot {
   annualAccruedThisMonth: number;
   expiredCarryOver: number;
   usedAnnualInMonth: number;
+  cumulativeUsedAnnual: number;
   deductedCarryOver: number;
   deductedSeniority: number;
   deductedAnnual: number;

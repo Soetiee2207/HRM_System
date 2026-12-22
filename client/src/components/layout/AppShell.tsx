@@ -20,6 +20,7 @@ import {
   ClipboardList,
   Bell,
   ScrollText,
+  Bot,
   UserCircle2,
   ChevronRight,
   X,
@@ -49,18 +50,25 @@ export function AppShell() {
   const isHR = user?.role === 'HR_MANAGER';
   const isAdminOrHR = isAdmin || isHR;
 
+  const canViewSchedules = hasPermission(user, 'schedules.view');
   const canViewReports = hasPermission(user, 'reports.view');
-  const canManageTimesheets = hasPermission(user, 'timesheets.manage');
+  const canViewTimesheets = hasPermission(user, 'timesheets.view');
+  const canViewLeaveLedger = hasPermission(user, 'leave_ledger.view');
+  const canViewEmployees = hasPermission(user, 'employees.view');
   const canManageDepartments = hasPermission(user, 'departments.manage');
   const canManageUsers = hasPermission(user, 'users.manage');
+  const canManageZaloBot = hasPermission(user, 'zalo_bot.manage');
   const canViewSystemLogs = hasPermission(user, 'system.view_logs');
-  const canApproveAny = hasPermission(user, 'approvals.approve_leave_ot');
+  const canApproveLeave = hasPermission(user, 'leave_requests.approve');
+  const canApproveOvertime = hasPermission(user, 'overtime.approve');
   const canViewLeaveApprovals =
-    hasPermission(user, 'approvals.submit_leave') || canApproveAny;
+    hasPermission(user, 'leave_requests.submit') || canApproveLeave;
+  const canViewOvertime =
+    hasPermission(user, 'overtime.submit') || canApproveOvertime;
   const canSeeHrNotifications =
     isAdminOrHR ||
-    hasPermission(user, 'leave_ledger.manage') ||
-    hasPermission(user, 'approvals.approve_all_depts');
+    hasPermission(user, 'notifications.view_hr') ||
+    hasPermission(user, 'leave_requests.approve_all_depts');
 
   const { data: leaveBadgeData } = useQuery<{ pendingForMeCount: number }>({
     queryKey: ['leave-requests-badge', user?.id],
@@ -68,7 +76,7 @@ export function AppShell() {
       const res = await http.get('/leave-requests', { params: { status: 'PENDING' } });
       return res.data.data;
     },
-    enabled: Boolean(user) && canApproveAny,
+    enabled: Boolean(user) && canApproveLeave,
     staleTime: 30 * 1000,
     refetchInterval: 60 * 1000,
   });
@@ -92,18 +100,18 @@ export function AppShell() {
       const res = await http.get('/overtime', { params: { status: 'PENDING_HR' } });
       return res.data.data;
     },
-    enabled: Boolean(user) && canApproveAny,
+    enabled: Boolean(user) && canApproveOvertime,
     staleTime: 30 * 1000,
     refetchInterval: 60 * 1000,
   });
 
-  const pendingBadgeCount = canApproveAny ? (leaveBadgeData?.pendingForMeCount ?? 0) : 0;
-  const pendingOvertimeCount = canApproveAny ? (overtimeBadgeData?.pendingForMeCount ?? 0) : 0;
+  const pendingBadgeCount = canApproveLeave ? (leaveBadgeData?.pendingForMeCount ?? 0) : 0;
+  const pendingOvertimeCount = canApproveOvertime ? (overtimeBadgeData?.pendingForMeCount ?? 0) : 0;
   const unreadHrNotifCount = canSeeHrNotifications ? (hrNotifBadgeData?.unreadCount ?? 0) : 0;
 
   const navItems = [
     { to: '/dashboard', label: 'Tổng quan', icon: LayoutDashboard, visible: true, badge: 0 },
-    { to: '/schedules', label: 'Lịch chia ca tuần', icon: CalendarDays, visible: true, badge: 0 },
+    { to: '/schedules', label: 'Lịch chia ca tuần', icon: CalendarDays, visible: canViewSchedules, badge: 0 },
     {
       to: '/leave-approvals',
       label: 'Duyệt lịch nghỉ',
@@ -111,23 +119,23 @@ export function AppShell() {
       visible: canViewLeaveApprovals,
       badge: pendingBadgeCount,
     },
-    { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, visible: true, badge: 0 },
+    { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, visible: canViewLeaveLedger, badge: 0 },
     {
       to: '/timesheets',
       label: 'Bảng chấm công',
       icon: ClipboardCheck,
-      visible: canManageTimesheets,
+      visible: canViewTimesheets,
       badge: 0,
     },
     {
       to: '/overtime',
       label: 'Tăng ca',
       icon: Clock,
-      visible: canViewLeaveApprovals,
+      visible: canViewOvertime,
       badge: pendingOvertimeCount,
     },
     { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: canViewReports, badge: 0 },
-    { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: true, badge: 0 },
+    { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: canViewEmployees, badge: 0 },
     {
       to: '/departments',
       label: 'Bộ phận & Công thức',
@@ -136,6 +144,7 @@ export function AppShell() {
       badge: 0,
     },
     { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, visible: canManageUsers, badge: 0 },
+    { to: '/zalo-bot', label: 'Bot Zalo Caddie', icon: Bot, visible: canManageZaloBot, badge: 0 },
     { to: '/system-logs', label: 'Nhật ký hệ thống', icon: ScrollText, visible: canViewSystemLogs, badge: 0 },
   ].filter((item) => item.visible);
 
@@ -465,10 +474,10 @@ export function AppShell() {
             </div>
             <div className="grid grid-cols-2 gap-2">
               {[
-                { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, show: true },
-                { to: '/timesheets', label: 'Bảng chấm công', icon: ClipboardCheck, show: canManageTimesheets },
-                { to: '/overtime', label: 'Tăng ca', icon: Clock, show: canViewLeaveApprovals },
-                { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, show: true },
+                { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, show: canViewLeaveLedger },
+                { to: '/timesheets', label: 'Bảng chấm công', icon: ClipboardCheck, show: canViewTimesheets },
+                { to: '/overtime', label: 'Tăng ca', icon: Clock, show: canViewOvertime },
+                { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, show: canViewEmployees },
                 { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, show: canViewReports },
                 {
                   to: '/departments',
@@ -477,6 +486,7 @@ export function AppShell() {
                   show: canManageDepartments,
                 },
                 { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, show: canManageUsers },
+                { to: '/zalo-bot', label: 'Bot Zalo Caddie', icon: Bot, show: canManageZaloBot },
                 { to: '/system-logs', label: 'Nhật ký hệ thống', icon: ScrollText, show: canViewSystemLogs },
               ]
                 .filter((i) => i.show)

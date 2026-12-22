@@ -63,9 +63,9 @@ export function OvertimePage() {
   const queryClient = useQueryClient();
 
   const canViewAllDepts =
-    hasPermission(user, 'approvals.approve_all_depts') ||
+    hasPermission(user, 'overtime.approve_all_depts') ||
     hasPermission(user, 'employees.view_all_depts');
-  const canApproveOt = hasPermission(user, 'approvals.approve_leave_ot');
+  const canApproveOt = hasPermission(user, 'overtime.approve');
   const isAdminOrHR = canApproveOt;
 
   const [activeTab, setActiveTab] = useState<OvertimeTab>('DETAIL');

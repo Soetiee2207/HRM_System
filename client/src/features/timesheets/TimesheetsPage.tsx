@@ -318,7 +318,9 @@ export function TimesheetsPage() {
   const period = data?.period;
   const days = period?.days ?? [];
   const isLocked = data?.lock.isLocked ?? false;
-  const canEditTimesheet = hasPermission(user, 'timesheets.manage') && !isLocked;
+  const canEditTimesheetPerm = hasPermission(user, 'timesheets.edit');
+  const canLockTimesheet = hasPermission(user, 'timesheets.lock');
+  const canEditTimesheet = canEditTimesheetPerm && !isLocked;
   const rawDepartments = data?.departments ?? [];
   const departments = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -448,34 +450,38 @@ export function TimesheetsPage() {
             <BookOpen className="h-3.5 w-3.5" />
             <span>Ký hiệu</span>
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isLocked || syncMutation.isPending}
-            onClick={() => syncMutation.mutate(false)}
-            title="Lấy dữ liệu mới từ Lịch chia ca tuần (giữ nguyên các ô HCNS đã chỉnh tay)"
-          >
-            <RefreshCw className={cn('h-3.5 w-3.5', syncMutation.isPending && 'animate-spin')} />
-            <span>Đồng bộ Lịch ca</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={lockMutation.isPending}
-            onClick={() => lockMutation.mutate(!isLocked)}
-          >
-            {isLocked ? (
-              <>
-                <Unlock className="h-3.5 w-3.5" />
-                <span>Mở khóa kỳ</span>
-              </>
-            ) : (
-              <>
-                <Lock className="h-3.5 w-3.5" />
-                <span>Chốt sổ kỳ</span>
-              </>
-            )}
-          </Button>
+          {canEditTimesheetPerm && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isLocked || syncMutation.isPending}
+              onClick={() => syncMutation.mutate(false)}
+              title="Lấy dữ liệu mới từ Lịch chia ca tuần (giữ nguyên các ô HCNS đã chỉnh tay)"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', syncMutation.isPending && 'animate-spin')} />
+              <span>Đồng bộ Lịch ca</span>
+            </Button>
+          )}
+          {canLockTimesheet && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={lockMutation.isPending}
+              onClick={() => lockMutation.mutate(!isLocked)}
+            >
+              {isLocked ? (
+                <>
+                  <Unlock className="h-3.5 w-3.5" />
+                  <span>Mở khóa kỳ</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>Chốt sổ kỳ</span>
+                </>
+              )}
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={() => window.print()}>
             <Printer className="h-3.5 w-3.5" />
             <span>In A4</span>

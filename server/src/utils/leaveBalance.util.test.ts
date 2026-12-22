@@ -110,3 +110,34 @@ test('classifyLeaveLedgerCode maps all standard off codes and Excel legacy codes
   assert.deepEqual(classifyLeaveLedgerCode('NKL'), { NKL: 1 });
   assert.deepEqual(classifyLeaveLedgerCode('OL'), { NKL: 1 });
 });
+
+test('cumulativeUsedAnnual accumulates from January across TN12, TN13, TN14 including 1/2P', () => {
+  const calc = calculateEmployeeLeaveLedger(
+    {
+      year: 2027,
+      contractDateYMD: '2023-01-01',
+      annualEntitlement: 12,
+      carryOverDays: 0,
+      carryOverExpiryDateYMD: '2027-03-31',
+      asOfDateYMD: '2027-12-31',
+    },
+    [
+      { workDate: '2027-01-10', shiftCode: 'NP' },
+      { workDate: '2027-02-05', shiftCode: '1/2P' },
+      { workDate: '2027-02-15', shiftCode: 'NP' },
+      { workDate: '2027-03-20', shiftCode: 'NP' },
+      { workDate: '2027-04-02', shiftCode: '1/2P' },
+    ]
+  );
+
+  assert.equal(calc.months[0].usedAnnualInMonth, 1);
+  assert.equal(calc.months[0].cumulativeUsedAnnual, 1);
+  assert.equal(calc.months[1].usedAnnualInMonth, 1.5);
+  assert.equal(calc.months[1].cumulativeUsedAnnual, 2.5); // TN12
+  assert.equal(calc.months[2].usedAnnualInMonth, 1);
+  assert.equal(calc.months[2].cumulativeUsedAnnual, 3.5); // TN13
+  assert.equal(calc.months[3].usedAnnualInMonth, 0.5);
+  assert.equal(calc.months[3].cumulativeUsedAnnual, 4); // TN14
+  assert.equal(calc.months[4].usedAnnualInMonth, 0);
+  assert.equal(calc.months[4].cumulativeUsedAnnual, 4); // TN15
+});
