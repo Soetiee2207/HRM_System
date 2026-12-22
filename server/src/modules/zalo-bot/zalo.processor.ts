@@ -78,6 +78,35 @@ function isEligibleCaddie(emp: {
   return true;
 }
 
+export function getCaddieNumberCandidates(raw: string): string[] {
+  const norm = normalizeCaddieNumber(raw);
+  const digits = raw.replace(/\D/g, '');
+  const set = new Set<string>();
+  if (norm) set.add(norm);
+  if (digits) {
+    set.add(digits);
+    const num = Number(digits);
+    if (Number.isFinite(num) && num >= 0) {
+      set.add(String(num));
+      set.add(String(num).padStart(2, '0'));
+    }
+  }
+  return Array.from(set);
+}
+
+export function buildEmployeeCodeMistakeMessage(
+  inputCode: string,
+  caddieNumber: string,
+  fullName: string,
+  context: 'REGISTER' | 'ACTION' = 'ACTION'
+): string {
+  const hint =
+    context === 'REGISTER'
+      ? `dk ${caddieNumber} ${fullName}`
+      : `dùng số #${caddieNumber} (VD: xnp ${caddieNumber} 25/12 lý do)`;
+  return `⚠️ "${inputCode}" là Mã nhân viên, không phải Mã Caddie.\nVui lòng dùng Mã Caddie của bạn (${hint}).`;
+}
+
 async function resolveTargetCaddie(params: {
   explicitCaddieNumber: string | null;
   zaloUserId: string;
@@ -91,15 +120,41 @@ async function resolveTargetCaddie(params: {
   };
 
   if (params.explicitCaddieNumber) {
-    const norm = normalizeCaddieNumber(params.explicitCaddieNumber);
-    const emp = await prisma.employee.findUnique({
-      where: { caddieNumber: norm },
+    const rawCode = params.explicitCaddieNumber.trim();
+    const candidates = getCaddieNumberCandidates(rawCode);
+    const norm = normalizeCaddieNumber(rawCode);
+    const emp = await prisma.employee.findFirst({
+      where: { caddieNumber: { in: candidates } },
       include,
     });
     if (!emp) {
+      // Check if user mistakenly entered employeeCode (e.g., 9069) instead of caddieNumber (e.g., 03)
+      const byEmpCode = await prisma.employee.findUnique({
+        where: { employeeCode: rawCode.replace(/^#/, '').toUpperCase() },
+        select: {
+          employeeCode: true,
+          caddieNumber: true,
+          fullName: true,
+          status: true,
+          position: true,
+          department: { select: { code: true } },
+        },
+      });
+      if (byEmpCode && isEligibleCaddie(byEmpCode) && byEmpCode.caddieNumber) {
+        return {
+          emp: null,
+          error: buildEmployeeCodeMistakeMessage(
+            rawCode.replace(/^#/, ''),
+            byEmpCode.caddieNumber,
+            byEmpCode.fullName,
+            'ACTION'
+          ),
+          nonCaddie: false,
+        };
+      }
       return {
         emp: null,
-        error: `Không tìm thấy Caddie #${norm} trong hệ thống nhân sự.`,
+        error: `Không tìm thấy Caddie #${norm} trong hệ thống nhân sự. Lưu ý: nhập Mã Caddie (số caddie), không nhập Mã nhân viên.`,
         nonCaddie: false,
       };
     }
@@ -297,14 +352,38 @@ async function handleSingleCommand(
   }
 
   if (cmd.kind === 'REGISTER') {
-    const emp = await prisma.employee.findUnique({
-      where: { caddieNumber: cmd.caddieNumber },
+    const candidates = getCaddieNumberCandidates(cmd.caddieNumber);
+    const emp = await prisma.employee.findFirst({
+      where: { caddieNumber: { in: candidates } },
       include: { department: { select: { code: true } } },
     });
     if (!emp) {
+      const cleanInput = cmd.caddieNumber.replace(/^#/, '').toUpperCase();
+      const byEmpCode = await prisma.employee.findUnique({
+        where: { employeeCode: cleanInput },
+        select: {
+          employeeCode: true,
+          caddieNumber: true,
+          fullName: true,
+          status: true,
+          position: true,
+          department: { select: { code: true } },
+        },
+      });
+      if (byEmpCode && isEligibleCaddie(byEmpCode) && byEmpCode.caddieNumber) {
+        return {
+          outcome: 'ERROR',
+          reply: buildEmployeeCodeMistakeMessage(
+            cleanInput,
+            byEmpCode.caddieNumber,
+            byEmpCode.fullName,
+            'REGISTER'
+          ),
+        };
+      }
       return {
         outcome: 'ERROR',
-        reply: `❌ Không tìm thấy Caddie #${cmd.caddieNumber} trong hệ thống.`,
+        reply: `❌ Không tìm thấy Caddie #${cmd.caddieNumber} trong hệ thống.\nLưu ý: Vui lòng nhập Mã Caddie (số caddie, VD: 03, 05, 137), không nhập Mã nhân viên.`,
       };
     }
     if (!isEligibleCaddie(emp)) {
@@ -313,7 +392,7 @@ async function handleSingleCommand(
     if (normalizePersonName(emp.fullName) !== normalizePersonName(cmd.fullName)) {
       return {
         outcome: 'ERROR',
-        reply: `❌ Họ tên chưa khớp với hồ sơ Caddie #${cmd.caddieNumber}. Vui lòng kiểm tra lại đúng họ tên đầy đủ.`,
+        reply: `❌ Họ tên chưa khớp với hồ sơ Caddie #${emp.caddieNumber}. Vui lòng kiểm tra lại đúng họ tên đầy đủ.`,
       };
     }
     if (!params.dryRun) {

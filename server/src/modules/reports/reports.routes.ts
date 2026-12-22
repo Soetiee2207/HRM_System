@@ -9,6 +9,7 @@ import { Errors } from '../../utils/errors';
 import { formatYMD, parseYMD } from '../../utils/week2027.util';
 import { normalizeShiftCode } from '../../utils/shiftFormula.util';
 import { createBackupSnapshot, serializeBackupPayload } from '../backup/backup.service';
+import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie, requirePermission('reports.view'));
@@ -99,7 +100,7 @@ async function computeMonthlyReport(params: {
   const deptSummaries = departments.map((dept) => {
     const activeDatesInDept = new Set<string>();
 
-    const empRows = dept.employees.map((emp) => {
+    const empRows = sortEmployeesByPosition(dept.employees).map((emp) => {
       let workUnits = 0;
       let workingDays = 0;
       let annualLeaveDays = 0;

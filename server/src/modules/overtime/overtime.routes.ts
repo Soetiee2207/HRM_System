@@ -16,6 +16,7 @@ import { Errors } from '../../utils/errors';
 import { createHrNotification } from '../../utils/hrNotification.util';
 import { recordSystemLog } from '../../utils/systemLog.util';
 import { formatYMD, getTodayVN, getWeekByDate, isPastWeek, parseYMD } from '../../utils/week2027.util';
+import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 import {
   aggregateOvertimeByEmployee,
   calculateOvertimeHours,
@@ -280,8 +281,11 @@ async function buildOvertimeSummaryData(params: {
           select: {
             id: true,
             employeeCode: true,
+            caddieNumber: true,
             fullName: true,
             position: true,
+            teamName: true,
+            sortOrder: true,
             compOffBalance: true,
           },
           orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
@@ -354,7 +358,7 @@ async function buildOvertimeSummaryData(params: {
 
   const deptRows = departments
     .map((dept) => {
-      const empRows = dept.employees
+      const empRows = sortEmployeesByPosition(dept.employees)
         .map((emp) => {
           const agg = aggMap.get(emp.id) ?? {
             approvedCount: 0,

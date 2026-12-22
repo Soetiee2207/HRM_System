@@ -20,6 +20,7 @@ import {
 } from '../../utils/phepNamImport.util';
 import { formatDMY, formatYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
 import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
+import { sortEmployeesWithDepartment } from '../../utils/employeeSort.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -124,6 +125,8 @@ async function buildLeaveLedgerRows(params: {
       caddieNumber: true,
       fullName: true,
       position: true,
+      teamName: true,
+      sortOrder: true,
       employmentType: true,
       status: true,
       joinDate: true,
@@ -164,9 +167,10 @@ async function buildLeaveLedgerRows(params: {
     ],
   });
 
+  const sortedEmployees = sortEmployeesWithDepartment(employees);
   const targetMonthPrefix = `${params.year}-${pad2(params.month)}-`;
 
-  const rows = employees.map((emp) => {
+  const rows = sortedEmployees.map((emp) => {
     const cfg = emp.annualLeaveConfigs[0];
     const contractYMD = getContractDateYMD(emp);
     const expiryYMD = cfg
@@ -353,6 +357,7 @@ router.get(
         employee: {
           id: emp.id,
           employeeCode: emp.employeeCode,
+          caddieNumber: emp.caddieNumber,
           fullName: emp.fullName,
           position: emp.position,
           department: emp.department,
@@ -894,58 +899,270 @@ router.get(
       return { width: 8 };
     });
 
-    data.rows.forEach((row, idx) => {
-      const r = ws.getRow(idx + 4);
-      r.height = 19;
-      const vals: Array<string | number> = [
-        idx + 1,
-        row.employeeCode,
-        row.fullName,
-        row.departmentCode,
-        formatDMY(row.contractDate),
-        row.config.annualEntitlement,
-        row.config.seniorityDays,
-        row.config.carryOverDays,
-        row.config.totalEntitlement,
-      ];
-
-      for (let d = 1; d <= data.daysInMonth; d++) {
-        const ymd = `${year}-${pad2(month)}-${pad2(d)}`;
-        const entry = row.monthDays[ymd];
-        vals.push(entry ? entry.shiftCode : '');
+    const getAnnualLeaveDayWeight = (rawCode?: string | null): number => {
+      const code = (rawCode ?? '').trim().toUpperCase();
+      if (!code) return 0;
+      if (code === 'NP' || code === 'P' || code === 'P1') return 1;
+      if (
+        code === '1/2P' ||
+        code === '0.5P' ||
+        code === '0,5P' ||
+        code.includes('1/2P') ||
+        code.includes('NỬA PHÉP')
+      ) {
+        return 0.5;
       }
+      return 0;
+    };
 
-      const sm = row.selectedMonthSummary;
-      vals.push(
-        sm.usedAnnualInMonth,
-        ...(hasCumulativeCol ? [sm.cumulativeUsedAnnual] : []),
-        sm.availableEndOfMonth,
-        sm.fullYearRemainingEndOfMonth,
-        sm.counts.NL,
-        sm.counts.NBL,
-        sm.counts.NT,
-        sm.counts.NBT,
-        sm.counts.NBG,
-        sm.counts.NO,
-        sm.counts.NCO,
-        sm.counts.NBH,
-        sm.counts.NTS,
-        sm.counts.NKL,
-        row.config.notes ?? ''
-      );
+    type DeptGroup = {
+      departmentId: string;
+      departmentCode: string;
+      departmentName: string;
+      rows: typeof data.rows;
+    };
+    const deptGroups: DeptGroup[] = [];
+    const deptMap = new Map<string, DeptGroup>();
+    for (const r of data.rows) {
+      let g = deptMap.get(r.departmentId);
+      if (!g) {
+        g = {
+          departmentId: r.departmentId,
+          departmentCode: r.departmentCode,
+          departmentName: r.departmentName,
+          rows: [],
+        };
+        deptMap.set(r.departmentId, g);
+        deptGroups.push(g);
+      }
+      g.rows.push(r);
+    }
 
-      const pcColIndex = 9 + data.daysInMonth + (hasCumulativeCol ? 2 : 1);
-      vals.forEach((v, cIdx) => {
-        const cell = r.getCell(cIdx + 1);
+    const totalCols = allHeaders.length;
+    const pcColIndex = 9 + data.daysInMonth + (hasCumulativeCol ? 2 : 1);
+    const makeEmptySummary = () => ({
+      daily: Array<number>(data.daysInMonth).fill(0),
+      TN: 0,
+      TN1x: 0,
+      PC_M: 0,
+      PC_Y: 0,
+      NL: 0,
+      NBL: 0,
+      NT: 0,
+      NBT: 0,
+      NBG: 0,
+      NO: 0,
+      NCO: 0,
+      NBH: 0,
+      NTS: 0,
+      NKL: 0,
+    });
+    const companyTotal = makeEmptySummary();
+
+    let curRowIdx = 4;
+    deptGroups.forEach((group, gIdx) => {
+      // Department header strip
+      ws.mergeCells(curRowIdx, 1, curRowIdx, totalCols);
+      const deptHeaderRow = ws.getRow(curRowIdx);
+      deptHeaderRow.height = 20;
+      const dhCell = deptHeaderRow.getCell(1);
+      dhCell.value = `${group.departmentCode} — ${group.departmentName} (${group.rows.length} NV)`;
+      dhCell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FF064E3B' } };
+      dhCell.alignment = { horizontal: 'left', vertical: 'middle' };
+      for (let c = 1; c <= totalCols; c++) {
+        const cell = deptHeaderRow.getCell(c);
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6F4EA' } };
+        cell.border = border;
+      }
+      curRowIdx++;
+
+      const deptTotal = makeEmptySummary();
+
+      group.rows.forEach((row, idx) => {
+        const r = ws.getRow(curRowIdx);
+        r.height = 19;
+        const displayName = row.caddieNumber
+          ? `${row.fullName} (#${row.caddieNumber})`
+          : row.fullName;
+        const vals: Array<string | number> = [
+          idx + 1,
+          row.employeeCode,
+          displayName,
+          row.departmentCode,
+          formatDMY(row.contractDate),
+          row.config.annualEntitlement,
+          row.config.seniorityDays,
+          row.config.carryOverDays,
+          row.config.totalEntitlement,
+        ];
+
+        for (let d = 1; d <= data.daysInMonth; d++) {
+          const ymd = `${year}-${pad2(month)}-${pad2(d)}`;
+          const entry = row.monthDays[ymd];
+          const code = entry ? entry.shiftCode : '';
+          vals.push(code);
+          const w = getAnnualLeaveDayWeight(code);
+          if (w > 0) {
+            deptTotal.daily[d - 1] += w;
+            companyTotal.daily[d - 1] += w;
+          }
+        }
+
+        const sm = row.selectedMonthSummary;
+        deptTotal.TN += sm.usedAnnualInMonth;
+        deptTotal.TN1x += sm.cumulativeUsedAnnual;
+        deptTotal.PC_M += sm.availableEndOfMonth;
+        deptTotal.PC_Y += sm.fullYearRemainingEndOfMonth;
+        deptTotal.NL += sm.counts.NL;
+        deptTotal.NBL += sm.counts.NBL;
+        deptTotal.NT += sm.counts.NT;
+        deptTotal.NBT += sm.counts.NBT;
+        deptTotal.NBG += sm.counts.NBG;
+        deptTotal.NO += sm.counts.NO;
+        deptTotal.NCO += sm.counts.NCO;
+        deptTotal.NBH += sm.counts.NBH;
+        deptTotal.NTS += sm.counts.NTS;
+        deptTotal.NKL += sm.counts.NKL;
+
+        companyTotal.TN += sm.usedAnnualInMonth;
+        companyTotal.TN1x += sm.cumulativeUsedAnnual;
+        companyTotal.PC_M += sm.availableEndOfMonth;
+        companyTotal.PC_Y += sm.fullYearRemainingEndOfMonth;
+        companyTotal.NL += sm.counts.NL;
+        companyTotal.NBL += sm.counts.NBL;
+        companyTotal.NT += sm.counts.NT;
+        companyTotal.NBT += sm.counts.NBT;
+        companyTotal.NBG += sm.counts.NBG;
+        companyTotal.NO += sm.counts.NO;
+        companyTotal.NCO += sm.counts.NCO;
+        companyTotal.NBH += sm.counts.NBH;
+        companyTotal.NTS += sm.counts.NTS;
+        companyTotal.NKL += sm.counts.NKL;
+
+        vals.push(
+          sm.usedAnnualInMonth,
+          ...(hasCumulativeCol ? [sm.cumulativeUsedAnnual] : []),
+          sm.availableEndOfMonth,
+          sm.fullYearRemainingEndOfMonth,
+          sm.counts.NL,
+          sm.counts.NBL,
+          sm.counts.NT,
+          sm.counts.NBT,
+          sm.counts.NBG,
+          sm.counts.NO,
+          sm.counts.NCO,
+          sm.counts.NBH,
+          sm.counts.NTS,
+          sm.counts.NKL,
+          row.config.notes ?? ''
+        );
+
+        vals.forEach((v, cIdx) => {
+          const cell = r.getCell(cIdx + 1);
+          cell.value = v;
+          cell.font = { name: 'Arial', size: 9, bold: cIdx === 8 || cIdx === pcColIndex };
+          cell.border = border;
+          cell.alignment = {
+            horizontal: cIdx === 2 || cIdx === totalCols - 1 ? 'left' : 'center',
+            vertical: 'middle',
+          };
+        });
+        curRowIdx++;
+      });
+
+      // Department total row (annual leave count per day)
+      const sumRow = ws.getRow(curRowIdx);
+      sumRow.height = 20;
+      const sumVals: Array<string | number> = [
+        '',
+        '',
+        `TỔNG NGHỈ PHÉP — ${group.departmentCode}`,
+        `${group.rows.length} NV`,
+        '',
+        '',
+        '',
+        '',
+        '',
+        ...deptTotal.daily.map((v) => (v > 0 ? v : '')),
+        deptTotal.TN,
+        ...(hasCumulativeCol ? [deptTotal.TN1x] : []),
+        deptTotal.PC_M,
+        deptTotal.PC_Y,
+        deptTotal.NL || '',
+        deptTotal.NBL || '',
+        deptTotal.NT || '',
+        deptTotal.NBT || '',
+        deptTotal.NBG || '',
+        deptTotal.NO || '',
+        deptTotal.NCO || '',
+        deptTotal.NBH || '',
+        deptTotal.NTS || '',
+        deptTotal.NKL || '',
+        '',
+      ];
+      sumVals.forEach((v, cIdx) => {
+        const cell = sumRow.getCell(cIdx + 1);
         cell.value = v;
-        cell.font = { name: 'Arial', size: 9, bold: cIdx === 8 || cIdx === pcColIndex };
+        cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF064E3B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
         cell.border = border;
         cell.alignment = {
-          horizontal: cIdx === 2 || cIdx === allHeaders.length - 1 ? 'left' : 'center',
+          horizontal: cIdx === 2 ? 'left' : 'center',
           vertical: 'middle',
         };
       });
+      curRowIdx++;
+
+      // Spacer row between departments
+      if (gIdx < deptGroups.length - 1) {
+        const spacer = ws.getRow(curRowIdx);
+        spacer.height = 12;
+        curRowIdx++;
+      }
     });
+
+    if (deptGroups.length > 1) {
+      const grandRow = ws.getRow(curRowIdx);
+      grandRow.height = 22;
+      const grandVals: Array<string | number> = [
+        '',
+        '',
+        'TỔNG TOÀN CÔNG TY',
+        `${data.rows.length} NV`,
+        '',
+        '',
+        '',
+        '',
+        '',
+        ...companyTotal.daily.map((v) => (v > 0 ? v : '')),
+        companyTotal.TN,
+        ...(hasCumulativeCol ? [companyTotal.TN1x] : []),
+        companyTotal.PC_M,
+        companyTotal.PC_Y,
+        companyTotal.NL || '',
+        companyTotal.NBL || '',
+        companyTotal.NT || '',
+        companyTotal.NBT || '',
+        companyTotal.NBG || '',
+        companyTotal.NO || '',
+        companyTotal.NCO || '',
+        companyTotal.NBH || '',
+        companyTotal.NTS || '',
+        companyTotal.NKL || '',
+        '',
+      ];
+      grandVals.forEach((v, cIdx) => {
+        const cell = grandRow.getCell(cIdx + 1);
+        cell.value = v;
+        cell.font = { name: 'Arial', size: 9.5, bold: true, color: { argb: 'FF09090B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE4E4E7' } };
+        cell.border = border;
+        cell.alignment = {
+          horizontal: cIdx === 2 ? 'left' : 'center',
+          vertical: 'middle',
+        };
+      });
+    }
 
     const buf = Buffer.from(await wb.xlsx.writeBuffer());
     const filename = `BANG_PHEP_THANG_${pad2(month)}_${year}.xlsx`;

@@ -9,6 +9,7 @@ import { autoCopyPreviousWeekIfEmpty } from '../../utils/autoCopyWeek.util';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
 import { shouldShowInWeeklySchedule } from '../../utils/caddieFilter.util';
+import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 import { recordSystemLog } from '../../utils/systemLog.util';
 import {
   formatYMD,
@@ -425,9 +426,9 @@ router.get(
           countsAsDinner: r.countsAsDinner,
           description: r.description,
         })),
-        employees: dept.employees
-          .filter((emp) => shouldShowInWeeklySchedule(dept.code, emp))
-          .map((emp) => {
+        employees: sortEmployeesByPosition(
+          dept.employees.filter((emp) => shouldShowInWeeklySchedule(dept.code, emp))
+        ).map((emp) => {
           const daysMap: Record<
             string,
             {

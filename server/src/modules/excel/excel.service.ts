@@ -17,6 +17,7 @@ import {
 } from '../../utils/shiftFormula.util';
 import { Errors } from '../../utils/errors';
 import { shouldShowInWeeklySchedule } from '../../utils/caddieFilter.util';
+import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 
 const DAY_COLS = ['D', 'E', 'F', 'G', 'H', 'I', 'J'];
 
@@ -155,7 +156,9 @@ export async function generateWeeklyExcelBuffer(params: {
 
   const departments = rawDepartments.map((dept) => ({
     ...dept,
-    employees: dept.employees.filter((emp) => shouldShowInWeeklySchedule(dept.code, emp)),
+    employees: sortEmployeesByPosition(
+      dept.employees.filter((emp) => shouldShowInWeeklySchedule(dept.code, emp))
+    ),
   }));
 
   const wb = new ExcelJS.Workbook();

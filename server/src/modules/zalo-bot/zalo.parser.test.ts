@@ -4,8 +4,26 @@ import { parseCaddieCommandLine, parseCaddieMessage } from './zalo.parser';
 
 const REF = '2026-12-22';
 
-test('parseCaddieCommandLine parses dk, hd, tracuu accurately', () => {
+test('parseCaddieCommandLine parses dk, hd, tracuu accurately including 1-3 digit caddie codes', () => {
   assert.deepEqual(parseCaddieCommandLine('hd', { refYMD: REF }), { kind: 'HELP', command: 'hd' });
+  assert.deepEqual(parseCaddieCommandLine('dk 3 Trần Thị Hồng Nhung', { refYMD: REF }), {
+    kind: 'REGISTER',
+    command: 'dk',
+    caddieNumber: '03',
+    fullName: 'Trần Thị Hồng Nhung',
+  });
+  assert.deepEqual(parseCaddieCommandLine('dk #03 Trần Thị Hồng Nhung', { refYMD: REF }), {
+    kind: 'REGISTER',
+    command: 'dk',
+    caddieNumber: '03',
+    fullName: 'Trần Thị Hồng Nhung',
+  });
+  assert.deepEqual(parseCaddieCommandLine('dk 137 Lê Thị Linh', { refYMD: REF }), {
+    kind: 'REGISTER',
+    command: 'dk',
+    caddieNumber: '137',
+    fullName: 'Lê Thị Linh',
+  });
   assert.deepEqual(parseCaddieCommandLine('dk 5 Nguyễn Thị Lan', { refYMD: REF }), {
     kind: 'REGISTER',
     command: 'dk',
@@ -17,10 +35,10 @@ test('parseCaddieCommandLine parses dk, hd, tracuu accurately', () => {
     command: 'tracuu',
     caddieNumber: null,
   });
-  assert.deepEqual(parseCaddieCommandLine('tracuu 12', { refYMD: REF }), {
+  assert.deepEqual(parseCaddieCommandLine('tracuu 246', { refYMD: REF }), {
     kind: 'LOOKUP',
     command: 'tracuu',
-    caddieNumber: '12',
+    caddieNumber: '246',
   });
 });
 

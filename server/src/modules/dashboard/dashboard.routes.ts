@@ -9,6 +9,7 @@ import {
   getContractDateYMD,
 } from '../../utils/leaveBalance.util';
 import { formatYMD, getActiveWeekNumber, getTodayVN, parseYMD } from '../../utils/week2027.util';
+import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 
 const router = Router();
 router.use(authenticate);
@@ -203,7 +204,7 @@ router.get(
 
     for (const dept of departments) {
       let deptHasAnySchedule = false;
-      for (const emp of dept.employees) {
+      for (const emp of sortEmployeesByPosition(dept.employees)) {
         totalActiveEmployees += 1;
         const entry = emp.schedules[0];
         if (!entry) {

@@ -10,6 +10,7 @@ import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
 import { formatDMY, formatYMD, parseYMD } from '../../utils/week2027.util';
 import { recordSystemLog } from '../../utils/systemLog.util';
+import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 import {
   computeEmployeeTimesheetTotals,
   evaluateManualTimesheetSymbol,
@@ -199,7 +200,7 @@ async function buildTimesheetReport(params: {
 
   const builtDepartments = departments
     .map((dept) => {
-      const empRows = dept.employees.map((emp) => {
+      const empRows = sortEmployeesByPosition(dept.employees).map((emp) => {
         const scheduleByDate = new Map(
           emp.schedules.map((s) => [formatYMD(s.workDate), s])
         );

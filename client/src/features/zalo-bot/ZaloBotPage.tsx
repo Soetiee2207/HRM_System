@@ -75,25 +75,26 @@ interface ZaloLogDto {
 
 const HELP_GUIDE_TEXT = `📋 HƯỚNG DẪN BÁO NGHỈ CADDIE (BOT ZALO)
 ────────────────────────
-1. Liên kết Zalo với số Caddie (chỉ làm 1 lần):
-   dk <số caddie> <Họ và tên>
-   VD: dk 05 Nguyễn Thị Lan
+1. Liên kết Zalo với Mã Caddie (chỉ làm 1 lần):
+   dk <mã caddie> <Họ và tên>
+   VD: dk 03 Trần Thị Hồng Nhung
+   (Lưu ý: Dùng Mã Caddie / số caddie như 03, 05, 137 — KHÔNG dùng Mã nhân viên 9xxx)
 
-2. Báo nghỉ (bỏ số caddie nếu đã dk):
-   • Nghỉ tuần: xnt 25/12  |  xnt 05 25/12
-   • Nghỉ phép: xnp 25/12 lý do  |  xnp 05 25/12 việc gia đình
+2. Báo nghỉ (bỏ mã caddie nếu đã dk):
+   • Nghỉ tuần: xnt 25/12  |  xnt 03 25/12
+   • Nghỉ phép: xnp 25/12 lý do  |  xnp 03 25/12 việc gia đình
    • Nửa phép:  xnp 25/12 0,5 lý do
    • Nhiều ngày: xnp 25/12-27/12  hoặc  xnp 25/12, 27/12
    • Loại khác: xnkl (không lương), xnb (bù giờ), xnl (lễ), xnbl (bù lễ), xnbt (bù tuần), xno (ốm), xnco (con ốm), xnbh (BH), xnts (thai sản)
 
 3. Đổi / Hủy ngày nghỉ:
-   • huy xnp 25/12  (hoặc huy xnp 05 25/12)
+   • huy xnp 25/12  (hoặc huy xnp 03 25/12)
    • dc xnp 25/12 sang 27/12
 
 4. Tra cứu phép còn lại:
-   • tracuu  (hoặc tracuu 05)
+   • tracuu  (hoặc tracuu 03)
 
-⚠ Lưu ý: Bot chỉ ghi nhận cho nhân sự Caddie. Bộ phận khác & Quản lý vui lòng thao tác trên Lịch chia ca tuần HRM.`;
+⚠ Lưu ý: Bot chỉ dùng Mã Caddie làm chuẩn và chỉ ghi nhận cho nhân sự Caddie. Bộ phận khác & Quản lý vui lòng thao tác trên Lịch chia ca tuần HRM.`;
 
 export function ZaloBotPage() {
   const queryClient = useQueryClient();
@@ -410,7 +411,7 @@ export function ZaloBotPage() {
                     Test thử cú pháp trực tiếp (không ghi dữ liệu thật)
                   </div>
                   <div className="text-xs text-zinc-600">
-                    Thử các lệnh: <code>hd</code>, <code>dk 01 Họ tên</code>, <code>xnp 01 25/12 lý do</code>, <code>xnp 01 25/12 0,5</code>, <code>xnt 01 26/12</code>, <code>tracuu 01</code>...
+                    Luôn nhập <strong>Mã Caddie</strong> (VD: <code>03</code>, <code>137</code>), không nhập Mã nhân viên (<code>9xxx</code>). Thử: <code>hd</code>, <code>dk 03 Trần Thị Hồng Nhung</code>, <code>dk 9069 Trần Thị Hồng Nhung</code>, <code>xnp 03 25/12 lý do</code>, <code>tracuu 03</code>...
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -511,7 +512,8 @@ export function ZaloBotPage() {
               <table className="w-full border-collapse text-xs">
                 <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase text-zinc-600">
                   <tr>
-                    <th className="px-3 py-2.5">Số Caddie</th>
+                    <th className="px-3 py-2.5">Mã Caddie (Bot)</th>
+                    <th className="px-3 py-2.5">Mã NV</th>
                     <th className="px-3 py-2.5">Họ và tên</th>
                     <th className="px-3 py-2.5">Tên Zalo</th>
                     <th className="px-3 py-2.5">Zalo User ID</th>
@@ -522,8 +524,8 @@ export function ZaloBotPage() {
                 <tbody className="divide-y divide-zinc-200">
                   {links.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-zinc-500">
-                        Chưa có Caddie nào liên kết. Hướng dẫn Caddie nhắn: <code>dk &lt;số caddie&gt; &lt;Họ tên&gt;</code>
+                      <td colSpan={7} className="px-4 py-8 text-center text-zinc-500">
+                        Chưa có Caddie nào liên kết. Hướng dẫn Caddie nhắn: <code>dk &lt;mã caddie&gt; &lt;Họ tên&gt;</code> (không dùng Mã NV).
                       </td>
                     </tr>
                   ) : (
@@ -531,6 +533,9 @@ export function ZaloBotPage() {
                       <tr key={l.id} className="hover:bg-zinc-50/70">
                         <td className="px-3 py-2.5 font-mono font-bold text-emerald-800">
                           #{l.employee.caddieNumber}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-600">
+                          {l.employee.employeeCode}
                         </td>
                         <td className="px-3 py-2.5 font-medium text-zinc-900">
                           {l.employee.fullName}

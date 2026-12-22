@@ -6,6 +6,8 @@ import {
   Search,
   RefreshCw,
   CalendarRange,
+  ChevronDown,
+  ChevronRight,
   Settings2,
   Info,
   X,
@@ -25,6 +27,11 @@ import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { LeaveLedgerCellEditor } from '@/components/leave-ledger/LeaveLedgerCellEditor';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { cn } from '@/lib/utils';
+import {
+  buildDailyLeaveTooltip,
+  groupLeaveLedgerByDepartment,
+  type LeaveLedgerDepartmentGroup,
+} from './leaveLedgerGroup.util';
 
 function formatNum(v: number) {
   return Number.isInteger(v) ? String(v) : v.toFixed(1);
@@ -54,10 +61,11 @@ export function LeaveLedgerPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [rolloverOpen, setRolloverOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [visibleCount, setVisibleCount] = useState(60);
+  const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
+  const [deptVisibleLimits, setDeptVisibleLimits] = useState<Record<string, number>>({});
 
   useEffect(() => {
-    setVisibleCount(60);
+    setDeptVisibleLimits({});
   }, [year, month, departmentId, statusFilter, empTypeFilter, search]);
 
   const { data: departments = [] } = useQuery<Department[]>({
@@ -239,14 +247,31 @@ export function LeaveLedgerPage() {
     );
   }, [allRows, search]);
 
-  const visibleRows = useMemo(() => rows.slice(0, visibleCount), [rows, visibleCount]);
-  const hasMoreRows = visibleRows.length < rows.length;
+  const { groups: deptGroups, companyTotals } = useMemo(
+    () => groupLeaveLedgerByDepartment(rows, daysArray, year, month, summaryMode),
+    [rows, daysArray, year, month, summaryMode]
+  );
+
+  const totalColCount = 10 + daysArray.length + (month >= 2 ? 3 : 2) + 9 + 1;
+
+  const { deptRowOffsets, totalNavigableRows } = useMemo(() => {
+    const offsets: Record<string, number> = {};
+    let cursor = 0;
+    for (const g of deptGroups) {
+      offsets[g.departmentId] = cursor;
+      if (!collapsedDepts[g.departmentId]) {
+        const limit = search.trim() ? g.rows.length : (deptVisibleLimits[g.departmentId] ?? 80);
+        cursor += Math.min(g.rows.length, limit);
+      }
+    }
+    return { deptRowOffsets: offsets, totalNavigableRows: cursor };
+  }, [deptGroups, collapsedDepts, deptVisibleLimits, search]);
 
   const navigateCell = useCallback(
     (rowIndex: number, colIndex: number, dRow: number, dCol: number) => {
       const nextRow = rowIndex + dRow;
       const nextCol = colIndex + dCol;
-      if (nextRow < 0 || nextRow >= visibleRows.length || nextCol < 0 || nextCol >= daysArray.length) {
+      if (nextRow < 0 || nextRow >= totalNavigableRows || nextCol < 0 || nextCol >= daysArray.length) {
         return;
       }
       const el = document.querySelector<HTMLButtonElement>(
@@ -254,7 +279,7 @@ export function LeaveLedgerPage() {
       );
       el?.focus();
     },
-    [visibleRows.length, daysArray.length]
+    [totalNavigableRows, daysArray.length]
   );
 
   const handleSaveCell = useCallback(
@@ -356,8 +381,8 @@ export function LeaveLedgerPage() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tên, Mã NV..."
-              className="h-8 w-40 pl-8 text-xs"
+              placeholder="Tên, Mã NV, #Caddie..."
+              className="h-8 w-44 pl-8 text-xs"
             />
           </div>
 
@@ -408,9 +433,33 @@ export function LeaveLedgerPage() {
         <div className="flex items-center gap-1.5">
           <Info className="h-3.5 w-3.5 text-emerald-700" />
           <span>
-            Hiển thị <strong>{visibleRows.length}</strong> / <strong>{rows.length}</strong> nhân sự · Bấm vào tên nhân viên để xem{' '}
-            <strong>diễn biến 12 tháng</strong> &amp; chỉnh quỹ phép đầu năm.
+            Hiển thị <strong>{rows.length}</strong> nhân sự · <strong>{deptGroups.length}</strong> phòng ban · Bấm tên NV để xem{' '}
+            <strong>12 tháng</strong> &amp; chỉnh quỹ phép.
           </span>
+          {deptGroups.length > 1 && (
+            <div className="ml-2 inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const next: Record<string, boolean> = {};
+                  deptGroups.forEach((g) => {
+                    next[g.departmentId] = true;
+                  });
+                  setCollapsedDepts(next);
+                }}
+                className="rounded border border-emerald-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-emerald-900 hover:bg-emerald-50 cursor-pointer"
+              >
+                Thu gọn tất cả
+              </button>
+              <button
+                type="button"
+                onClick={() => setCollapsedDepts({})}
+                className="rounded border border-emerald-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-emerald-900 hover:bg-emerald-50 cursor-pointer"
+              >
+                Mở rộng tất cả
+              </button>
+            </div>
+          )}
           {isFetching && !isLoading && (
             <Badge tone="info" className="ml-1">Đang cập nhật...</Badge>
           )}
@@ -437,16 +486,7 @@ export function LeaveLedgerPage() {
       </div>
 
       {/* Main Grid */}
-      <div
-        className="flex-1 overflow-auto pb-20 md:pb-0"
-        onScroll={(e) => {
-          if (!hasMoreRows) return;
-          const el = e.currentTarget;
-          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
-            setVisibleCount((prev) => Math.min(prev + 60, rows.length));
-          }
-        }}
-      >
+      <div className="flex-1 overflow-auto pb-20 md:pb-0">
         {isLoading ? (
           <div className="py-12 text-center text-xs text-zinc-500">
             Đang tổng hợp Bảng Phép Tháng {String(month).padStart(2, '0')}/{year}...
@@ -456,7 +496,6 @@ export function LeaveLedgerPage() {
             Không có nhân sự phù hợp bộ lọc.
           </div>
         ) : (
-          <>
           <table className="w-full border-collapse text-[12px]">
             <thead className="sticky top-0 z-20 border-b border-emerald-200 bg-emerald-50 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
               <tr>
@@ -521,14 +560,33 @@ export function LeaveLedgerPage() {
             </thead>
 
             <tbody className="divide-y divide-zinc-200">
-              {visibleRows.map((row, idx) => (
-                <LeaveLedgerRowItem
-                  key={row.employeeId}
-                  row={row}
-                  idx={idx}
+              {deptGroups.map((group, gIdx) => (
+                <LeaveLedgerDepartmentSection
+                  key={group.departmentId}
+                  group={group}
+                  isLastGroup={gIdx === deptGroups.length - 1}
                   year={year}
                   month={month}
                   daysArray={daysArray}
+                  totalColCount={totalColCount}
+                  rowStartOffset={deptRowOffsets[group.departmentId] ?? 0}
+                  visibleLimit={search.trim() ? group.rows.length : (deptVisibleLimits[group.departmentId] ?? 80)}
+                  onExpandRows={(mode) =>
+                    setDeptVisibleLimits((prev) => ({
+                      ...prev,
+                      [group.departmentId]:
+                        mode === 'ALL'
+                          ? group.rows.length
+                          : (prev[group.departmentId] ?? 80) + 80,
+                    }))
+                  }
+                  collapsed={Boolean(collapsedDepts[group.departmentId])}
+                  onToggleCollapse={() =>
+                    setCollapsedDepts((prev) => ({
+                      ...prev,
+                      [group.departmentId]: !prev[group.departmentId],
+                    }))
+                  }
                   summaryMode={summaryMode}
                   canEditLeaveLedger={canEditLeaveLedger}
                   onOpenDetail={handleOpenDetail}
@@ -538,29 +596,67 @@ export function LeaveLedgerPage() {
                 />
               ))}
             </tbody>
+            {deptGroups.length > 1 && (
+              <tfoot className="sticky bottom-0 z-20 border-t-2 border-zinc-300 bg-zinc-100 shadow-[0_-1px_0_#d4d4d8]">
+                <tr className="text-[11px] font-bold text-zinc-950">
+                  <td
+                    colSpan={2}
+                    className="sticky left-0 z-30 border-r border-zinc-300 bg-zinc-100 px-2.5 py-2 uppercase tracking-wide whitespace-nowrap"
+                  >
+                    TỔNG TOÀN CÔNG TY
+                  </td>
+                  <td
+                    colSpan={8}
+                    className="border-r border-zinc-300 px-2 py-2 text-center text-[10px] font-medium text-zinc-600"
+                  >
+                    {rows.length} nhân sự · {deptGroups.length} bộ phận
+                  </td>
+                  {daysArray.map((d, dIdx) => {
+                    const val = companyTotals.dailyAnnualLeave[dIdx] ?? 0;
+                    const tip = buildDailyLeaveTooltip(
+                      d,
+                      month,
+                      val,
+                      companyTotals.dailyBreakdown[dIdx] ?? {}
+                    );
+                    return (
+                      <td
+                        key={d}
+                        title={tip}
+                        className={cn(
+                          'border-r border-zinc-200 px-0.5 py-2 text-center tabular-nums',
+                          val > 0 ? 'bg-emerald-100/80 text-emerald-950' : 'text-zinc-400'
+                        )}
+                      >
+                        {val > 0 ? formatNum(val) : ''}
+                      </td>
+                    );
+                  })}
+                  <td className="border-r border-zinc-200 bg-orange-100/80 px-1.5 py-2 text-center text-orange-950 tabular-nums">
+                    {formatNum(companyTotals.TN)}
+                  </td>
+                  {month >= 2 && (
+                    <td className="border-r border-zinc-200 bg-amber-100/80 px-1.5 py-2 text-center text-amber-950 tabular-nums">
+                      {formatNum(companyTotals.TN1x)}
+                    </td>
+                  )}
+                  <td className="border-r border-zinc-200 bg-emerald-100/80 px-1.5 py-2 text-center text-emerald-950 tabular-nums">
+                    {formatNum(companyTotals.PC)}
+                  </td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NL || ''}</td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NBL || ''}</td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NT || ''}</td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NBT || ''}</td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NO || ''}</td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NCO || ''}</td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NBH || ''}</td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NTS || ''}</td>
+                  <td className="border-r border-zinc-200 px-1 py-2 text-center tabular-nums">{companyTotals.NKL || ''}</td>
+                  <td />
+                </tr>
+              </tfoot>
+            )}
           </table>
-          {hasMoreRows && (
-            <div className="flex items-center justify-center gap-3 border-t border-zinc-200 bg-zinc-50 px-4 py-3 text-xs text-zinc-600">
-              <span>
-                Đang hiển thị <strong>{visibleRows.length}</strong> / <strong>{rows.length}</strong> nhân sự
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setVisibleCount((prev) => Math.min(prev + 60, rows.length))}
-              >
-                Tải thêm 60 dòng
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setVisibleCount(rows.length)}
-              >
-                Hiện tất cả ({rows.length})
-              </Button>
-            </div>
-          )}
-          </>
         )}
       </div>
 
@@ -611,9 +707,200 @@ export function LeaveLedgerPage() {
   );
 }
 
+const LeaveLedgerDepartmentSection = memo(function LeaveLedgerDepartmentSection({
+  group,
+  isLastGroup,
+  year,
+  month,
+  daysArray,
+  totalColCount,
+  rowStartOffset,
+  visibleLimit,
+  onExpandRows,
+  collapsed,
+  onToggleCollapse,
+  summaryMode,
+  canEditLeaveLedger,
+  onOpenDetail,
+  onNavigateCell,
+  onSaveCell,
+  onSaveNote,
+}: {
+  group: LeaveLedgerDepartmentGroup;
+  isLastGroup: boolean;
+  year: number;
+  month: number;
+  daysArray: number[];
+  totalColCount: number;
+  rowStartOffset: number;
+  visibleLimit: number;
+  onExpandRows: (mode: 'MORE' | 'ALL') => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  summaryMode: 'MONTH' | 'YTD';
+  canEditLeaveLedger: boolean;
+  onOpenDetail: (row: LeaveLedgerRow) => void;
+  onNavigateCell: (rowIndex: number, colIndex: number, dRow: number, dCol: number) => void;
+  onSaveCell: (
+    employeeId: string,
+    workDate: string,
+    payload: { shiftCode: string; cellNote?: string | null }
+  ) => void;
+  onSaveNote: (employeeId: string, notes: string | null) => void;
+}) {
+  const { totals } = group;
+  const shownRows = group.rows.slice(0, visibleLimit);
+  const hasMoreInDept = shownRows.length < group.rows.length;
+
+  return (
+    <>
+      {/* Department Header Strip (matching SchedulesPage style) */}
+      <tr className="border-t-2 border-b border-emerald-200/80 bg-gradient-to-r from-teal-50/90 via-emerald-50/40 to-white">
+        <td
+          colSpan={totalColCount}
+          className="sticky left-0 z-10 border-l-4 border-l-emerald-500 bg-gradient-to-r from-teal-50/90 via-emerald-50/40 to-white px-3 py-1.5"
+        >
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            className="flex items-center gap-2 text-left text-xs font-semibold text-zinc-950 cursor-pointer"
+          >
+            {collapsed ? (
+              <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
+            )}
+            <span>{group.departmentCode}</span>
+            <span className="font-normal text-zinc-500">— {group.departmentName}</span>
+            <Badge tone="neutral" className="ml-1 tabular-nums">
+              {group.rows.length} NV
+            </Badge>
+            {totals.TN > 0 && (
+              <Badge tone="warning" className="tabular-nums">
+                Nghỉ phép T{String(month).padStart(2, '0')}: {formatNum(totals.TN)} ngày
+              </Badge>
+            )}
+          </button>
+        </td>
+      </tr>
+
+      {/* Employee rows inside department */}
+      {!collapsed &&
+        shownRows.map((row, localIdx) => (
+          <LeaveLedgerRowItem
+            key={row.employeeId}
+            row={row}
+            idx={localIdx}
+            navRowIndex={rowStartOffset + localIdx}
+            year={year}
+            month={month}
+            daysArray={daysArray}
+            summaryMode={summaryMode}
+            canEditLeaveLedger={canEditLeaveLedger}
+            onOpenDetail={onOpenDetail}
+            onNavigateCell={onNavigateCell}
+            onSaveCell={onSaveCell}
+            onSaveNote={onSaveNote}
+          />
+        ))}
+
+      {!collapsed && hasMoreInDept && (
+        <tr className="bg-zinc-50/80">
+          <td colSpan={totalColCount} className="px-4 py-2 text-left text-[11px] text-zinc-600">
+            <span className="mr-3">
+              Đang hiện <strong>{shownRows.length}</strong> / <strong>{group.rows.length}</strong> nhân sự của{' '}
+              <strong>{group.departmentCode}</strong> (dòng tổng bên dưới đã tính đủ 100%).
+            </span>
+            <button
+              type="button"
+              onClick={() => onExpandRows('MORE')}
+              className="mr-2 rounded border border-zinc-300 bg-white px-2 py-0.5 font-medium text-zinc-800 hover:bg-zinc-100 cursor-pointer"
+            >
+              +80 dòng
+            </button>
+            <button
+              type="button"
+              onClick={() => onExpandRows('ALL')}
+              className="font-medium text-emerald-800 underline cursor-pointer"
+            >
+              Hiện tất cả ({group.rows.length})
+            </button>
+          </td>
+        </tr>
+      )}
+
+      {/* Department Annual Leave Total Row */}
+      <tr className="border-t border-b-2 border-emerald-300 bg-emerald-50/85 text-[11px] font-semibold text-emerald-950">
+        <td
+          colSpan={2}
+          className="sticky left-0 z-10 border-r border-emerald-200 bg-emerald-100 px-2.5 py-1.5 text-left uppercase tracking-wide whitespace-nowrap"
+        >
+          TỔNG NGHỈ PHÉP · {group.departmentCode}
+        </td>
+        <td
+          colSpan={8}
+          className="border-r border-emerald-200 px-2 py-1.5 text-center text-[10px] font-medium text-emerald-900"
+        >
+          {group.rows.length} NV (tính NP = 1, 1/2P = 0.5)
+        </td>
+        {daysArray.map((d, dIdx) => {
+          const val = totals.dailyAnnualLeave[dIdx] ?? 0;
+          const anyOff = totals.dailyAnyOffCount[dIdx] ?? 0;
+          const tip = buildDailyLeaveTooltip(d, month, val, totals.dailyBreakdown[dIdx] ?? {});
+          return (
+            <td
+              key={d}
+              title={tip}
+              className={cn(
+                'border-r border-emerald-200/80 px-0.5 py-1.5 text-center tabular-nums',
+                val > 0
+                  ? 'bg-emerald-200/75 font-bold text-emerald-950'
+                  : anyOff > 0
+                    ? 'text-zinc-400'
+                    : 'text-zinc-300'
+              )}
+            >
+              {val > 0 ? formatNum(val) : ''}
+            </td>
+          );
+        })}
+        <td className="border-r border-emerald-200 bg-orange-100/80 px-1.5 py-1.5 text-center font-bold text-orange-950 tabular-nums">
+          {formatNum(totals.TN)}
+        </td>
+        {month >= 2 && (
+          <td className="border-r border-emerald-200 bg-amber-100/80 px-1.5 py-1.5 text-center font-bold text-amber-950 tabular-nums">
+            {formatNum(totals.TN1x)}
+          </td>
+        )}
+        <td className="border-r border-emerald-200 bg-emerald-100/90 px-1.5 py-1.5 text-center font-bold text-emerald-950 tabular-nums">
+          {formatNum(totals.PC)}
+        </td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NL || ''}</td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NBL || ''}</td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NT || ''}</td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NBT || ''}</td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NO || ''}</td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NCO || ''}</td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NBH || ''}</td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NTS || ''}</td>
+        <td className="border-r border-emerald-200/80 px-1 py-1.5 text-center tabular-nums">{totals.NKL || ''}</td>
+        <td />
+      </tr>
+
+      {/* Spacer row separating departments */}
+      {!isLastGroup && (
+        <tr aria-hidden="true" className="h-3.5 border-b border-zinc-200 bg-zinc-100/90">
+          <td colSpan={totalColCount} className="p-0" />
+        </tr>
+      )}
+    </>
+  );
+});
+
 const LeaveLedgerRowItem = memo(function LeaveLedgerRowItem({
   row,
   idx,
+  navRowIndex,
   year,
   month,
   daysArray,
@@ -626,6 +913,7 @@ const LeaveLedgerRowItem = memo(function LeaveLedgerRowItem({
 }: {
   row: LeaveLedgerRow;
   idx: number;
+  navRowIndex: number;
   year: number;
   month: number;
   daysArray: number[];
@@ -747,9 +1035,9 @@ const LeaveLedgerRowItem = memo(function LeaveLedgerRowItem({
             <LeaveLedgerCellEditor
               entry={row.monthDays[ymd]}
               canEdit={canEditLeaveLedger}
-              rowIndex={idx}
+              rowIndex={navRowIndex}
               colIndex={dIdx}
-              onNavigate={(dr, dc) => onNavigateCell(idx, dIdx, dr, dc)}
+              onNavigate={(dr, dc) => onNavigateCell(navRowIndex, dIdx, dr, dc)}
               onSave={(payload) => onSaveCell(row.employeeId, ymd, payload)}
             />
           </td>
@@ -873,7 +1161,7 @@ function EmployeeLeaveDetailDrawer({
     <SlideOver
       open
       onClose={onClose}
-      title={`Chi tiết Phép Năm ${year} — ${row.fullName} (${row.employeeCode})`}
+      title={`Chi tiết Phép Năm ${year} — ${row.fullName}${row.caddieNumber ? ` (#${row.caddieNumber})` : ''} · Mã NV: ${row.employeeCode}`}
       description={`${row.departmentCode} · ${row.position} · Thâm niên: ${row.yearsOfService} năm`}
       width="max-w-3xl"
     >

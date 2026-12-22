@@ -9,6 +9,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { recordSystemLog } from '../../utils/systemLog.util';
 import { parseYMD } from '../../utils/week2027.util';
+import { sortEmployeesWithDepartment } from '../../utils/employeeSort.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -104,9 +105,11 @@ router.get(
       ],
     });
 
+    const sortedEmployees = sortEmployeesWithDepartment(employees);
+
     res.json({
       success: true,
-      data: employees.map((e) => ({
+      data: sortedEmployees.map((e) => ({
         ...e,
         compOffBalance: Number(e.compOffBalance),
         annualLeaveBalance: Number(e.annualLeaveBalance),
