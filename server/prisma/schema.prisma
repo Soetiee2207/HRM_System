@@ -521,6 +521,7 @@ model ZaloBotConfig {
   approvalMode       String   @default("AUTO_APPROVE") @map("approval_mode") @db.VarChar(30)
   isActive           Boolean  @default(false) @map("is_active")
   autoRegisterGroups Boolean  @default(true) @map("auto_register_groups")
+  replyTemplates     Json?    @map("reply_templates")
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @updatedAt @map("updated_at")
 

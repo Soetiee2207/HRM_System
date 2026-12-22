@@ -14,18 +14,36 @@ import { evaluateShift, requiresLeaveApprovalCode, type ShiftRuleInput } from '.
 import { formatDMY, formatYMD, getTodayVN, getWeekByDate, parseYMD } from '../../utils/week2027.util';
 import { assertMaxOneWeeklyOffPerWeek } from '../../utils/weeklyOffGuard.util';
 import {
-  buildCaddieHelpText,
   parseCaddieMessage,
   SHIFT_TO_LABEL,
   type ParsedCaddieCommand,
 } from './zalo.parser';
+import {
+  mergeReplyTemplates,
+  renderReplyTemplate,
+} from './zalo.templates';
 import type { ZaloWebhookEvent } from './zalo.client';
+
+function formatNowVN(): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  return `${get('day')}/${get('month')}/${get('year')} ${get('hour')}:${get('minute')}`;
+}
 
 export interface ProcessZaloMessageParams {
   botId: string;
   botDisplayName?: string | null;
   approvalMode: string; // 'AUTO_APPROVE' | 'REQUIRE_APPROVAL'
   autoRegisterGroups: boolean;
+  replyTemplates?: Record<string, unknown> | null;
   messageId: string;
   chatId: string;
   chatType: string;
@@ -339,12 +357,20 @@ async function handleSingleCommand(
   params: ProcessZaloMessageParams,
   todayYMD: string
 ): Promise<{ outcome: ProcessZaloMessageResult['outcome']; reply: string | null }> {
+  const templates = mergeReplyTemplates(params.replyTemplates);
+  const recordedAt = formatNowVN();
+  const simSuffix = params.dryRun ? ' (Chế độ mô phỏng)' : '';
+  const senderName = params.zaloDisplayName || 'Chưa rõ tên Zalo';
+
   if (cmd.kind === 'HELP') {
-    return { outcome: 'HELP', reply: buildCaddieHelpText() };
+    return { outcome: 'HELP', reply: templates.HELP };
   }
 
   if (cmd.kind === 'INVALID_SYNTAX') {
-    return { outcome: 'ERROR', reply: `⚠ ${cmd.message}\nNhắn "hd" để xem hướng dẫn.` };
+    return {
+      outcome: 'ERROR',
+      reply: `⚠ Phòng Hành chính - Nhân sự (HCNS) chưa thể ghi nhận do sai cú pháp: ${cmd.message}\nNhắn "hd" để xem hướng dẫn chi tiết.`,
+    };
   }
 
   if (cmd.kind === 'NOT_A_COMMAND') {
@@ -383,7 +409,7 @@ async function handleSingleCommand(
       }
       return {
         outcome: 'ERROR',
-        reply: `❌ Không tìm thấy Caddie #${cmd.caddieNumber} trong hệ thống.\nLưu ý: Vui lòng nhập Mã Caddie (số caddie, VD: 03, 05, 137), không nhập Mã nhân viên.`,
+        reply: `❌ Phòng HCNS không tìm thấy Caddie #${cmd.caddieNumber} trong hệ thống.\nLưu ý: Vui lòng nhập Mã Caddie (số caddie, VD: 03, 05, 137), không nhập Mã nhân viên.`,
       };
     }
     if (!isEligibleCaddie(emp)) {
@@ -392,7 +418,7 @@ async function handleSingleCommand(
     if (normalizePersonName(emp.fullName) !== normalizePersonName(cmd.fullName)) {
       return {
         outcome: 'ERROR',
-        reply: `❌ Họ tên chưa khớp với hồ sơ Caddie #${emp.caddieNumber}. Vui lòng kiểm tra lại đúng họ tên đầy đủ.`,
+        reply: `❌ Họ tên chưa khớp với hồ sơ Caddie #${emp.caddieNumber}. Vui lòng kiểm tra lại đúng họ tên đầy đủ hoặc liên hệ Phòng Hành chính - Nhân sự.`,
       };
     }
     if (!params.dryRun) {
@@ -412,7 +438,15 @@ async function handleSingleCommand(
     }
     return {
       outcome: 'REGISTERED',
-      reply: `✅ Liên kết thành công!\nZalo của bạn đã gắn với Caddie #${emp.caddieNumber} — ${emp.fullName}.\nTừ giờ bạn có thể nhắn trực tiếp: xnt 25/12, xnp 25/12 lý do, tracuu...`,
+      reply: renderReplyTemplate(templates.REGISTER, {
+        caddieNumber: emp.caddieNumber ?? cmd.caddieNumber,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        departmentCode: emp.department.code,
+        zaloDisplayName: senderName,
+        recordedAt,
+        simSuffix,
+      }),
     };
   }
 
@@ -427,19 +461,32 @@ async function handleSingleCommand(
     const year = Number(todayYMD.slice(0, 4)) >= 2027 ? Number(todayYMD.slice(0, 4)) : 2027;
     const summary = await computeCaddieLeaveSummary(emp.id, year, todayYMD);
     if (!summary) {
-      return { outcome: 'ERROR', reply: 'Không thể tra cứu quỹ phép.' };
+      return {
+        outcome: 'ERROR',
+        reply: '❌ Phòng HCNS hiện chưa thể tra cứu quỹ phép. Vui lòng thử lại sau.',
+      };
     }
     const { calc, avail } = summary;
     return {
       outcome: 'LOOKUP',
-      reply: [
-        `📊 PHÉP NĂM ${year} — Caddie #${emp.caddieNumber} (${emp.fullName})`,
-        `• Tổng phép năm: ${calc.totalEntitlement} ngày (P.năm: ${calc.annualEntitlement}, Thâm niên: ${calc.seniorityDays}, Tồn: ${calc.carryOverDays})`,
-        `• Đã nghỉ (TN): ${calc.ytdTotals.TN} ngày`,
-        `• Còn khả dụng đến nay: ${avail.availableNow} ngày`,
-        `• Còn lại cả năm: ${avail.fullYearRemaining} ngày`,
-        `• Nghỉ tuần (NT) đã ghi: ${calc.ytdTotals.NT} ngày`,
-      ].join('\n'),
+      reply: renderReplyTemplate(templates.LOOKUP, {
+        year,
+        caddieNumber: emp.caddieNumber ?? '',
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        departmentCode: emp.department.code,
+        zaloDisplayName: senderName,
+        recordedAt,
+        simSuffix,
+        totalEntitlement: calc.totalEntitlement,
+        annualEntitlement: calc.annualEntitlement,
+        seniorityDays: calc.seniorityDays,
+        carryOverDays: calc.carryOverDays,
+        usedDays: calc.ytdTotals.TN,
+        availableNow: avail.availableNow,
+        fullYearRemaining: avail.fullYearRemaining,
+        weeklyOffDays: calc.ytdTotals.NT,
+      }),
     };
   }
 
@@ -466,8 +513,11 @@ async function handleSingleCommand(
     const fallbackUserId = emp.user?.id ?? (await getSystemFallbackUserId());
     const dateLabels = cmd.dates.map(formatDMY).join(', ');
     const noteText = `[Zalo] ${cmd.reason ?? label}`.slice(0, 255);
+    const needsApproval =
+      params.approvalMode === 'REQUIRE_APPROVAL' && requiresLeaveApprovalCode(cmd.shiftCode);
 
     const processedDates: string[] = [];
+    const refCodes: string[] = [];
     const errors: string[] = [];
 
     for (const ymd of cmd.dates) {
@@ -489,8 +539,6 @@ async function handleSingleCommand(
           const existing = await prisma.dailySchedule.findUnique({
             where: { uq_employee_work_date: { employeeId: emp.id, workDate: workDateObj } },
           });
-          const needsApproval =
-            params.approvalMode === 'REQUIRE_APPROVAL' && requiresLeaveApprovalCode(cmd.shiftCode);
 
           if (!needsApproval) {
             const evaluated = evaluateShift({
@@ -548,6 +596,7 @@ async function handleSingleCommand(
                     }),
               },
             });
+            refCodes.push(`#${lr.id.slice(0, 6).toUpperCase()}`);
 
             await prisma.hrNotification.create({
               data: {
@@ -572,34 +621,53 @@ async function handleSingleCommand(
     }
 
     if (processedDates.length === 0) {
-      return { outcome: 'ERROR', reply: `❌ Không thể ghi nhận:\n${errors.join('\n')}` };
+      return {
+        outcome: 'ERROR',
+        reply: `❌ Phòng Hành chính - Nhân sự (HCNS) chưa thể ghi nhận yêu cầu:\n${errors.join('\n')}`,
+      };
     }
 
-    let extraBalance = '';
+    let balanceLine = '';
     if (cmd.shiftCode === 'NP' || cmd.shiftCode === '1/2P') {
       const targetYear = Number(cmd.dates[0].slice(0, 4));
       const sum = await computeCaddieLeaveSummary(emp.id, targetYear, cmd.dates[0]);
       if (sum) {
-        extraBalance = `\n• Phép còn lại cả năm ${targetYear}: ${sum.avail.fullYearRemaining} ngày`;
+        balanceLine = `• Phép còn lại cả năm ${targetYear}: ${sum.avail.fullYearRemaining} ngày`;
       }
     }
 
-    const modeLabel =
-      params.approvalMode === 'REQUIRE_APPROVAL' && requiresLeaveApprovalCode(cmd.shiftCode)
-        ? 'Đã tạo đơn chờ HCNS duyệt'
-        : 'Đã ghi nhận trực tiếp vào Bảng phép & Chấm công';
+    const status = needsApproval
+      ? 'Đang chờ Phòng Hành chính - Nhân sự duyệt'
+      : 'Đã ghi nhận trực tiếp vào Bảng phép & Chấm công';
+    const dayWeight = cmd.shiftCode === '1/2P' ? 0.5 : 1;
+    const totalDays = processedDates.length * dayWeight;
+    const daysCount = `${String(totalDays).replace('.', ',')} ngày`;
+    const firstDateDM = processedDates[0].slice(0, 5);
 
-    const lines = [
-      `✅ ${modeLabel}${params.dryRun ? ' (Chế độ mô phỏng)' : ''}`,
-      `• Caddie: #${emp.caddieNumber} — ${emp.fullName}`,
-      `• Loại nghỉ: ${label} (${cmd.shiftCode})`,
-      `• Ngày: ${processedDates.join(', ') || dateLabels}`,
-      ...(cmd.reason ? [`• Lý do: ${cmd.reason}`] : []),
-    ];
-    if (extraBalance) lines.push(extraBalance.trimStart());
-    if (errors.length > 0) lines.push(`⚠ Bỏ qua: ${errors.join('; ')}`);
+    const templateKey = needsApproval ? 'LEAVE_PENDING' : 'LEAVE_AUTO_APPROVED';
+    const reply = renderReplyTemplate(templates[templateKey], {
+      status,
+      caddieNumber: emp.caddieNumber ?? '',
+      employeeCode: emp.employeeCode,
+      fullName: emp.fullName,
+      departmentCode: emp.department.code,
+      leaveLabel: label,
+      shiftCode: cmd.shiftCode,
+      command: cmd.command,
+      dates: processedDates.join(', ') || dateLabels,
+      firstDate: firstDateDM,
+      daysCount,
+      reason: cmd.reason ?? '',
+      reasonLine: cmd.reason ? `• Lý do: ${cmd.reason}` : '',
+      refCodeLine: refCodes.length > 0 ? `• Mã tham chiếu: ${refCodes.join(', ')}` : '',
+      zaloDisplayName: senderName,
+      recordedAt,
+      balanceLine,
+      warningLine: errors.length > 0 ? `⚠ Bỏ qua ngày lỗi: ${errors.join('; ')}` : '',
+      simSuffix,
+    });
 
-    return { outcome: 'LEAVE_RECORDED', reply: lines.join('\n') };
+    return { outcome: 'LEAVE_RECORDED', reply };
   }
 
   if (cmd.kind === 'CANCEL') {
@@ -626,9 +694,22 @@ async function handleSingleCommand(
         });
       }
     }
+    const label = SHIFT_TO_LABEL[cmd.shiftCode] ?? cmd.shiftCode;
     return {
       outcome: 'LEAVE_CANCELLED',
-      reply: `🗑 Đã hủy lịch nghỉ (${cmd.shiftCode}) cho Caddie #${emp.caddieNumber} — ${emp.fullName} ngày: ${cmd.dates.map(formatDMY).join(', ')}.`,
+      reply: renderReplyTemplate(templates.CANCEL, {
+        status: 'Đã hủy trên hệ thống & đang cập nhật đối chiếu',
+        caddieNumber: emp.caddieNumber ?? '',
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        departmentCode: emp.department.code,
+        leaveLabel: label,
+        shiftCode: cmd.shiftCode,
+        dates: cmd.dates.map(formatDMY).join(', '),
+        zaloDisplayName: senderName,
+        recordedAt,
+        simSuffix,
+      }),
     };
   }
 
@@ -685,9 +766,23 @@ async function handleSingleCommand(
         },
       });
     }
+    const label = SHIFT_TO_LABEL[cmd.shiftCode] ?? cmd.shiftCode;
     return {
       outcome: 'LEAVE_AMENDED',
-      reply: `🔄 Đã đổi lịch nghỉ (${cmd.shiftCode}) của Caddie #${emp.caddieNumber} — ${emp.fullName} từ ${formatDMY(cmd.oldDate)} sang ${formatDMY(cmd.newDate)}.`,
+      reply: renderReplyTemplate(templates.AMEND, {
+        status: 'Đã chuyển ngày nghỉ & đang cập nhật đối chiếu',
+        caddieNumber: emp.caddieNumber ?? '',
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        departmentCode: emp.department.code,
+        leaveLabel: label,
+        shiftCode: cmd.shiftCode,
+        oldDate: formatDMY(cmd.oldDate),
+        newDate: formatDMY(cmd.newDate),
+        zaloDisplayName: senderName,
+        recordedAt,
+        simSuffix,
+      }),
     };
   }
 

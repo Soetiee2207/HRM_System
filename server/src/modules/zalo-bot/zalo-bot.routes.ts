@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { authenticate } from '../../middlewares/auth.middleware';
 import { requireNonCaddie, requirePermission } from '../../middlewares/rbac.middleware';
@@ -9,6 +10,13 @@ import { ZaloBotClient, splitZaloMessageChunks, type ZaloWebhookEvent } from './
 import { decryptZaloSecret, encryptZaloSecret, maskZaloSecret } from './zalo.crypto';
 import { restartZaloPolling } from './zalo.polling';
 import { extractIncomingEvent, processZaloIncomingMessage } from './zalo.processor';
+import {
+  DEFAULT_ZALO_REPLY_TEMPLATES,
+  mergeReplyTemplates,
+  ZALO_COMMAND_GUIDE,
+  ZALO_REPLY_TEMPLATE_META,
+  ZALO_TEMPLATE_KEYS,
+} from './zalo.templates';
 
 const BOT_CODE = 'caddie-leave';
 
@@ -58,6 +66,7 @@ zaloWebhookRouter.post(
       botDisplayName: config.botDisplayName,
       approvalMode: config.approvalMode,
       autoRegisterGroups: config.autoRegisterGroups,
+      replyTemplates: (config.replyTemplates as Record<string, unknown> | null) ?? null,
       ...extracted,
     });
 
@@ -95,6 +104,7 @@ const updateConfigSchema = z.object({
   approvalMode: z.enum(['AUTO_APPROVE', 'REQUIRE_APPROVAL']).optional(),
   isActive: z.boolean().optional(),
   autoRegisterGroups: z.boolean().optional(),
+  replyTemplates: z.record(z.string(), z.string().max(2000)).nullable().optional(),
 });
 
 zaloBotRouter.get(
@@ -109,6 +119,9 @@ zaloBotRouter.get(
         maskedToken = '****';
       }
     }
+    const mergedTemplates = mergeReplyTemplates(
+      (config.replyTemplates as Record<string, unknown> | null) ?? null
+    );
     res.json({
       success: true,
       data: {
@@ -124,6 +137,10 @@ zaloBotRouter.get(
         approvalMode: config.approvalMode,
         isActive: config.isActive,
         autoRegisterGroups: config.autoRegisterGroups,
+        replyTemplates: mergedTemplates,
+        defaultReplyTemplates: DEFAULT_ZALO_REPLY_TEMPLATES,
+        templateMeta: ZALO_REPLY_TEMPLATE_META,
+        commandGuide: ZALO_COMMAND_GUIDE,
         updatedAt: config.updatedAt,
       },
     });
@@ -135,6 +152,20 @@ zaloBotRouter.put(
   asyncHandler(async (req, res) => {
     const body = updateConfigSchema.parse(req.body);
     const current = await getOrCreateBotConfig();
+
+    let nextReplyTemplates: Prisma.InputJsonValue | typeof Prisma.DbNull | undefined;
+    if (body.replyTemplates === null) {
+      nextReplyTemplates = Prisma.DbNull;
+    } else if (body.replyTemplates !== undefined) {
+      const sanitized: Record<string, string> = {};
+      for (const key of ZALO_TEMPLATE_KEYS) {
+        const val = body.replyTemplates[key];
+        if (typeof val === 'string' && val.trim().length > 0) {
+          sanitized[key] = val.trim();
+        }
+      }
+      nextReplyTemplates = Object.keys(sanitized).length > 0 ? sanitized : Prisma.DbNull;
+    }
 
     const updated = await prisma.zaloBotConfig.update({
       where: { id: current.id },
@@ -156,6 +187,7 @@ zaloBotRouter.put(
         ...(body.autoRegisterGroups !== undefined
           ? { autoRegisterGroups: body.autoRegisterGroups }
           : {}),
+        ...(nextReplyTemplates !== undefined ? { replyTemplates: nextReplyTemplates } : {}),
       },
     });
 
@@ -175,6 +207,9 @@ zaloBotRouter.put(
         approvalMode: updated.approvalMode,
         isActive: updated.isActive,
         autoRegisterGroups: updated.autoRegisterGroups,
+        replyTemplates: mergeReplyTemplates(
+          (updated.replyTemplates as Record<string, unknown> | null) ?? null
+        ),
       },
     });
   })
@@ -228,6 +263,7 @@ zaloBotRouter.post(
       .object({
         text: z.string().min(1, 'Vui lòng nhập nội dung tin nhắn test.'),
         zaloUserId: z.string().optional().default('simulator-user'),
+        replyTemplates: z.record(z.string(), z.string().max(2000)).optional(),
       })
       .parse(req.body);
     const config = await getOrCreateBotConfig();
@@ -236,6 +272,8 @@ zaloBotRouter.post(
       botDisplayName: config.botDisplayName,
       approvalMode: config.approvalMode,
       autoRegisterGroups: true,
+      replyTemplates:
+        body.replyTemplates ?? ((config.replyTemplates as Record<string, unknown> | null) ?? null),
       messageId: `sim-${Date.now()}`,
       chatId: 'simulator-group',
       chatType: 'GROUP',
