@@ -479,6 +479,7 @@ model TimesheetEmployeeNote {
 
 model HrNotification {
   id             String    @id @default(uuid()) @db.Uuid
+  category       String    @default("LEAVE") @db.VarChar(30)
   eventType      String    @map("event_type") @db.VarChar(50)
   referenceType  String    @map("reference_type") @db.VarChar(50)
   referenceId    String    @map("reference_id") @db.Uuid
@@ -487,6 +488,9 @@ model HrNotification {
   actorName      String    @map("actor_name") @db.VarChar(150)
   employeeName   String    @map("employee_name") @db.VarChar(150)
   employeeCode   String?   @map("employee_code") @db.VarChar(30)
+  workDate       DateTime? @map("work_date") @db.Date
+  shiftCode      String?   @map("shift_code") @db.VarChar(40)
+  oldShiftCode   String?   @map("old_shift_code") @db.VarChar(40)
   title          String    @db.VarChar(255)
   message        String    @db.Text
   isRead         Boolean   @default(false) @map("is_read")
@@ -498,6 +502,8 @@ model HrNotification {
   readBy     User?       @relation("HrNotificationReadBy", fields: [readById], references: [id], onDelete: SetNull)
 
   @@index([isRead, createdAt])
+  @@index([category, isRead, createdAt])
+  @@index([workDate])
   @@index([departmentId])
   @@map("hr_notifications")
 }

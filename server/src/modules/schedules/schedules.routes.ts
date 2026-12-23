@@ -8,6 +8,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { autoCopyPreviousWeekIfEmpty } from '../../utils/autoCopyWeek.util';
 import { chunkArray } from '../../utils/batch.util';
 import { Errors } from '../../utils/errors';
+import { createHrNotification } from '../../utils/hrNotification.util';
 import { shouldShowInWeeklySchedule } from '../../utils/caddieFilter.util';
 import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 import { recordSystemLog } from '../../utils/systemLog.util';
@@ -828,6 +829,27 @@ router.put(
             },
           }),
         ]);
+
+        const actorLabel = req.user!.nickname || req.user!.fullName;
+        const isLeaveClear = !existing.isWorking;
+        await createHrNotification({
+          category: isLeaveClear ? 'LEAVE' : 'WORK_SHIFT',
+          eventType: isLeaveClear ? 'SCHEDULE_LEAVE_CLEARED' : 'WORK_SHIFT_CLEARED',
+          referenceType: 'DailySchedule',
+          referenceId: existing.id,
+          departmentId: employee.departmentId,
+          departmentCode: employee.department.code,
+          actorName: actorLabel,
+          employeeName: employee.fullName,
+          employeeCode: employee.employeeCode,
+          workDate: workDateObj,
+          shiftCode: null,
+          oldShiftCode: existing.shiftCode,
+          title: isLeaveClear
+            ? `${employee.department.code}: ${actorLabel} đã xóa mã nghỉ ${existing.shiftCode} của ${employee.fullName}`
+            : `${employee.department.code}: ${actorLabel} đã xóa ca ${existing.shiftCode} của ${employee.fullName}`,
+          message: `Ngày ${body.workDate} (Tuần ${String(week.weekNumber).padStart(2, '0')}) · ${existing.shiftCode} → Trống.`,
+        });
       }
       return res.json({
         success: true,
@@ -939,6 +961,39 @@ router.put(
           changedById: req.user!.id,
         },
       });
+
+      const shiftCodeChanged =
+        !existing || existing.shiftCode.trim().toUpperCase() !== saved.shiftCode.trim().toUpperCase();
+      if (shiftCodeChanged) {
+        const actorLabel = req.user!.nickname || req.user!.fullName;
+        const isLeave = !saved.isWorking;
+        const oldLabel = existing?.shiftCode ?? 'Trống';
+        const noteSuffix = saved.cellNote ? ` · Ghi chú: ${saved.cellNote}` : '';
+        await createHrNotification({
+          category: isLeave ? 'LEAVE' : 'WORK_SHIFT',
+          eventType: isLeave
+            ? 'SCHEDULE_LEAVE_SELECTED'
+            : existing
+              ? 'WORK_SHIFT_CHANGED'
+              : 'WORK_SHIFT_SELECTED',
+          referenceType: 'DailySchedule',
+          referenceId: saved.id,
+          departmentId: employee.departmentId,
+          departmentCode: employee.department.code,
+          actorName: actorLabel,
+          employeeName: employee.fullName,
+          employeeCode: employee.employeeCode,
+          workDate: workDateObj,
+          shiftCode: saved.shiftCode,
+          oldShiftCode: existing?.shiftCode ?? null,
+          title: isLeave
+            ? `${employee.department.code}: ${actorLabel} đã chọn nghỉ ${saved.shiftCode} cho ${employee.fullName}`
+            : existing
+              ? `${employee.department.code}: ${actorLabel} đã đổi ca ${oldLabel} → ${saved.shiftCode} cho ${employee.fullName}`
+              : `${employee.department.code}: ${actorLabel} đã xếp ca ${saved.shiftCode} cho ${employee.fullName}`,
+          message: `Ngày ${body.workDate} (Tuần ${String(week.weekNumber).padStart(2, '0')}) · ${oldLabel} → ${saved.shiftCode}${noteSuffix}.`,
+        });
+      }
     }
 
     res.json({
@@ -1244,6 +1299,29 @@ router.post(
           await tx.scheduleAuditLog.createMany({ data: chunk });
         }
       });
+
+      const actorLabel = req.user!.nickname || req.user!.fullName;
+      const modeLabel =
+        body.mode === 'COPY_PREVIOUS_WEEK' ? 'sao chép tuần trước' : 'điền chuẩn HC/NT';
+      const targetDept = scopedDeptId
+        ? await prisma.department.findUnique({ where: { id: scopedDeptId }, select: { id: true, code: true, name: true } })
+        : null;
+      await createHrNotification({
+        category: 'WORK_SHIFT',
+        eventType: 'WORK_SHIFT_BULK_FILLED',
+        referenceType: 'Department',
+        referenceId: targetDept?.id ?? req.user!.id,
+        departmentId: targetDept?.id ?? null,
+        departmentCode: targetDept?.code ?? 'ALL',
+        actorName: actorLabel,
+        employeeName: targetDept ? `${targetDept.name} (${touchedEmpIds.size} NV)` : `Toàn công ty (${touchedEmpIds.size} NV)`,
+        employeeCode: null,
+        workDate: startDateObj,
+        shiftCode: body.mode === 'COPY_PREVIOUS_WEEK' ? 'COPY' : 'HC/NT',
+        oldShiftCode: null,
+        title: `${targetDept?.code ?? 'ALL'}: ${actorLabel} đã ${modeLabel} Tuần ${String(body.weekNumber).padStart(2, '0')} (${touchedEmpIds.size} NV)`,
+        message: `Đã cập nhật ${rowsToCreate.length} ô lịch từ ${week.startDate} đến ${week.endDate}.`,
+      });
     }
 
     res.json({ success: true, data: { affected: rowsToCreate.length } });
@@ -1420,6 +1498,30 @@ router.post(
         });
       }
     });
+
+    if (rowsToCreate.length > 0) {
+      const actorLabel = req.user!.nickname || req.user!.fullName;
+      const modeDesc =
+        body.mode === 'COPY_PREVIOUS_WEEK'
+          ? 'sao chép tuần trước'
+          : `điền nhanh ca ${canonicalWorkCode}`;
+      await createHrNotification({
+        category: 'WORK_SHIFT',
+        eventType: 'WORK_SHIFT_ROW_FILLED',
+        referenceType: 'DailySchedule',
+        referenceId: employee.id,
+        departmentId: employee.departmentId,
+        departmentCode: employee.department.code,
+        actorName: actorLabel,
+        employeeName: employee.fullName,
+        employeeCode: employee.employeeCode,
+        workDate: startDateObj,
+        shiftCode: body.mode === 'FILL_SHIFT_PATTERN' ? canonicalWorkCode : 'COPY',
+        oldShiftCode: null,
+        title: `${employee.department.code}: ${actorLabel} đã ${modeDesc} Tuần ${String(body.weekNumber).padStart(2, '0')} cho ${employee.fullName}`,
+        message: `Đã cập nhật ${rowsToCreate.length} ngày từ ${week.startDate} đến ${week.endDate}.`,
+      });
+    }
 
     res.json({ success: true, data: { affected: rowsToCreate.length } });
   })

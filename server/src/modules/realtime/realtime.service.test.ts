@@ -6,6 +6,7 @@ import {
   sanitizeRealtimeSummary,
 } from './realtime.service';
 import { resolveRealtimeMutationRule } from './realtime.middleware';
+import { inferNotificationCategory } from '../../utils/hrNotification.util';
 
 test('normalizeRealtimeTopics deduplicates and keeps only valid topics', () => {
   const out = normalizeRealtimeTopics(['schedules', 'leave_ledger', 'schedules', 'timesheets']);
@@ -63,6 +64,7 @@ test('resolveRealtimeMutationRule matches mutating domain routes and skips GET o
   assert.ok(sched);
   assert.ok(sched.topics.includes('schedules'));
   assert.ok(sched.topics.includes('leave_ledger'));
+  assert.ok(sched.topics.includes('notifications'));
 
   const lr = resolveRealtimeMutationRule('PATCH', '/api/v1/leave-requests/123/approve');
   assert.ok(lr);
@@ -72,4 +74,43 @@ test('resolveRealtimeMutationRule matches mutating domain routes and skips GET o
   const botCfg = resolveRealtimeMutationRule('PUT', '/api/v1/zalo-bot/config');
   assert.ok(botCfg);
   assert.deepEqual(botCfg.topics, ['zalo_bot']);
+});
+
+test('inferNotificationCategory separates LEAVE, WORK_SHIFT, and OVERTIME cleanly', () => {
+  assert.equal(
+    inferNotificationCategory({
+      referenceType: 'DailySchedule',
+      eventType: 'WORK_SHIFT_SELECTED',
+    }),
+    'WORK_SHIFT'
+  );
+  assert.equal(
+    inferNotificationCategory({
+      referenceType: 'DailySchedule',
+      eventType: 'SCHEDULE_LEAVE_SELECTED',
+    }),
+    'LEAVE'
+  );
+  assert.equal(
+    inferNotificationCategory({
+      referenceType: 'LeaveRequest',
+      eventType: 'LEAVE_APPROVED_BY_MANAGER',
+    }),
+    'LEAVE'
+  );
+  assert.equal(
+    inferNotificationCategory({
+      referenceType: 'OvertimeRecord',
+      eventType: 'OVERTIME_APPROVED_BY_MANAGER',
+    }),
+    'OVERTIME'
+  );
+  assert.equal(
+    inferNotificationCategory({
+      category: 'WORK_SHIFT',
+      referenceType: 'Department',
+      eventType: 'WORK_SHIFT_BULK_FILLED',
+    }),
+    'WORK_SHIFT'
+  );
 });

@@ -11,7 +11,7 @@ interface MutationRule {
 const MUTATION_RULES: MutationRule[] = [
   {
     prefix: '/api/v1/schedules',
-    topics: ['schedules', 'leave_ledger', 'timesheets', 'leave_requests'],
+    topics: ['schedules', 'leave_ledger', 'timesheets', 'leave_requests', 'notifications'],
     summary: 'Lịch chia ca tuần vừa được cập nhật',
   },
   {

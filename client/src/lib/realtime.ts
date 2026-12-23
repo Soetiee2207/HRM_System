@@ -38,7 +38,7 @@ export const TOPIC_TO_QUERY_KEYS: Record<RealtimeTopic, readonly (readonly strin
     ['overtime-badge'],
     ['comp-off-balance'],
   ],
-  notifications: [['hr-notifications']],
+  notifications: [['hr-notifications'], ['hr-notifications-badge']],
   zalo_bot: [['zalo-bot-logs'], ['zalo-bot-groups'], ['zalo-bot-config']],
   employees: [
     ['employees'],
@@ -59,7 +59,10 @@ const URL_TOPIC_RULES: Array<{
   topics: RealtimeTopic[];
   exclude?: RegExp[];
 }> = [
-  { prefix: '/schedules', topics: ['schedules', 'leave_ledger', 'timesheets', 'leave_requests'] },
+  {
+    prefix: '/schedules',
+    topics: ['schedules', 'leave_ledger', 'timesheets', 'leave_requests', 'notifications'],
+  },
   { prefix: '/leave-ledger', topics: ['leave_ledger', 'schedules', 'timesheets'] },
   {
     prefix: '/leave-requests',

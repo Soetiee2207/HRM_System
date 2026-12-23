@@ -65,8 +65,21 @@ export interface UserAccount {
   createdAt: string;
 }
 
+export type HrNotificationCategory = 'LEAVE' | 'WORK_SHIFT' | 'OVERTIME';
+
+export interface HrNotificationCounts {
+  unreadTotal: number;
+  unreadLeave: number;
+  unreadWorkShift: number;
+  unreadOvertime: number;
+  totalLeave: number;
+  totalWorkShift: number;
+  totalOvertime: number;
+}
+
 export interface HrNotificationItem {
   id: string;
+  category: HrNotificationCategory;
   eventType: string;
   referenceType: string;
   referenceId: string;
@@ -75,12 +88,23 @@ export interface HrNotificationItem {
   actorName: string;
   employeeName: string;
   employeeCode: string | null;
+  workDate: string | null;
+  shiftCode: string | null;
+  oldShiftCode: string | null;
   title: string;
   message: string;
   isRead: boolean;
   readById: string | null;
   readAt: string | null;
   createdAt: string;
+}
+
+export interface HrNotificationsResponse {
+  items: HrNotificationItem[];
+  total: number;
+  hasMore: boolean;
+  unreadCount: number;
+  counts: HrNotificationCounts;
 }
 
 export type LogSeverity = 'INFO' | 'WARNING' | 'ERROR';

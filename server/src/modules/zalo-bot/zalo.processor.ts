@@ -22,6 +22,7 @@ import {
   renderReplyTemplate,
 } from './zalo.templates';
 import { bumpRealtimeTopics } from '../realtime/realtime.service';
+import { createHrNotification } from '../../utils/hrNotification.util';
 import type { ZaloWebhookEvent } from './zalo.client';
 
 function formatNowVN(): string {
@@ -516,19 +517,21 @@ async function handleSingleCommand(
             });
             refCodes.push(`#${lr.id.slice(0, 6).toUpperCase()}`);
 
-            await prisma.hrNotification.create({
-              data: {
-                eventType: needsApproval ? 'LEAVE_REQUESTED' : 'LEAVE_AUTO_APPROVED',
-                referenceType: 'LeaveRequest',
-                referenceId: lr.id,
-                departmentId: emp.departmentId,
-                departmentCode: emp.department.code,
-                actorName: params.zaloDisplayName || `Caddie #${emp.caddieNumber}`,
-                employeeName: emp.fullName,
-                employeeCode: emp.employeeCode,
-                title: `[Zalo Caddie] #${emp.caddieNumber} ${emp.fullName} báo ${cmd.shiftCode}`,
-                message: `Ngày ${formatDMY(ymd)} · ${label}${cmd.reason ? ` · Lý do: ${cmd.reason}` : ''}`,
-              },
+            await createHrNotification({
+              category: 'LEAVE',
+              eventType: needsApproval ? 'LEAVE_REQUESTED' : 'LEAVE_AUTO_APPROVED',
+              referenceType: 'LeaveRequest',
+              referenceId: lr.id,
+              departmentId: emp.departmentId,
+              departmentCode: emp.department.code,
+              actorName: params.zaloDisplayName || `Caddie #${emp.caddieNumber}`,
+              employeeName: emp.fullName,
+              employeeCode: emp.employeeCode,
+              workDate: workDateObj,
+              shiftCode: cmd.shiftCode,
+              oldShiftCode: existing?.shiftCode ?? null,
+              title: `[Zalo Caddie] #${emp.caddieNumber} ${emp.fullName} báo ${cmd.shiftCode}`,
+              message: `Ngày ${formatDMY(ymd)} · ${label}${cmd.reason ? ` · Lý do: ${cmd.reason}` : ''}`,
             });
           }
         }
@@ -607,6 +610,22 @@ async function handleSingleCommand(
           },
           data: { status: 'CANCELLED' },
         });
+        await createHrNotification({
+          category: 'LEAVE',
+          eventType: 'CADDIE_LEAVE_CANCELLED',
+          referenceType: 'DailySchedule',
+          referenceId: emp.id,
+          departmentId: emp.departmentId,
+          departmentCode: emp.department.code,
+          actorName: params.zaloDisplayName || `Caddie #${emp.caddieNumber}`,
+          employeeName: emp.fullName,
+          employeeCode: emp.employeeCode,
+          workDate: dt,
+          shiftCode: null,
+          oldShiftCode: cmd.shiftCode,
+          title: `[Zalo Caddie] Hủy nghỉ ${cmd.shiftCode} của #${emp.caddieNumber} ${emp.fullName}`,
+          message: `Ngày ${formatDMY(ymd)} đã được hủy qua nhóm Zalo.`,
+        });
       }
     }
     const label = SHIFT_TO_LABEL[cmd.shiftCode] ?? cmd.shiftCode;
@@ -676,6 +695,22 @@ async function handleSingleCommand(
           hasDinner: evaluated.hasDinner,
           cellNote: `[Zalo] Đổi từ ${formatDMY(cmd.oldDate)}`,
         },
+      });
+      await createHrNotification({
+        category: 'LEAVE',
+        eventType: 'CADDIE_LEAVE_AMENDED',
+        referenceType: 'DailySchedule',
+        referenceId: emp.id,
+        departmentId: emp.departmentId,
+        departmentCode: emp.department.code,
+        actorName: params.zaloDisplayName || `Caddie #${emp.caddieNumber}`,
+        employeeName: emp.fullName,
+        employeeCode: emp.employeeCode,
+        workDate: newDt,
+        shiftCode: evaluated.normalizedCode,
+        oldShiftCode: cmd.shiftCode,
+        title: `[Zalo Caddie] Đổi ngày nghỉ ${evaluated.normalizedCode} của #${emp.caddieNumber} ${emp.fullName}`,
+        message: `Chuyển từ ${formatDMY(cmd.oldDate)} sang ${formatDMY(cmd.newDate)}.`,
       });
     }
     const label = SHIFT_TO_LABEL[cmd.shiftCode] ?? cmd.shiftCode;

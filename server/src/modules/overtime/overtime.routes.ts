@@ -1184,15 +1184,18 @@ router.post(
           const isDeduct = rec.entryType === 'COMP_OFF_DEDUCT';
           await createHrNotification({
             db: tx,
+            category: 'OVERTIME',
             eventType: 'OVERTIME_APPROVED_BY_MANAGER',
             referenceType: 'OvertimeRecord',
             referenceId: rec.id,
             departmentId: rec.departmentId,
             departmentCode: rec.department.code,
-            actorName: req.user!.fullName,
+            actorName: req.user!.nickname || req.user!.fullName,
             employeeName: rec.employee.fullName,
             employeeCode: rec.employee.employeeCode,
-            title: `${rec.department.code}: ${req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(rec.hours)}h cho ${rec.employee.fullName}`,
+            workDate: rec.workDate,
+            shiftCode: isDeduct ? `-${Number(rec.hours)}h` : `+${Number(rec.hours)}h`,
+            title: `${rec.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(rec.hours)}h cho ${rec.employee.fullName}`,
             message: `Ngày ${formatYMD(rec.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
           });
         }
@@ -1374,15 +1377,18 @@ router.post(
         if (autoApprove && isDeptMgr) {
           await createHrNotification({
             db: tx,
+            category: 'OVERTIME',
             eventType: 'OVERTIME_APPROVED_BY_MANAGER',
             referenceType: 'OvertimeRecord',
             referenceId: created.id,
             departmentId: emp.departmentId,
             departmentCode: emp.department.code,
-            actorName: req.user!.fullName,
+            actorName: req.user!.nickname || req.user!.fullName,
             employeeName: emp.fullName,
             employeeCode: emp.employeeCode,
-            title: `${emp.department.code}: ${req.user!.fullName} đã duyệt tăng ca ${hours}h cho ${emp.fullName}`,
+            workDate: workDateObj,
+            shiftCode: `+${hours}h`,
+            title: `${emp.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt tăng ca ${hours}h cho ${emp.fullName}`,
             message: `Ngày ${body.workDate} (${body.startTime}–${body.endTime}) · Cộng quỹ bù giờ · ${body.reason.trim()}`,
           });
         }
@@ -1500,15 +1506,18 @@ router.post(
         if (autoApprove && isDeptMgr) {
           await createHrNotification({
             db: tx,
+            category: 'OVERTIME',
             eventType: 'OVERTIME_APPROVED_BY_MANAGER',
             referenceType: 'OvertimeRecord',
             referenceId: created.id,
             departmentId: emp.departmentId,
             departmentCode: emp.department.code,
-            actorName: req.user!.fullName,
+            actorName: req.user!.nickname || req.user!.fullName,
             employeeName: emp.fullName,
             employeeCode: emp.employeeCode,
-            title: `${emp.department.code}: ${req.user!.fullName} đã trừ bù ${hours}h cho ${emp.fullName}`,
+            workDate: workDateObj,
+            shiftCode: `-${hours}h`,
+            title: `${emp.department.code}: ${req.user!.nickname || req.user!.fullName} đã trừ bù ${hours}h cho ${emp.fullName}`,
             message: `Ngày ${body.workDate} · Lý do: ${body.reason.trim()}`,
           });
         }
@@ -1723,15 +1732,18 @@ router.patch(
       if (isDeptMgr) {
         await createHrNotification({
           db: tx,
+          category: 'OVERTIME',
           eventType: 'OVERTIME_APPROVED_BY_MANAGER',
           referenceType: 'OvertimeRecord',
           referenceId: rec.id,
           departmentId: existing.departmentId,
           departmentCode: existing.department.code,
-          actorName: req.user!.fullName,
+          actorName: req.user!.nickname || req.user!.fullName,
           employeeName: existing.employee.fullName,
           employeeCode: existing.employee.employeeCode,
-          title: `${existing.department.code}: ${req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
+          workDate: existing.workDate,
+          shiftCode: isDeduct ? `-${Number(existing.hours)}h` : `+${Number(existing.hours)}h`,
+          title: `${existing.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
           message: `Ngày ${formatYMD(existing.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
         });
       }

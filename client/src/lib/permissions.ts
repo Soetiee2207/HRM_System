@@ -12,7 +12,7 @@ export const PERMISSION_KEYS = [
   'schedules.edit_past_week',
   'schedules.lock_unlock',
   'schedules.excel_io',
-  // 3. Duyệt lịch nghỉ
+  // 3. Duyệt & Thông báo lịch làm việc
   'leave_requests.submit',
   'leave_requests.approve',
   'leave_requests.approve_all_depts',
@@ -191,11 +191,11 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     defaultRoles: ['ADMIN', 'HR_MANAGER', 'DEPARTMENT_MANAGER'],
   },
 
-  // 3. Duyệt lịch nghỉ
+  // 3. Duyệt & Thông báo lịch làm việc
   {
     key: 'leave_requests.submit',
     groupKey: 'leave_requests',
-    groupLabel: '3. Duyệt lịch nghỉ',
+    groupLabel: '3. Duyệt & Thông báo lịch làm việc',
     label: 'Gửi đề xuất nghỉ phép',
     description: 'Tạo đơn xin nghỉ phép (NP, NKL, NBG, NỐ...) cho nhân sự.',
     level: 'edit',
@@ -204,7 +204,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   {
     key: 'leave_requests.approve',
     groupKey: 'leave_requests',
-    groupLabel: '3. Duyệt lịch nghỉ',
+    groupLabel: '3. Duyệt & Thông báo lịch làm việc',
     label: 'Duyệt / Từ chối đơn nghỉ (bộ phận mình)',
     description: 'Phê duyệt hoặc từ chối đơn xin nghỉ phép trong phạm vi bộ phận quản lý.',
     level: 'approve',
@@ -213,7 +213,7 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   {
     key: 'leave_requests.approve_all_depts',
     groupKey: 'leave_requests',
-    groupLabel: '3. Duyệt lịch nghỉ',
+    groupLabel: '3. Duyệt & Thông báo lịch làm việc',
     label: 'Duyệt đơn nghỉ mọi bộ phận',
     description: 'Duyệt hoặc từ chối đơn xin nghỉ phép của tất cả các bộ phận.',
     level: 'approve',

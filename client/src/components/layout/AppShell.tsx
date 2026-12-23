@@ -33,6 +33,7 @@ import { cn } from '@/lib/utils';
 import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
 import { PwaInstallBanner } from '@/components/layout/PwaInstallBanner';
 import { useRealtimeSync } from '@/hooks/useRealtimeSync';
+import type { HrNotificationsResponse } from '@/types';
 
 export function AppShell() {
   const { user, logout, isDefaultPassword, clearDefaultPasswordNotice } = useAuth();
@@ -62,8 +63,6 @@ export function AppShell() {
   const canViewSystemLogs = hasPermission(user, 'system.view_logs');
   const canApproveLeave = hasPermission(user, 'leave_requests.approve');
   const canApproveOvertime = hasPermission(user, 'overtime.approve');
-  const canViewLeaveApprovals =
-    hasPermission(user, 'leave_requests.submit') || canApproveLeave;
   const canViewOvertime =
     hasPermission(user, 'overtime.view') ||
     hasPermission(user, 'overtime.view_calendar') ||
@@ -73,7 +72,13 @@ export function AppShell() {
   const canSeeHrNotifications =
     isAdminOrHR ||
     hasPermission(user, 'notifications.view_hr') ||
-    hasPermission(user, 'leave_requests.approve_all_depts');
+    hasPermission(user, 'leave_requests.approve_all_depts') ||
+    hasPermission(user, 'schedules.view_all_depts') ||
+    canApproveLeave ||
+    canViewSchedules ||
+    hasPermission(user, 'leave_requests.submit');
+  const canViewLeaveApprovals =
+    hasPermission(user, 'leave_requests.submit') || canApproveLeave || canSeeHrNotifications;
 
   const { status: realtimeStatus, lastSyncedAt, syncNow } = useRealtimeSync(Boolean(user));
 
@@ -88,11 +93,11 @@ export function AppShell() {
     refetchInterval: 5 * 60 * 1000,
   });
 
-  const { data: hrNotifBadgeData } = useQuery<{ unreadCount: number }>({
-    queryKey: ['hr-notifications'],
+  const { data: hrNotifBadgeData } = useQuery<HrNotificationsResponse>({
+    queryKey: ['hr-notifications-badge', user?.id],
     queryFn: async () => {
       const res = await http.get('/leave-requests/hr-notifications', {
-        params: { unreadOnly: 'true' },
+        params: { limit: 1 },
       });
       return res.data.data;
     },
@@ -114,22 +119,35 @@ export function AppShell() {
 
   const pendingBadgeCount = canApproveLeave ? (leaveBadgeData?.pendingForMeCount ?? 0) : 0;
   const pendingOvertimeCount = canApproveOvertime ? (overtimeBadgeData?.pendingForMeCount ?? 0) : 0;
-  const unreadHrNotifCount = canSeeHrNotifications ? (hrNotifBadgeData?.unreadCount ?? 0) : 0;
+  const notifCounts = hrNotifBadgeData?.counts;
+  const unreadHrNotifCount = canSeeHrNotifications
+    ? (notifCounts?.unreadTotal ?? hrNotifBadgeData?.unreadCount ?? 0)
+    : 0;
+  const preferredNotifTab =
+    (notifCounts?.unreadLeave ?? 0) > 0
+      ? 'LEAVE_NOTIFS'
+      : (notifCounts?.unreadWorkShift ?? 0) > 0
+        ? 'WORK_NOTIFS'
+        : (notifCounts?.unreadOvertime ?? 0) > 0
+          ? 'OT_NOTIFS'
+          : 'LEAVE_NOTIFS';
 
   const navItems = [
-    { to: '/dashboard', label: 'Tổng quan', icon: LayoutDashboard, visible: true, badge: 0 },
-    { to: '/schedules', label: 'Lịch chia ca tuần', icon: CalendarDays, visible: canViewSchedules, badge: 0 },
+    { to: '/dashboard', label: 'Tổng quan', title: 'Tổng quan', icon: LayoutDashboard, visible: true, badge: 0 },
+    { to: '/schedules', label: 'Lịch chia ca tuần', title: 'Lịch chia ca tuần', icon: CalendarDays, visible: canViewSchedules, badge: 0 },
     {
       to: '/leave-approvals',
-      label: 'Duyệt lịch nghỉ',
+      label: 'Duyệt & TB lịch',
+      title: 'Duyệt & Thông báo Lịch làm việc',
       icon: FileCheck2,
       visible: canViewLeaveApprovals,
-      badge: pendingBadgeCount,
+      badge: pendingBadgeCount + unreadHrNotifCount,
     },
-    { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, visible: canViewLeaveLedger, badge: 0 },
+    { to: '/leave-ledger', label: 'Bảng phép năm', title: 'Bảng phép năm', icon: CalendarRange, visible: canViewLeaveLedger, badge: 0 },
     {
       to: '/timesheets',
       label: 'Bảng chấm công',
+      title: 'Bảng chấm công',
       icon: ClipboardCheck,
       visible: canViewTimesheets,
       badge: 0,
@@ -137,22 +155,24 @@ export function AppShell() {
     {
       to: '/overtime',
       label: 'Tăng ca',
+      title: 'Tăng ca',
       icon: Clock,
       visible: canViewOvertime,
       badge: pendingOvertimeCount,
     },
-    { to: '/reports', label: 'Báo cáo tháng', icon: BarChart3, visible: canViewReports, badge: 0 },
-    { to: '/employees', label: 'Hồ sơ nhân sự', icon: Users, visible: canViewEmployees, badge: 0 },
+    { to: '/reports', label: 'Báo cáo tháng', title: 'Báo cáo tháng', icon: BarChart3, visible: canViewReports, badge: 0 },
+    { to: '/employees', label: 'Hồ sơ nhân sự', title: 'Hồ sơ nhân sự', icon: Users, visible: canViewEmployees, badge: 0 },
     {
       to: '/departments',
       label: 'Bộ phận & Công thức',
+      title: 'Bộ phận & Công thức',
       icon: Building2,
       visible: canManageDepartments,
       badge: 0,
     },
-    { to: '/users', label: 'Tài khoản hệ thống', icon: ShieldCheck, visible: canManageUsers, badge: 0 },
-    { to: '/zalo-bot', label: 'Bot Zalo Caddie', icon: Bot, visible: canManageZaloBot, badge: 0 },
-    { to: '/system-logs', label: 'Nhật ký hệ thống', icon: ScrollText, visible: canViewSystemLogs, badge: 0 },
+    { to: '/users', label: 'Tài khoản hệ thống', title: 'Tài khoản hệ thống', icon: ShieldCheck, visible: canManageUsers, badge: 0 },
+    { to: '/zalo-bot', label: 'Bot Zalo Caddie', title: 'Bot Zalo Caddie', icon: Bot, visible: canManageZaloBot, badge: 0 },
+    { to: '/system-logs', label: 'Nhật ký hệ thống', title: 'Nhật ký hệ thống', icon: ScrollText, visible: canViewSystemLogs, badge: 0 },
   ].filter((item) => item.visible);
 
   const handleLogout = async () => {
@@ -223,7 +243,7 @@ export function AppShell() {
               <NavLink
                 key={item.to}
                 to={item.to}
-                title={collapsed ? item.label : undefined}
+                title={item.title}
                 className={({ isActive }) =>
                   cn(
                     'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors',
@@ -297,12 +317,12 @@ export function AppShell() {
           {canSeeHrNotifications && !collapsed && (
             <button
               type="button"
-              onClick={() => navigate('/leave-approvals?tab=NOTIFICATIONS')}
+              onClick={() => navigate(`/leave-approvals?tab=${preferredNotifTab}`)}
               className="app-sidebar-card mb-2 flex w-full items-center justify-between rounded-md border border-emerald-700/70 bg-emerald-900/60 px-2.5 py-1.5 text-xs text-emerald-100 hover:bg-emerald-800/80 cursor-pointer transition-colors"
             >
               <span className="flex items-center gap-1.5 truncate">
                 <Bell className="app-sidebar-bell h-3.5 w-3.5 text-amber-300 shrink-0" />
-                <span className="truncate">Thông báo HCNS</span>
+                <span className="truncate">Thông báo lịch</span>
               </span>
               {unreadHrNotifCount > 0 && (
                 <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold leading-none text-zinc-950 tabular-nums">
@@ -391,9 +411,9 @@ export function AppShell() {
             {canSeeHrNotifications && (
               <button
                 type="button"
-                onClick={() => navigate('/leave-approvals?tab=NOTIFICATIONS')}
+                onClick={() => navigate(`/leave-approvals?tab=${preferredNotifTab}`)}
                 className="relative rounded p-1.5 text-emerald-200 hover:bg-emerald-800/70 cursor-pointer"
-                title="Thông báo từ các bộ phận (HCNS)"
+                title="Thông báo lịch làm việc"
               >
                 <Bell className="h-4 w-4" />
                 {unreadHrNotifCount > 0 && (
@@ -469,8 +489,8 @@ export function AppShell() {
           to="/leave-approvals"
           active={location.pathname === '/leave-approvals'}
           icon={FileCheck2}
-          label="Duyệt nghỉ"
-          badge={pendingBadgeCount}
+          label="Duyệt & TB"
+          badge={pendingBadgeCount + unreadHrNotifCount}
         />
         <MobileNavTab
           to="/schedules"
