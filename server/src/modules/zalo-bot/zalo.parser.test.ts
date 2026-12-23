@@ -4,51 +4,57 @@ import { parseCaddieCommandLine, parseCaddieMessage } from './zalo.parser';
 
 const REF = '2026-12-22';
 
-test('parseCaddieCommandLine parses dk, hd, tracuu accurately including 1-3 digit caddie codes', () => {
+test('parseCaddieCommandLine rejects dk with manager group guidance and parses hd & tracuu with required caddieNumber', () => {
   assert.deepEqual(parseCaddieCommandLine('hd', { refYMD: REF }), { kind: 'HELP', command: 'hd' });
-  assert.deepEqual(parseCaddieCommandLine('dk 3 Trần Thị Hồng Nhung', { refYMD: REF }), {
-    kind: 'REGISTER',
-    command: 'dk',
-    caddieNumber: '03',
-    fullName: 'Trần Thị Hồng Nhung',
+
+  const dkRes = parseCaddieCommandLine('dk 03 Trần Thị Hồng Nhung', { refYMD: REF });
+  assert.equal(dkRes.kind, 'INVALID_SYNTAX');
+  if (dkRes.kind === 'INVALID_SYNTAX') {
+    assert.equal(dkRes.command, 'dk');
+    assert.match(dkRes.message, /không cần dùng lệnh "dk"/i);
+  }
+
+  const dkMention = parseCaddieCommandLine('@BotCaddie dk 03 Trần Thị Hồng Nhung', {
+    refYMD: REF,
+    botNames: ['BotCaddie'],
   });
-  assert.deepEqual(parseCaddieCommandLine('dk #03 Trần Thị Hồng Nhung', { refYMD: REF }), {
-    kind: 'REGISTER',
-    command: 'dk',
-    caddieNumber: '03',
-    fullName: 'Trần Thị Hồng Nhung',
-  });
-  assert.deepEqual(parseCaddieCommandLine('dk 137 Lê Thị Linh', { refYMD: REF }), {
-    kind: 'REGISTER',
-    command: 'dk',
-    caddieNumber: '137',
-    fullName: 'Lê Thị Linh',
-  });
-  assert.deepEqual(parseCaddieCommandLine('dk 5 Nguyễn Thị Lan', { refYMD: REF }), {
-    kind: 'REGISTER',
-    command: 'dk',
-    caddieNumber: '05',
-    fullName: 'Nguyễn Thị Lan',
-  });
-  assert.deepEqual(parseCaddieCommandLine('tracuu', { refYMD: REF }), {
-    kind: 'LOOKUP',
-    command: 'tracuu',
-    caddieNumber: null,
-  });
+  assert.equal(dkMention.kind, 'INVALID_SYNTAX');
+
+  assert.equal(parseCaddieCommandLine('tracuu', { refYMD: REF }).kind, 'INVALID_SYNTAX');
   assert.deepEqual(parseCaddieCommandLine('tracuu 246', { refYMD: REF }), {
     kind: 'LOOKUP',
     command: 'tracuu',
     caddieNumber: '246',
   });
+  assert.deepEqual(parseCaddieCommandLine('tracuu #3', { refYMD: REF }), {
+    kind: 'LOOKUP',
+    command: 'tracuu',
+    caddieNumber: '03',
+  });
+});
+
+test('parseCaddieCommandLine requires caddieNumber for leave, cancel, and amend commands', () => {
+  for (const msg of [
+    'xnt 25/12',
+    'xnp 25/12 lý do',
+    'huy xnp 25/12',
+    'dc xnp 25/12 sang 27/12',
+  ]) {
+    const res = parseCaddieCommandLine(msg, { refYMD: REF });
+    assert.equal(res.kind, 'INVALID_SYNTAX', `Expected INVALID_SYNTAX for: ${msg}`);
+    if (res.kind === 'INVALID_SYNTAX') {
+      assert.match(res.message, /Mã Caddie/i);
+    }
+  }
 });
 
 test('parseCaddieCommandLine parses leave commands including half-day, ranges, multi-dates, and year rollover', () => {
-  assert.deepEqual(parseCaddieCommandLine('xnt 25/12', { refYMD: REF }), {
+  assert.deepEqual(parseCaddieCommandLine('xnt 3 25/12', { refYMD: REF }), {
     kind: 'LEAVE',
     command: 'xnt',
     shiftCode: 'NT',
     isHalfDay: false,
-    caddieNumber: null,
+    caddieNumber: '03',
     dates: ['2026-12-25'],
     reason: null,
   });
@@ -63,28 +69,34 @@ test('parseCaddieCommandLine parses leave commands including half-day, ranges, m
     reason: 'việc gia đình',
   });
 
-  assert.deepEqual(parseCaddieCommandLine('xnp 25/12-27/12 về quê', { refYMD: REF }), {
+  assert.deepEqual(parseCaddieCommandLine('xnp #137 25/12-27/12 về quê', { refYMD: REF }), {
     kind: 'LEAVE',
     command: 'xnp',
     shiftCode: 'NP',
     isHalfDay: false,
-    caddieNumber: null,
+    caddieNumber: '137',
     dates: ['2026-12-25', '2026-12-26', '2026-12-27'],
     reason: 'về quê',
   });
 
-  assert.deepEqual(parseCaddieCommandLine('@BotCaddie xnp 25/12, 27/12 nghỉ phép', { refYMD: REF, botNames: ['BotCaddie'] }), {
-    kind: 'LEAVE',
-    command: 'xnp',
-    shiftCode: 'NP',
-    isHalfDay: false,
-    caddieNumber: null,
-    dates: ['2026-12-25', '2026-12-27'],
-    reason: 'nghỉ phép',
-  });
+  assert.deepEqual(
+    parseCaddieCommandLine('@BotCaddie xnp 03 25/12, 27/12 nghỉ phép', {
+      refYMD: REF,
+      botNames: ['BotCaddie'],
+    }),
+    {
+      kind: 'LEAVE',
+      command: 'xnp',
+      shiftCode: 'NP',
+      isHalfDay: false,
+      caddieNumber: '03',
+      dates: ['2026-12-25', '2026-12-27'],
+      reason: 'nghỉ phép',
+    }
+  );
 });
 
-test('parseCaddieCommandLine parses huy, dc, multi-line messages, and ignores chat', () => {
+test('parseCaddieCommandLine parses huy, dc, multi-line manager messages, and ignores chat', () => {
   assert.deepEqual(parseCaddieCommandLine('huy xnp 05 25/12', { refYMD: REF }), {
     kind: 'CANCEL',
     command: 'huy',
@@ -92,11 +104,11 @@ test('parseCaddieCommandLine parses huy, dc, multi-line messages, and ignores ch
     caddieNumber: '05',
     dates: ['2026-12-25'],
   });
-  assert.deepEqual(parseCaddieCommandLine('dc xnp 25/12 sang 28/12', { refYMD: REF }), {
+  assert.deepEqual(parseCaddieCommandLine('dc xnp 05 25/12 sang 28/12', { refYMD: REF }), {
     kind: 'AMEND',
     command: 'dc',
     shiftCode: 'NP',
-    caddieNumber: null,
+    caddieNumber: '05',
     oldDate: '2026-12-25',
     newDate: '2026-12-28',
   });
@@ -104,6 +116,8 @@ test('parseCaddieCommandLine parses huy, dc, multi-line messages, and ignores ch
     kind: 'NOT_A_COMMAND',
   });
 
-  const multi = parseCaddieMessage('xnt 25/12\nxnp 26/12 bận việc\ntin nhắn thường', { refYMD: REF });
+  const multi = parseCaddieMessage('xnt 03 25/12\nxnp 05 26/12 bận việc\ntin nhắn thường', {
+    refYMD: REF,
+  });
   assert.equal(multi.length, 2);
 });

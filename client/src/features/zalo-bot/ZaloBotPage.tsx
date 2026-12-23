@@ -8,7 +8,6 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Link2,
   MessageSquareText,
   Play,
   RefreshCw,
@@ -24,7 +23,7 @@ import { getApiErrorMessage, http } from '@/api/http';
 import { Badge, Button, Input, Label, Select } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
-type TabKey = 'CONFIG' | 'TEMPLATES' | 'GROUPS' | 'LINKS' | 'LOGS';
+type TabKey = 'CONFIG' | 'TEMPLATES' | 'GROUPS' | 'LOGS';
 
 interface ZaloTemplateVariableMeta {
   key: string;
@@ -74,21 +73,6 @@ interface ZaloGroupDto {
   name: string;
   isActive: boolean;
   lastMessageAt: string | null;
-}
-
-interface ZaloLinkDto {
-  id: string;
-  zaloUserId: string;
-  zaloDisplayName: string | null;
-  createdAt: string;
-  employee: {
-    id: string;
-    employeeCode: string;
-    caddieNumber: string | null;
-    fullName: string;
-    position: string;
-    status: string;
-  };
 }
 
 interface ZaloLogDto {
@@ -192,12 +176,6 @@ export function ZaloBotPage() {
     enabled: tab === 'GROUPS',
   });
 
-  const { data: links = [] } = useQuery<ZaloLinkDto[]>({
-    queryKey: ['zalo-bot-links'],
-    queryFn: async () => (await http.get('/zalo-bot/links')).data.data,
-    enabled: tab === 'LINKS',
-  });
-
   const { data: logs = [], refetch: refetchLogs } = useQuery<ZaloLogDto[]>({
     queryKey: ['zalo-bot-logs'],
     queryFn: async () => (await http.get('/zalo-bot/logs')).data.data,
@@ -288,14 +266,6 @@ export function ZaloBotPage() {
     },
   });
 
-  const deleteLinkMutation = useMutation({
-    mutationFn: async (id: string) => http.delete(`/zalo-bot/links/${id}`),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['zalo-bot-links'] });
-      toast.success('Đã gỡ liên kết Zalo Caddie.');
-    },
-  });
-
   const insertVariable = (templateKey: string, varKey: string) => {
     const token = `{{${varKey}}}`;
     const el = textareaRefs.current[templateKey];
@@ -335,14 +305,14 @@ export function ZaloBotPage() {
           Test thử cú pháp trực tiếp (không ghi dữ liệu thật)
         </div>
         <div className="text-xs text-zinc-600">
-          Luôn nhập <strong>Mã Caddie</strong> (VD: <code>03</code>, <code>137</code>), không nhập Mã nhân viên (<code>9xxx</code>). Xem trước cả mẫu phản hồi chưa lưu.
+          Không cần lệnh <code>dk</code>. Luôn nhập <strong>Mã Caddie</strong> (VD: <code>03</code>, <code>137</code>), không nhập Mã nhân viên (<code>9xxx</code>). Hỗ trợ test cả mẫu phản hồi chưa lưu.
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
         <Input
           value={simText}
           onChange={(e) => setSimText(e.target.value)}
-          placeholder="Nhập tin nhắn Zalo cần test..."
+          placeholder="VD: xnp 03 25/12 việc gia đình | huy xnp 03 25/12 | tracuu 03"
           className="flex-1 min-w-[240px] bg-white"
         />
         <Button
@@ -391,7 +361,7 @@ export function ZaloBotPage() {
             )}
           </h1>
           <p className="text-xs text-zinc-500">
-            Chỉ ghi nhận lịch nghỉ phép riêng cho Caddie có số qua cú pháp nhóm Zalo. Các bộ phận khác thao tác trực tiếp trên Lịch chia ca tuần.
+            Dành cho nhóm Zalo Quản lý (Trưởng/Phó BP, Tổ trưởng/Tổ phó) — nhắn trực tiếp kèm Mã Caddie, không cần lệnh <code>dk</code>. Các bộ phận khác thao tác trên Lịch chia ca tuần.
           </p>
         </div>
 
@@ -400,7 +370,6 @@ export function ZaloBotPage() {
             { key: 'CONFIG', label: 'Cấu hình Bot', icon: Settings },
             { key: 'TEMPLATES', label: 'Cú pháp & Phản hồi', icon: BookOpen },
             { key: 'GROUPS', label: 'Nhóm Zalo', icon: Users },
-            { key: 'LINKS', label: 'Liên kết Caddie', icon: Link2 },
             { key: 'LOGS', label: 'Nhật ký', icon: MessageSquareText },
           ].map((item) => {
             const Icon = item.icon;
@@ -584,7 +553,7 @@ export function ZaloBotPage() {
                       Danh sách lệnh soạn &amp; Ví dụ mẫu
                     </h2>
                     <p className="text-[11px] text-zinc-500">
-                      Hiển thị rõ cú pháp từng lệnh kèm ví dụ thực tế ngay bên cạnh. Bấm <strong>Thử</strong> để chạy thử ngay với Bot.
+                      Bắt buộc kèm <strong>Mã Caddie</strong> trong mọi lệnh (không cần lệnh <code>dk</code>). Có thể nhắn nhiều dòng trong 1 tin để báo nghỉ cho nhiều Caddie. Bấm <strong>Thử</strong> để chạy thử ngay với Bot.
                     </p>
                   </div>
                   <Button
@@ -855,63 +824,6 @@ export function ZaloBotPage() {
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {tab === 'LINKS' && (
-            <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
-              <table className="w-full border-collapse text-xs">
-                <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase text-zinc-600">
-                  <tr>
-                    <th className="px-3 py-2.5">Mã Caddie (Bot)</th>
-                    <th className="px-3 py-2.5">Mã NV</th>
-                    <th className="px-3 py-2.5">Họ và tên</th>
-                    <th className="px-3 py-2.5">Tên Zalo</th>
-                    <th className="px-3 py-2.5">Zalo User ID</th>
-                    <th className="px-3 py-2.5">Ngày liên kết</th>
-                    <th className="px-3 py-2.5 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-200">
-                  {links.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-zinc-500">
-                        Chưa có Caddie nào liên kết. Hướng dẫn Caddie nhắn:{' '}
-                        <code>dk &lt;mã caddie&gt; &lt;Họ tên&gt;</code> (không dùng Mã NV).
-                      </td>
-                    </tr>
-                  ) : (
-                    links.map((l) => (
-                      <tr key={l.id} className="hover:bg-zinc-50/70">
-                        <td className="px-3 py-2.5 font-mono font-bold text-emerald-800">
-                          #{l.employee.caddieNumber}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-600">
-                          {l.employee.employeeCode}
-                        </td>
-                        <td className="px-3 py-2.5 font-medium text-zinc-900">
-                          {l.employee.fullName}
-                        </td>
-                        <td className="px-3 py-2.5 text-zinc-700">{l.zaloDisplayName || '—'}</td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-500">{l.zaloUserId}</td>
-                        <td className="px-3 py-2.5 text-zinc-500">
-                          {new Date(l.createdAt).toLocaleString('vi-VN')}
-                        </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="text-rose-700 hover:bg-rose-50"
-                            onClick={() => deleteLinkMutation.mutate(l.id)}
-                          >
-                            Gỡ liên kết
-                          </Button>
                         </td>
                       </tr>
                     ))

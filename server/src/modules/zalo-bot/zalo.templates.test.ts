@@ -8,7 +8,9 @@ import {
   ZALO_TEMPLATE_KEYS,
 } from './zalo.templates';
 
-test('all default reply templates reference Phòng Hành chính - Nhân sự (HCNS)', () => {
+test('all default reply templates reference Phòng Hành chính - Nhân sự (HCNS) and omit REGISTER', () => {
+  assert.equal(ZALO_TEMPLATE_KEYS.length, 6);
+  assert.equal((ZALO_TEMPLATE_KEYS as string[]).includes('REGISTER'), false);
   for (const key of ZALO_TEMPLATE_KEYS) {
     const tpl = DEFAULT_ZALO_REPLY_TEMPLATES[key];
     assert.match(
@@ -19,7 +21,7 @@ test('all default reply templates reference Phòng Hành chính - Nhân sự (HC
   }
 });
 
-test('leave and status templates include complete cross-check fields and processing status', () => {
+test('leave and status templates include complete cross-check fields, required caddieNumber cancel hint, and guide omits dk', () => {
   for (const key of ['LEAVE_AUTO_APPROVED', 'LEAVE_PENDING'] as const) {
     const tpl = DEFAULT_ZALO_REPLY_TEMPLATES[key];
     assert.match(tpl, /GHI NHẬN/i);
@@ -32,21 +34,35 @@ test('leave and status templates include complete cross-check fields and process
     assert.match(tpl, /\{\{dates\}\}/);
     assert.match(tpl, /\{\{recordedAt\}\}/);
   }
+  assert.match(
+    DEFAULT_ZALO_REPLY_TEMPLATES.LEAVE_AUTO_APPROVED,
+    /huy \{\{command\}\} \{\{caddieNumber\}\} \{\{firstDate\}\}/
+  );
+
   assert.ok(ZALO_COMMAND_GUIDE.length >= 15);
+  assert.equal(
+    ZALO_COMMAND_GUIDE.some((item) => item.code === 'dk'),
+    false
+  );
   for (const item of ZALO_COMMAND_GUIDE) {
     assert.ok(item.syntax.trim().length > 0);
     assert.ok(item.example.trim().length > 0);
+    if (item.group !== 'Hỗ trợ') {
+      assert.match(item.syntax, /<mã caddie>/, `Command ${item.code} should require <mã caddie>`);
+    }
   }
 });
 
-test('mergeReplyTemplates overrides valid keys and ignores blank/unknown entries', () => {
+test('mergeReplyTemplates overrides valid keys and ignores legacy REGISTER, blank, and unknown entries', () => {
   const merged = mergeReplyTemplates({
-    REGISTER: 'Phòng HCNS đã nhận #{{caddieNumber}}',
+    REGISTER: 'legacy register template',
+    LOOKUP: 'Phòng HCNS tra cứu #{{caddieNumber}}',
     CANCEL: '   ',
     UNKNOWN_KEY: 'ignored',
   });
-  assert.equal(merged.REGISTER, 'Phòng HCNS đã nhận #{{caddieNumber}}');
+  assert.equal(merged.LOOKUP, 'Phòng HCNS tra cứu #{{caddieNumber}}');
   assert.equal(merged.CANCEL, DEFAULT_ZALO_REPLY_TEMPLATES.CANCEL);
+  assert.equal('REGISTER' in merged, false);
   assert.equal('UNKNOWN_KEY' in merged, false);
 });
 

@@ -8,7 +8,6 @@ import {
 import {
   isCaddieDepartment,
   isCaddieManagerPosition,
-  normalizePersonName,
 } from '../../utils/phepNamImport.util';
 import { evaluateShift, requiresLeaveApprovalCode, type ShiftRuleInput } from '../../utils/shiftFormula.util';
 import { formatDMY, formatYMD, getTodayVN, getWeekByDate, parseYMD } from '../../utils/week2027.util';
@@ -59,7 +58,6 @@ export interface ProcessZaloMessageResult {
     | 'LEAVE_RECORDED'
     | 'LEAVE_CANCELLED'
     | 'LEAVE_AMENDED'
-    | 'REGISTERED'
     | 'LOOKUP'
     | 'HELP'
     | 'REJECTED_NON_CADDIE'
@@ -114,21 +112,12 @@ export function getCaddieNumberCandidates(raw: string): string[] {
 
 export function buildEmployeeCodeMistakeMessage(
   inputCode: string,
-  caddieNumber: string,
-  fullName: string,
-  context: 'REGISTER' | 'ACTION' = 'ACTION'
+  caddieNumber: string
 ): string {
-  const hint =
-    context === 'REGISTER'
-      ? `dk ${caddieNumber} ${fullName}`
-      : `dùng số #${caddieNumber} (VD: xnp ${caddieNumber} 25/12 lý do)`;
-  return `⚠️ "${inputCode}" là Mã nhân viên, không phải Mã Caddie.\nVui lòng dùng Mã Caddie của bạn (${hint}).`;
+  return `⚠️ "${inputCode}" là Mã nhân viên, không phải Mã Caddie.\nVui lòng dùng Mã Caddie (dùng số #${caddieNumber}, VD: xnp ${caddieNumber} 25/12 lý do).`;
 }
 
-async function resolveTargetCaddie(params: {
-  explicitCaddieNumber: string | null;
-  zaloUserId: string;
-}) {
+async function resolveTargetCaddie(explicitCaddieNumber: string) {
   const include = {
     department: {
       include: { shiftRules: true },
@@ -137,70 +126,46 @@ async function resolveTargetCaddie(params: {
     annualLeaveConfigs: true,
   };
 
-  if (params.explicitCaddieNumber) {
-    const rawCode = params.explicitCaddieNumber.trim();
-    const candidates = getCaddieNumberCandidates(rawCode);
-    const norm = normalizeCaddieNumber(rawCode);
-    const emp = await prisma.employee.findFirst({
-      where: { caddieNumber: { in: candidates } },
-      include,
+  const rawCode = explicitCaddieNumber.trim();
+  const candidates = getCaddieNumberCandidates(rawCode);
+  const norm = normalizeCaddieNumber(rawCode);
+  const emp = await prisma.employee.findFirst({
+    where: { caddieNumber: { in: candidates } },
+    include,
+  });
+  if (!emp) {
+    // Check if user mistakenly entered employeeCode (e.g., 9069) instead of caddieNumber (e.g., 03)
+    const byEmpCode = await prisma.employee.findUnique({
+      where: { employeeCode: rawCode.replace(/^#/, '').toUpperCase() },
+      select: {
+        employeeCode: true,
+        caddieNumber: true,
+        fullName: true,
+        status: true,
+        position: true,
+        department: { select: { code: true } },
+      },
     });
-    if (!emp) {
-      // Check if user mistakenly entered employeeCode (e.g., 9069) instead of caddieNumber (e.g., 03)
-      const byEmpCode = await prisma.employee.findUnique({
-        where: { employeeCode: rawCode.replace(/^#/, '').toUpperCase() },
-        select: {
-          employeeCode: true,
-          caddieNumber: true,
-          fullName: true,
-          status: true,
-          position: true,
-          department: { select: { code: true } },
-        },
-      });
-      if (byEmpCode && isEligibleCaddie(byEmpCode) && byEmpCode.caddieNumber) {
-        return {
-          emp: null,
-          error: buildEmployeeCodeMistakeMessage(
-            rawCode.replace(/^#/, ''),
-            byEmpCode.caddieNumber,
-            byEmpCode.fullName,
-            'ACTION'
-          ),
-          nonCaddie: false,
-        };
-      }
+    if (byEmpCode && isEligibleCaddie(byEmpCode) && byEmpCode.caddieNumber) {
       return {
         emp: null,
-        error: `Không tìm thấy Caddie #${norm} trong hệ thống nhân sự. Lưu ý: nhập Mã Caddie (số caddie), không nhập Mã nhân viên.`,
+        error: buildEmployeeCodeMistakeMessage(
+          rawCode.replace(/^#/, ''),
+          byEmpCode.caddieNumber
+        ),
         nonCaddie: false,
       };
     }
-    if (!isEligibleCaddie(emp)) {
-      return { emp: null, error: NON_CADDIE_REJECTION_TEXT, nonCaddie: true };
-    }
-    return { emp, error: null, nonCaddie: false };
-  }
-
-  const link = await prisma.zaloCaddieLink.findUnique({
-    where: { zaloUserId: params.zaloUserId },
-    include: { employee: { include } },
-  });
-
-  if (!link) {
     return {
       emp: null,
-      error:
-        'Tài khoản Zalo của bạn chưa liên kết với số Caddie.\nVui lòng nhắn: dk <số caddie> <Họ và tên>\nVD: dk 05 Nguyễn Thị Lan\n(Hoặc nhắn kèm số caddie, VD: xnp 05 25/12 lý do)',
+      error: `Không tìm thấy Caddie #${norm} trong hệ thống nhân sự. Lưu ý: nhập Mã Caddie (số caddie), không nhập Mã nhân viên.`,
       nonCaddie: false,
     };
   }
-
-  if (!isEligibleCaddie(link.employee)) {
+  if (!isEligibleCaddie(emp)) {
     return { emp: null, error: NON_CADDIE_REJECTION_TEXT, nonCaddie: true };
   }
-
-  return { emp: link.employee, error: null, nonCaddie: false };
+  return { emp, error: null, nonCaddie: false };
 }
 
 async function computeCaddieLeaveSummary(employeeId: string, year: number, asOfYMD: string) {
@@ -377,84 +342,8 @@ async function handleSingleCommand(
     return { outcome: 'IGNORED', reply: null };
   }
 
-  if (cmd.kind === 'REGISTER') {
-    const candidates = getCaddieNumberCandidates(cmd.caddieNumber);
-    const emp = await prisma.employee.findFirst({
-      where: { caddieNumber: { in: candidates } },
-      include: { department: { select: { code: true } } },
-    });
-    if (!emp) {
-      const cleanInput = cmd.caddieNumber.replace(/^#/, '').toUpperCase();
-      const byEmpCode = await prisma.employee.findUnique({
-        where: { employeeCode: cleanInput },
-        select: {
-          employeeCode: true,
-          caddieNumber: true,
-          fullName: true,
-          status: true,
-          position: true,
-          department: { select: { code: true } },
-        },
-      });
-      if (byEmpCode && isEligibleCaddie(byEmpCode) && byEmpCode.caddieNumber) {
-        return {
-          outcome: 'ERROR',
-          reply: buildEmployeeCodeMistakeMessage(
-            cleanInput,
-            byEmpCode.caddieNumber,
-            byEmpCode.fullName,
-            'REGISTER'
-          ),
-        };
-      }
-      return {
-        outcome: 'ERROR',
-        reply: `❌ Phòng HCNS không tìm thấy Caddie #${cmd.caddieNumber} trong hệ thống.\nLưu ý: Vui lòng nhập Mã Caddie (số caddie, VD: 03, 05, 137), không nhập Mã nhân viên.`,
-      };
-    }
-    if (!isEligibleCaddie(emp)) {
-      return { outcome: 'REJECTED_NON_CADDIE', reply: NON_CADDIE_REJECTION_TEXT };
-    }
-    if (normalizePersonName(emp.fullName) !== normalizePersonName(cmd.fullName)) {
-      return {
-        outcome: 'ERROR',
-        reply: `❌ Họ tên chưa khớp với hồ sơ Caddie #${emp.caddieNumber}. Vui lòng kiểm tra lại đúng họ tên đầy đủ hoặc liên hệ Phòng Hành chính - Nhân sự.`,
-      };
-    }
-    if (!params.dryRun) {
-      // Remove previous link for either this zaloUserId or this employeeId
-      await prisma.zaloCaddieLink.deleteMany({
-        where: {
-          OR: [{ zaloUserId: params.zaloUserId }, { employeeId: emp.id }],
-        },
-      });
-      await prisma.zaloCaddieLink.create({
-        data: {
-          zaloUserId: params.zaloUserId,
-          zaloDisplayName: params.zaloDisplayName ?? null,
-          employeeId: emp.id,
-        },
-      });
-    }
-    return {
-      outcome: 'REGISTERED',
-      reply: renderReplyTemplate(templates.REGISTER, {
-        caddieNumber: emp.caddieNumber ?? cmd.caddieNumber,
-        employeeCode: emp.employeeCode,
-        fullName: emp.fullName,
-        departmentCode: emp.department.code,
-        zaloDisplayName: senderName,
-        recordedAt,
-        simSuffix,
-      }),
-    };
-  }
-
   if (cmd.kind === 'LOOKUP') {
-    const { emp, error, nonCaddie } = await resolveTargetCaddie({
-      explicitCaddieNumber: cmd.caddieNumber,
-      zaloUserId: params.zaloUserId,
-    });
+    const { emp, error, nonCaddie } = await resolveTargetCaddie(cmd.caddieNumber);
     if (!emp) {
       return { outcome: nonCaddie ? 'REJECTED_NON_CADDIE' : 'ERROR', reply: error };
     }
@@ -491,10 +380,7 @@ async function handleSingleCommand(
   }
 
   if (cmd.kind === 'LEAVE') {
-    const { emp, error, nonCaddie } = await resolveTargetCaddie({
-      explicitCaddieNumber: cmd.caddieNumber,
-      zaloUserId: params.zaloUserId,
-    });
+    const { emp, error, nonCaddie } = await resolveTargetCaddie(cmd.caddieNumber);
     if (!emp) {
       return { outcome: nonCaddie ? 'REJECTED_NON_CADDIE' : 'ERROR', reply: error };
     }
@@ -671,10 +557,7 @@ async function handleSingleCommand(
   }
 
   if (cmd.kind === 'CANCEL') {
-    const { emp, error, nonCaddie } = await resolveTargetCaddie({
-      explicitCaddieNumber: cmd.caddieNumber,
-      zaloUserId: params.zaloUserId,
-    });
+    const { emp, error, nonCaddie } = await resolveTargetCaddie(cmd.caddieNumber);
     if (!emp) {
       return { outcome: nonCaddie ? 'REJECTED_NON_CADDIE' : 'ERROR', reply: error };
     }
@@ -714,10 +597,7 @@ async function handleSingleCommand(
   }
 
   if (cmd.kind === 'AMEND') {
-    const { emp, error, nonCaddie } = await resolveTargetCaddie({
-      explicitCaddieNumber: cmd.caddieNumber,
-      zaloUserId: params.zaloUserId,
-    });
+    const { emp, error, nonCaddie } = await resolveTargetCaddie(cmd.caddieNumber);
     if (!emp) {
       return { outcome: nonCaddie ? 'REJECTED_NON_CADDIE' : 'ERROR', reply: error };
     }

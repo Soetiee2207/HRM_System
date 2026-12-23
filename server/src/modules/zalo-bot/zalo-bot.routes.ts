@@ -322,36 +322,6 @@ zaloBotRouter.delete(
 );
 
 zaloBotRouter.get(
-  '/links',
-  asyncHandler(async (_req, res) => {
-    const links = await prisma.zaloCaddieLink.findMany({
-      include: {
-        employee: {
-          select: {
-            id: true,
-            employeeCode: true,
-            caddieNumber: true,
-            fullName: true,
-            position: true,
-            status: true,
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    res.json({ success: true, data: links });
-  })
-);
-
-zaloBotRouter.delete(
-  '/links/:id',
-  asyncHandler(async (req, res) => {
-    await prisma.zaloCaddieLink.delete({ where: { id: String(req.params.id) } });
-    res.json({ success: true, data: { deleted: true } });
-  })
-);
-
-zaloBotRouter.get(
   '/logs',
   asyncHandler(async (req, res) => {
     const outcome = typeof req.query.outcome === 'string' && req.query.outcome ? req.query.outcome : undefined;
