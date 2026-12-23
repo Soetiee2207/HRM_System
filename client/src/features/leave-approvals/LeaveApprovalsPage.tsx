@@ -242,16 +242,13 @@ export function LeaveApprovalsPage() {
         <div>
           <h1 className="text-base font-semibold tracking-tight text-zinc-950 flex items-center gap-2">
             <FileCheck2 className="h-4 w-4 text-emerald-700" />
-            <span>Duyệt Lịch Nghỉ (1 Cấp — Trưởng BP duyệt ghi nhận ngay)</span>
+            <span>Duyệt Lịch Nghỉ</span>
             {canApproveLeave && (data?.pendingForMeCount ?? 0) > 0 && (
               <Badge tone="danger" className="tabular-nums">
                 {data?.pendingForMeCount} chờ duyệt
               </Badge>
             )}
           </h1>
-          <p className="text-xs text-zinc-500">
-            Trưởng bộ phận duyệt là hệ thống ghi nhận lịch nghỉ ngay lập tức và tự động gửi thông báo cho Phòng HCNS theo dõi.
-          </p>
         </div>
 
         {tab !== 'NOTIFICATIONS' && (

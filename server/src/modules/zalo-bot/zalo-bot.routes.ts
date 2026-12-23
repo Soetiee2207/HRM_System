@@ -11,9 +11,14 @@ import { decryptZaloSecret, encryptZaloSecret, maskZaloSecret } from './zalo.cry
 import { restartZaloPolling } from './zalo.polling';
 import { extractIncomingEvent, processZaloIncomingMessage } from './zalo.processor';
 import {
+  buildDynamicCommandGuide,
+  DEFAULT_ZALO_COMMAND_ALIASES,
+  mergeCommandAliases,
+  validateCommandAliases,
+} from './zalo.commands';
+import {
   DEFAULT_ZALO_REPLY_TEMPLATES,
   mergeReplyTemplates,
-  ZALO_COMMAND_GUIDE,
   ZALO_REPLY_TEMPLATE_META,
   ZALO_TEMPLATE_KEYS,
 } from './zalo.templates';
@@ -35,6 +40,36 @@ async function getOrCreateBotConfig() {
   });
 }
 
+async function logDiagnosticEvent(params: {
+  botId: string;
+  event: ZaloWebhookEvent | null;
+  outcome: string;
+  note: string;
+}) {
+  try {
+    const msg = params.event?.message;
+    const messageId = msg?.message_id || `diag-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    await prisma.zaloInboxEvent.upsert({
+      where: { messageId },
+      update: {},
+      create: {
+        botId: params.botId,
+        messageId,
+        chatId: msg?.chat?.id || 'unknown',
+        zaloUserId: msg?.from?.id || 'unknown',
+        zaloDisplayName: msg?.from?.display_name ?? null,
+        rawText: msg?.text || `[${params.event?.event_name || 'webhook'}]`,
+        parsedCommand: null,
+        outcome: params.outcome,
+        replyText: params.note,
+        replySent: false,
+      },
+    });
+  } catch {
+    // Diagnostic log should never break webhook response
+  }
+}
+
 // ---------- Public Webhook Router ----------
 export const zaloWebhookRouter = Router();
 
@@ -43,20 +78,37 @@ zaloWebhookRouter.post(
   asyncHandler(async (req, res) => {
     const botCode = String(req.params.botCode);
     const config = await prisma.zaloBotConfig.findUnique({ where: { code: botCode } });
-    if (!config || !config.isActive) {
+    const event = (req.body ?? null) as ZaloWebhookEvent | null;
+
+    if (!config) {
       return res.json({ ok: true, ignored: true });
+    }
+
+    if (!config.isActive) {
+      await logDiagnosticEvent({
+        botId: config.id,
+        event,
+        outcome: 'IGNORED_BOT_DISABLED',
+        note: 'Bot đang TẮT (isActive = false). Hãy bật Bot trong trang Cấu hình Bot để nhận nhóm & xử lý lệnh.',
+      });
+      return res.json({ ok: true, ignored: true, reason: 'bot_disabled' });
     }
 
     if (config.webhookSecretEnc) {
       const expected = decryptZaloSecret(config.webhookSecretEnc);
       const got = String(req.headers['x-bot-api-secret-token'] ?? '');
       if (!got || got !== expected) {
+        await logDiagnosticEvent({
+          botId: config.id,
+          event,
+          outcome: 'INVALID_SECRET',
+          note: 'Webhook Secret Token từ Zalo không khớp với cấu hình trên hệ thống.',
+        });
         return res.status(401).json({ ok: false, error: 'Invalid secret token' });
       }
     }
 
-    const event = req.body as ZaloWebhookEvent;
-    const extracted = extractIncomingEvent(event);
+    const extracted = event ? extractIncomingEvent(event) : null;
     if (!extracted) {
       return res.json({ ok: true, ignored: true });
     }
@@ -67,6 +119,7 @@ zaloWebhookRouter.post(
       approvalMode: config.approvalMode,
       autoRegisterGroups: config.autoRegisterGroups,
       replyTemplates: (config.replyTemplates as Record<string, unknown> | null) ?? null,
+      commandAliases: (config.commandAliases as Record<string, unknown> | null) ?? null,
       ...extracted,
     });
 
@@ -105,6 +158,7 @@ const updateConfigSchema = z.object({
   isActive: z.boolean().optional(),
   autoRegisterGroups: z.boolean().optional(),
   replyTemplates: z.record(z.string(), z.string().max(2000)).nullable().optional(),
+  commandAliases: z.record(z.string(), z.union([z.string(), z.array(z.string())])).nullable().optional(),
 });
 
 zaloBotRouter.get(
@@ -121,6 +175,9 @@ zaloBotRouter.get(
     }
     const mergedTemplates = mergeReplyTemplates(
       (config.replyTemplates as Record<string, unknown> | null) ?? null
+    );
+    const mergedAliases = mergeCommandAliases(
+      (config.commandAliases as Record<string, unknown> | null) ?? null
     );
     res.json({
       success: true,
@@ -140,7 +197,9 @@ zaloBotRouter.get(
         replyTemplates: mergedTemplates,
         defaultReplyTemplates: DEFAULT_ZALO_REPLY_TEMPLATES,
         templateMeta: ZALO_REPLY_TEMPLATE_META,
-        commandGuide: ZALO_COMMAND_GUIDE,
+        commandAliases: mergedAliases,
+        defaultCommandAliases: DEFAULT_ZALO_COMMAND_ALIASES,
+        commandGuide: buildDynamicCommandGuide(mergedAliases),
         updatedAt: config.updatedAt,
       },
     });
@@ -167,6 +226,17 @@ zaloBotRouter.put(
       nextReplyTemplates = Object.keys(sanitized).length > 0 ? sanitized : Prisma.DbNull;
     }
 
+    let nextCommandAliases: Prisma.InputJsonValue | typeof Prisma.DbNull | undefined;
+    if (body.commandAliases === null) {
+      nextCommandAliases = Prisma.DbNull;
+    } else if (body.commandAliases !== undefined) {
+      const checked = validateCommandAliases(body.commandAliases);
+      if (!checked.ok) {
+        throw Errors.validation(checked.error);
+      }
+      nextCommandAliases = checked.value;
+    }
+
     const updated = await prisma.zaloBotConfig.update({
       where: { id: current.id },
       data: {
@@ -188,10 +258,15 @@ zaloBotRouter.put(
           ? { autoRegisterGroups: body.autoRegisterGroups }
           : {}),
         ...(nextReplyTemplates !== undefined ? { replyTemplates: nextReplyTemplates } : {}),
+        ...(nextCommandAliases !== undefined ? { commandAliases: nextCommandAliases } : {}),
       },
     });
 
     void restartZaloPolling();
+
+    const mergedAliases = mergeCommandAliases(
+      (updated.commandAliases as Record<string, unknown> | null) ?? null
+    );
 
     res.json({
       success: true,
@@ -210,6 +285,8 @@ zaloBotRouter.put(
         replyTemplates: mergeReplyTemplates(
           (updated.replyTemplates as Record<string, unknown> | null) ?? null
         ),
+        commandAliases: mergedAliases,
+        commandGuide: buildDynamicCommandGuide(mergedAliases),
       },
     });
   })
@@ -252,7 +329,16 @@ zaloBotRouter.post(
     const webhookUrl = `${publicBaseUrl.replace(/\/+$/, '')}/api/v1/integrations/zalo/webhook/${config.code}`;
     const client = new ZaloBotClient({ token });
     await client.setWebhook({ url: webhookUrl, secret_token: secret });
-    res.json({ success: true, data: { webhookUrl } });
+
+    // Auto-enable bot when webhook is registered so incoming group events are not dropped
+    if (!config.isActive || config.mode !== 'WEBHOOK') {
+      await prisma.zaloBotConfig.update({
+        where: { id: config.id },
+        data: { isActive: true, mode: 'WEBHOOK' },
+      });
+    }
+
+    res.json({ success: true, data: { webhookUrl, autoEnabled: !config.isActive } });
   })
 );
 
@@ -264,6 +350,7 @@ zaloBotRouter.post(
         text: z.string().min(1, 'Vui lòng nhập nội dung tin nhắn test.'),
         zaloUserId: z.string().optional().default('simulator-user'),
         replyTemplates: z.record(z.string(), z.string().max(2000)).optional(),
+        commandAliases: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(),
       })
       .parse(req.body);
     const config = await getOrCreateBotConfig();
@@ -274,6 +361,8 @@ zaloBotRouter.post(
       autoRegisterGroups: true,
       replyTemplates:
         body.replyTemplates ?? ((config.replyTemplates as Record<string, unknown> | null) ?? null),
+      commandAliases:
+        body.commandAliases ?? ((config.commandAliases as Record<string, unknown> | null) ?? null),
       messageId: `sim-${Date.now()}`,
       chatId: 'simulator-group',
       chatType: 'GROUP',
@@ -293,6 +382,30 @@ zaloBotRouter.get(
       orderBy: [{ isActive: 'desc' }, { updatedAt: 'desc' }],
     });
     res.json({ success: true, data: groups });
+  })
+);
+
+zaloBotRouter.post(
+  '/groups',
+  asyncHandler(async (req, res) => {
+    const body = z
+      .object({
+        chatId: z.string().trim().min(3, 'Chat ID không hợp lệ.').max(120),
+        name: z.string().trim().min(1, 'Vui lòng nhập tên nhóm.').max(200),
+      })
+      .parse(req.body);
+    const config = await getOrCreateBotConfig();
+    const group = await prisma.zaloGroup.upsert({
+      where: { chatId: body.chatId },
+      update: { name: body.name, isActive: true },
+      create: {
+        botId: config.id,
+        chatId: body.chatId,
+        name: body.name,
+        isActive: true,
+      },
+    });
+    res.status(201).json({ success: true, data: group });
   })
 );
 
@@ -324,7 +437,8 @@ zaloBotRouter.delete(
 zaloBotRouter.get(
   '/logs',
   asyncHandler(async (req, res) => {
-    const outcome = typeof req.query.outcome === 'string' && req.query.outcome ? req.query.outcome : undefined;
+    const outcome =
+      typeof req.query.outcome === 'string' && req.query.outcome ? req.query.outcome : undefined;
     const logs = await prisma.zaloInboxEvent.findMany({
       where: { ...(outcome ? { outcome } : {}) },
       orderBy: { createdAt: 'desc' },

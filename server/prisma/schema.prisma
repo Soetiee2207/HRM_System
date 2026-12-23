@@ -89,6 +89,11 @@ enum OvertimeCompensationType {
   PAID_OT
 }
 
+enum OvertimeEntryType {
+  OVERTIME
+  COMP_OFF_DEDUCT
+}
+
 model Department {
   id                String   @id @default(uuid()) @db.Uuid
   code              String   @unique @db.VarChar(40)
@@ -165,6 +170,7 @@ model User {
   updatedTimesheets      TimesheetEntry[]            @relation("TimesheetUpdatedBy")
   updatedTimesheetNotes  TimesheetEmployeeNote[]     @relation("TimesheetNoteUpdatedBy")
   updatedTimesheetLocks  TimesheetPeriodLock[]       @relation("TimesheetLockUpdatedBy")
+  updatedOvertimeLocks   OvertimePeriodLock[]        @relation("OvertimeLockUpdatedBy")
   hrNotificationsRead    HrNotification[]            @relation("HrNotificationReadBy")
   systemLogs             SystemLog[]                 @relation("SystemLogActor")
 
@@ -371,7 +377,8 @@ model OvertimeRecord {
   startTime        String                   @map("start_time") @db.VarChar(5)
   endTime          String                   @map("end_time") @db.VarChar(5)
   hours            Decimal                  @db.Decimal(4, 2)
-  multiplier       Decimal                  @default(1.5) @db.Decimal(3, 1)
+  multiplier       Decimal                  @default(1.0) @db.Decimal(3, 1)
+  entryType        OvertimeEntryType        @default(OVERTIME) @map("entry_type")
   compensationType OvertimeCompensationType @default(COMP_OFF) @map("compensation_type")
   reason           String                   @db.Text
   status           OvertimeStatus           @default(PENDING_HR)
@@ -394,6 +401,21 @@ model OvertimeRecord {
   @@index([status, workDate])
   @@index([year, weekNumber])
   @@map("overtime_records")
+}
+
+model OvertimePeriodLock {
+  id          String   @id @default(uuid()) @db.Uuid
+  year        Int
+  month       Int
+  isLocked    Boolean  @default(true) @map("is_locked")
+  note        String?  @db.VarChar(255)
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  updatedBy User? @relation("OvertimeLockUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([year, month], name: "uq_overtime_period_lock")
+  @@map("overtime_period_locks")
 }
 
 model TimesheetEntry {
@@ -522,6 +544,7 @@ model ZaloBotConfig {
   isActive           Boolean  @default(false) @map("is_active")
   autoRegisterGroups Boolean  @default(true) @map("auto_register_groups")
   replyTemplates     Json?    @map("reply_templates")
+  commandAliases     Json?    @map("command_aliases")
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @updatedAt @map("updated_at")
 

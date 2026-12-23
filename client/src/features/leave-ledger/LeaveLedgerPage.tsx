@@ -313,9 +313,6 @@ export function LeaveLedgerPage() {
             <CalendarRange className="h-4 w-4 text-emerald-700" />
             <span>Bảng Phép Năm {year}</span>
           </h1>
-          <p className="text-xs text-zinc-500">
-            Trừ theo thứ tự: Phép tồn năm trước (tối đa 2 ngày, hết hạn 31/03) → Thâm niên → Phép năm cộng dồn (1 ngày/tháng).
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">

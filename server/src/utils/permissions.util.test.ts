@@ -40,7 +40,11 @@ test('Role defaults match separated modules and Sunday past-week lock policies',
   assert.equal(mgrPerms.includes('schedules.view'), true);
   assert.equal(mgrPerms.includes('schedules.edit'), true);
   assert.equal(mgrPerms.includes('leave_requests.approve'), true);
+  assert.equal(mgrPerms.includes('overtime.view'), true);
+  assert.equal(mgrPerms.includes('overtime.view_calendar'), true);
+  assert.equal(mgrPerms.includes('overtime.deduct_comp_off'), true);
   assert.equal(mgrPerms.includes('overtime.approve'), true);
+  assert.equal(mgrPerms.includes('overtime.lock'), false);
   assert.equal(mgrPerms.includes('leave_ledger.view'), true);
   assert.equal(mgrPerms.includes('employees.view'), true);
   assert.equal(mgrPerms.includes('schedules.edit_past_week'), false);

@@ -40,8 +40,10 @@ interface ZaloReplyTemplateMeta {
 }
 
 interface ZaloCommandGuideItem {
+  key: string;
   group: string;
   code: string;
+  aliases: string[];
   name: string;
   syntax: string;
   example: string;
@@ -64,6 +66,8 @@ interface ZaloBotConfigDto {
   replyTemplates: Record<string, string>;
   defaultReplyTemplates: Record<string, string>;
   templateMeta: ZaloReplyTemplateMeta[];
+  commandAliases: Record<string, string[]>;
+  defaultCommandAliases: Record<string, string[]>;
   commandGuide: ZaloCommandGuideItem[];
 }
 
@@ -125,8 +129,13 @@ export function ZaloBotPage() {
 
   // Reply template editor state
   const [replyTemplates, setReplyTemplates] = useState<Record<string, string>>({});
+  const [aliasDrafts, setAliasDrafts] = useState<Record<string, string>>({});
   const [expandedTemplateKey, setExpandedTemplateKey] = useState<string>('LEAVE_AUTO_APPROVED');
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+
+  // Manual group form state
+  const [newGroupChatId, setNewGroupChatId] = useState('');
+  const [newGroupName, setNewGroupName] = useState('');
 
   // Simulator state
   const [simText, setSimText] = useState('xnp 03 25/12 việc gia đình');
@@ -147,11 +156,25 @@ export function ZaloBotPage() {
     setIsActive(config.isActive);
     setAutoRegisterGroups(config.autoRegisterGroups);
     setReplyTemplates(config.replyTemplates ?? {});
+    const drafts: Record<string, string> = {};
+    for (const [k, list] of Object.entries(config.commandAliases ?? {})) {
+      drafts[k] = list.join(', ');
+    }
+    setAliasDrafts(drafts);
   }, [config]);
 
   const defaultTemplates = config?.defaultReplyTemplates ?? {};
+  const defaultAliases = config?.defaultCommandAliases ?? {};
   const templateMeta = config?.templateMeta ?? [];
   const commandGuide = config?.commandGuide ?? [];
+
+  const hasUnsavedAliases = useMemo(() => {
+    if (!config?.commandAliases) return false;
+    return Object.entries(config.commandAliases).some(([k, list]) => {
+      const current = (aliasDrafts[k] ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean).join(',');
+      return current !== list.join(',');
+    });
+  }, [config, aliasDrafts]);
 
   const groupedCommands = useMemo(() => {
     const map = new Map<string, ZaloCommandGuideItem[]>();
@@ -226,10 +249,52 @@ export function ZaloBotPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
+  const saveAliasesMutation = useMutation({
+    mutationFn: async (aliasesToSave: Record<string, string> | null) => {
+      await http.put('/zalo-bot/config', {
+        commandAliases: aliasesToSave,
+      });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['zalo-bot-config'] });
+      toast.success('Đã lưu cú pháp lệnh Bot Zalo.');
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const enableBotNowMutation = useMutation({
+    mutationFn: async () => http.put('/zalo-bot/config', { isActive: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['zalo-bot-config'] });
+      toast.success('Đã bật hoạt động Bot Zalo!');
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const addGroupMutation = useMutation({
+    mutationFn: async () =>
+      http.post('/zalo-bot/groups', {
+        chatId: newGroupChatId.trim(),
+        name: newGroupName.trim(),
+      }),
+    onSuccess: () => {
+      setNewGroupChatId('');
+      setNewGroupName('');
+      queryClient.invalidateQueries({ queryKey: ['zalo-bot-groups'] });
+      toast.success('Đã thêm nhóm Zalo.');
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   const setWebhookMutation = useMutation({
     mutationFn: async () => (await http.post('/zalo-bot/set-webhook', { publicBaseUrl })).data.data,
-    onSuccess: (data: { webhookUrl: string }) => {
-      toast.success(`Đã đăng ký Webhook: ${data.webhookUrl}`);
+    onSuccess: (data: { webhookUrl: string; autoEnabled?: boolean }) => {
+      queryClient.invalidateQueries({ queryKey: ['zalo-bot-config'] });
+      toast.success(
+        data.autoEnabled
+          ? `Đã đăng ký Webhook & tự động bật Bot: ${data.webhookUrl}`
+          : `Đã đăng ký Webhook: ${data.webhookUrl}`
+      );
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
@@ -241,6 +306,7 @@ export function ZaloBotPage() {
         await http.post('/zalo-bot/simulate', {
           text: textToRun,
           replyTemplates,
+          commandAliases: aliasDrafts,
         })
       ).data.data;
     },
@@ -349,7 +415,7 @@ export function ZaloBotPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3.5 sm:px-6 shrink-0">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0">
         <div>
           <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
             <Bot className="h-4 w-4 text-emerald-700" />
@@ -357,12 +423,9 @@ export function ZaloBotPage() {
             {config?.isActive ? (
               <Badge tone="success">Đang bật</Badge>
             ) : (
-              <Badge tone="neutral">Đang tắt</Badge>
+              <Badge tone="danger">Đang tắt</Badge>
             )}
           </h1>
-          <p className="text-xs text-zinc-500">
-            Dành cho nhóm Zalo Quản lý (Trưởng/Phó BP, Tổ trưởng/Tổ phó) — nhắn trực tiếp kèm Mã Caddie, không cần lệnh <code>dk</code>. Các bộ phận khác thao tác trên Lịch chia ca tuần.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
@@ -395,6 +458,26 @@ export function ZaloBotPage() {
 
       <div className="flex-1 overflow-auto p-4 pb-24 sm:p-6 md:pb-8">
         <div className="mx-auto max-w-6xl space-y-5">
+          {config && !config.isActive && (tab === 'CONFIG' || tab === 'GROUPS') && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+                <span>
+                  <strong>Bot đang TẮT</strong> — mọi tin nhắn và sự kiện nhóm từ Zalo đều đang bị bỏ qua.
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                className="bg-rose-600 hover:bg-rose-700"
+                disabled={enableBotNowMutation.isPending}
+                onClick={() => enableBotNowMutation.mutate()}
+              >
+                {enableBotNowMutation.isPending ? 'Đang bật...' : 'Bật Bot ngay'}
+              </Button>
+            </div>
+          )}
+
           {tab === 'CONFIG' && (
             <>
               <form
@@ -548,36 +631,60 @@ export function ZaloBotPage() {
               {/* 1. Structured command guide table */}
               <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-4 py-3">
-                  <div>
+                  <div className="flex items-center gap-2">
                     <h2 className="text-sm font-semibold text-zinc-950">
-                      Danh sách lệnh soạn &amp; Ví dụ mẫu
+                      Cú pháp lệnh (Admin có thể chỉnh sửa)
                     </h2>
-                    <p className="text-[11px] text-zinc-500">
-                      Bắt buộc kèm <strong>Mã Caddie</strong> trong mọi lệnh (không cần lệnh <code>dk</code>). Có thể nhắn nhiều dòng trong 1 tin để báo nghỉ cho nhiều Caddie. Bấm <strong>Thử</strong> để chạy thử ngay với Bot.
-                    </p>
+                    {hasUnsavedAliases && <Badge tone="warning">Chưa lưu cú pháp</Badge>}
                   </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      navigator.clipboard.writeText(helpGuideText);
-                      toast.success('Đã sao chép mẫu hướng dẫn gửi nhóm Zalo!');
-                    }}
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>Sao chép hướng dẫn nhóm</span>
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={saveAliasesMutation.isPending}
+                      onClick={() => {
+                        const reset: Record<string, string> = {};
+                        for (const [k, list] of Object.entries(defaultAliases)) {
+                          reset[k] = list.join(', ');
+                        }
+                        setAliasDrafts(reset);
+                        saveAliasesMutation.mutate(null);
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Mặc định</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={saveAliasesMutation.isPending || !hasUnsavedAliases}
+                      onClick={() => saveAliasesMutation.mutate(aliasDrafts)}
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>{saveAliasesMutation.isPending ? 'Đang lưu...' : 'Lưu cú pháp'}</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        navigator.clipboard.writeText(helpGuideText);
+                        toast.success('Đã sao chép mẫu hướng dẫn gửi nhóm Zalo!');
+                      }}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Sao chép HD</span>
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-xs">
                     <thead className="border-b border-zinc-200 bg-zinc-50/70 text-left text-[11px] font-semibold uppercase text-zinc-600">
                       <tr>
-                        <th className="px-3 py-2.5 w-[110px]">Lệnh</th>
-                        <th className="px-3 py-2.5 w-[190px]">Ý nghĩa</th>
-                        <th className="px-3 py-2.5">Cách soạn (Cú pháp)</th>
-                        <th className="px-3 py-2.5">Ví dụ ngay cạnh</th>
-                        <th className="px-3 py-2.5 w-[115px] text-right">Thao tác</th>
+                        <th className="px-3 py-2.5 w-[165px]">Từ khóa (cách bằng ,)</th>
+                        <th className="px-3 py-2.5 w-[180px]">Ý nghĩa</th>
+                        <th className="px-3 py-2.5">Cú pháp</th>
+                        <th className="px-3 py-2.5">Ví dụ</th>
+                        <th className="px-3 py-2.5 w-[105px] text-right">Thao tác</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-200">
@@ -586,6 +693,10 @@ export function ZaloBotPage() {
                           key={groupName}
                           groupName={groupName}
                           items={items}
+                          aliasDrafts={aliasDrafts}
+                          onChangeAlias={(key, val) =>
+                            setAliasDrafts((prev) => ({ ...prev, [key]: val }))
+                          }
                           onCopy={(text) => {
                             navigator.clipboard.writeText(text);
                             toast.success(`Đã sao chép: ${text}`);
@@ -775,61 +886,98 @@ export function ZaloBotPage() {
           )}
 
           {tab === 'GROUPS' && (
-            <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
-              <table className="w-full border-collapse text-xs">
-                <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase text-zinc-600">
-                  <tr>
-                    <th className="px-3 py-2.5">Tên nhóm</th>
-                    <th className="px-3 py-2.5">Chat ID</th>
-                    <th className="px-3 py-2.5">Tin nhắn gần nhất</th>
-                    <th className="px-3 py-2.5 text-center">Trạng thái</th>
-                    <th className="px-3 py-2.5 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-200">
-                  {groups.length === 0 ? (
+            <div className="space-y-4">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newGroupChatId.trim() || !newGroupName.trim()) return;
+                  addGroupMutation.mutate();
+                }}
+                className="flex flex-wrap items-end gap-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5"
+              >
+                <div className="flex-1 min-w-[200px]">
+                  <Label className="text-[11px]">Tên nhóm</Label>
+                  <Input
+                    className="h-8 text-xs bg-white"
+                    placeholder="VD: Nhóm Quản lý Caddie"
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                  />
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <Label className="text-[11px]">Chat ID (nếu thêm thủ công)</Label>
+                  <Input
+                    className="h-8 text-xs bg-white font-mono"
+                    placeholder="VD: 1234567890..."
+                    value={newGroupChatId}
+                    onChange={(e) => setNewGroupChatId(e.target.value)}
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={addGroupMutation.isPending || !newGroupChatId.trim() || !newGroupName.trim()}
+                >
+                  Thêm nhóm
+                </Button>
+              </form>
+
+              <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
+                <table className="w-full border-collapse text-xs">
+                  <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase text-zinc-600">
                     <tr>
-                      <td colSpan={5} className="px-4 py-8 text-center text-zinc-500">
-                        Chưa có nhóm Zalo nào. Mời Bot vào nhóm Caddie và nhắn <code>hd</code> để bot tự nhận diện.
-                      </td>
+                      <th className="px-3 py-2.5">Tên nhóm</th>
+                      <th className="px-3 py-2.5">Chat ID</th>
+                      <th className="px-3 py-2.5">Tin nhắn gần nhất</th>
+                      <th className="px-3 py-2.5 text-center">Trạng thái</th>
+                      <th className="px-3 py-2.5 text-right">Thao tác</th>
                     </tr>
-                  ) : (
-                    groups.map((g) => (
-                      <tr key={g.id} className="hover:bg-zinc-50/70">
-                        <td className="px-3 py-2.5 font-medium text-zinc-900">{g.name}</td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-600">{g.chatId}</td>
-                        <td className="px-3 py-2.5 text-zinc-500">
-                          {g.lastMessageAt ? new Date(g.lastMessageAt).toLocaleString('vi-VN') : '—'}
-                        </td>
-                        <td className="px-3 py-2.5 text-center">
-                          <Badge tone={g.isActive ? 'success' : 'neutral'}>
-                            {g.isActive ? 'Đang bật' : 'Tạm tắt'}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => toggleGroupMutation.mutate({ id: g.id, isActive: !g.isActive })}
-                            >
-                              {g.isActive ? 'Tắt' : 'Bật'}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="text-zinc-500 hover:text-rose-600"
-                              onClick={() => deleteGroupMutation.mutate(g.id)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200">
+                    {groups.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-zinc-500">
+                          Chưa có nhóm Zalo nào. Hãy đảm bảo Bot đang <strong>BẬT</strong>, mời Bot vào nhóm và nhắn <code>hd</code>.
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : (
+                      groups.map((g) => (
+                        <tr key={g.id} className="hover:bg-zinc-50/70">
+                          <td className="px-3 py-2.5 font-medium text-zinc-900">{g.name}</td>
+                          <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-600">{g.chatId}</td>
+                          <td className="px-3 py-2.5 text-zinc-500">
+                            {g.lastMessageAt ? new Date(g.lastMessageAt).toLocaleString('vi-VN') : '—'}
+                          </td>
+                          <td className="px-3 py-2.5 text-center">
+                            <Badge tone={g.isActive ? 'success' : 'neutral'}>
+                              {g.isActive ? 'Đang bật' : 'Tạm tắt'}
+                            </Badge>
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => toggleGroupMutation.mutate({ id: g.id, isActive: !g.isActive })}
+                              >
+                                {g.isActive ? 'Tắt' : 'Bật'}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="text-zinc-500 hover:text-rose-600"
+                                onClick={() => deleteGroupMutation.mutate(g.id)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -929,11 +1077,15 @@ export function ZaloBotPage() {
 function FragmentGroup({
   groupName,
   items,
+  aliasDrafts,
+  onChangeAlias,
   onCopy,
   onTest,
 }: {
   groupName: string;
   items: ZaloCommandGuideItem[];
+  aliasDrafts: Record<string, string>;
+  onChangeAlias: (key: string, val: string) => void;
   onCopy: (text: string) => void;
   onTest: (example: string) => void;
 }) {
@@ -947,51 +1099,65 @@ function FragmentGroup({
           {groupName}
         </td>
       </tr>
-      {items.map((item) => (
-        <tr key={`${groupName}-${item.code}`} className="hover:bg-zinc-50/70 align-top">
-          <td className="px-3 py-2.5">
-            <code className="inline-block rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-900">
-              {item.code}
-            </code>
-          </td>
-          <td className="px-3 py-2.5">
-            <div className="font-medium text-zinc-900">{item.name}</div>
-            <div className="mt-0.5 text-[11px] text-zinc-500">{item.note}</div>
-          </td>
-          <td className="px-3 py-2.5">
-            <code className="font-mono text-[11px] text-zinc-800">{item.syntax}</code>
-          </td>
-          <td className="px-3 py-2.5">
-            <code className="inline-block rounded bg-zinc-100 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-900">
-              {item.example}
-            </code>
-          </td>
-          <td className="px-3 py-2.5 text-right whitespace-nowrap">
-            <div className="inline-flex items-center gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 text-zinc-500 hover:text-zinc-900"
-                title="Sao chép ví dụ"
-                onClick={() => onCopy(item.example)}
-              >
-                <Copy className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-[11px]"
-                onClick={() => onTest(item.example)}
-              >
-                <Play className="h-3 w-3" />
-                <span>Thử</span>
-              </Button>
-            </div>
-          </td>
-        </tr>
-      ))}
+      {items.map((item) => {
+        const draftVal = aliasDrafts[item.key] ?? item.aliases?.join(', ') ?? item.code;
+        const primaryKw =
+          draftVal
+            .split(',')
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean)[0] || item.code;
+        const dynamicSyntax = item.syntax.replace(/^\S+/, primaryKw);
+        const dynamicExample = item.example.replace(/^\S+/, primaryKw);
+
+        return (
+          <tr key={`${groupName}-${item.key}`} className="hover:bg-zinc-50/70 align-top">
+            <td className="px-3 py-2">
+              <Input
+                value={draftVal}
+                onChange={(e) => onChangeAlias(item.key, e.target.value)}
+                className="h-7 font-mono text-[11px] font-bold text-emerald-900 bg-emerald-50/50 border-emerald-200"
+                title="Nhập từ khóa lệnh (nhiều từ cách nhau bằng dấu phẩy)"
+              />
+            </td>
+            <td className="px-3 py-2.5">
+              <div className="font-medium text-zinc-900">{item.name}</div>
+              <div className="mt-0.5 text-[11px] text-zinc-500">{item.note}</div>
+            </td>
+            <td className="px-3 py-2.5">
+              <code className="font-mono text-[11px] text-zinc-800">{dynamicSyntax}</code>
+            </td>
+            <td className="px-3 py-2.5">
+              <code className="inline-block rounded bg-zinc-100 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-900">
+                {dynamicExample}
+              </code>
+            </td>
+            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-zinc-500 hover:text-zinc-900"
+                  title="Sao chép ví dụ"
+                  onClick={() => onCopy(dynamicExample)}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => onTest(dynamicExample)}
+                >
+                  <Play className="h-3 w-3" />
+                  <span>Thử</span>
+                </Button>
+              </div>
+            </td>
+          </tr>
+        );
+      })}
     </>
   );
 }

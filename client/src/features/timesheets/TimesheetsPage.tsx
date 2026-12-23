@@ -430,7 +430,7 @@ export function TimesheetsPage() {
             <span>Bảng Chấm Công HCNS</span>
             {period && (
               <Badge tone="info" className="tabular-nums">
-                Công chuẩn: {period.standardWorkDays} ({period.totalDays} ngày − {period.sundayCount} CN)
+                Công chuẩn: {period.standardWorkDays}
               </Badge>
             )}
             {isLocked && (
@@ -440,9 +440,6 @@ export function TimesheetsPage() {
               </Badge>
             )}
           </h1>
-          <p className="text-xs text-zinc-500">
-            Chu kỳ từ ngày 21 tháng trước đến 20 tháng sau · Chỉ Phòng HCNS &amp; Admin xem và chỉnh sửa · Dòng tô đỏ là nhân sự lệch công tiêu chuẩn.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">

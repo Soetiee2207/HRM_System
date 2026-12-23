@@ -213,11 +213,8 @@ export function UsersPage() {
       <header className="flex items-center justify-between border-b border-zinc-200 px-6 py-3.5 shrink-0">
         <div>
           <h1 className="text-base font-semibold tracking-tight text-zinc-950">
-            Quản lý Tài khoản &amp; Phân quyền Hệ thống
+            Tài khoản &amp; Phân quyền
           </h1>
-          <p className="text-xs text-zinc-500">
-            Xem ma trận quyền của từng tài khoản và tích chọn quyền chi tiết theo từng nghiệp vụ.
-          </p>
         </div>
         <Button size="sm" onClick={() => setCreateOpen(true)}>
           <Plus className="h-3.5 w-3.5" />

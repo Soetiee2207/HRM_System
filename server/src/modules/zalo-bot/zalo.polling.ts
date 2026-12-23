@@ -43,6 +43,7 @@ export async function startZaloPollingIfConfigured() {
         approvalMode: config.approvalMode,
         autoRegisterGroups: config.autoRegisterGroups,
         replyTemplates: (config.replyTemplates as Record<string, unknown> | null) ?? null,
+        commandAliases: (config.commandAliases as Record<string, unknown> | null) ?? null,
         ...extracted,
       });
 

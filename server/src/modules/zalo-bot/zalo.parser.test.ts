@@ -121,3 +121,54 @@ test('parseCaddieCommandLine parses huy, dc, multi-line manager messages, and ig
   });
   assert.equal(multi.length, 2);
 });
+
+test('parseCaddieCommandLine handles trailing/leading multi-word bot mentions, zero-width chars, and custom aliases', () => {
+  assert.deepEqual(
+    parseCaddieCommandLine('hd @Bot quản lý lịch nghỉ', {
+      refYMD: REF,
+      botNames: ['Bot quản lý lịch nghỉ'],
+    }),
+    { kind: 'HELP', command: 'hd' }
+  );
+
+  assert.deepEqual(
+    parseCaddieCommandLine('\u200B@Bot quản lý lịch nghỉ\u00A0hd', {
+      refYMD: REF,
+      botNames: ['Bot quản lý lịch nghỉ'],
+    }),
+    { kind: 'HELP', command: 'hd' }
+  );
+
+  const customAliases = {
+    NP: ['phep', 'xnp'],
+    CANCEL: ['bo'],
+  };
+  assert.deepEqual(
+    parseCaddieCommandLine('phep 03 25/12 nghỉ việc nhà', {
+      refYMD: REF,
+      commandAliases: customAliases,
+    }),
+    {
+      kind: 'LEAVE',
+      command: 'phep',
+      shiftCode: 'NP',
+      isHalfDay: false,
+      caddieNumber: '03',
+      dates: ['2026-12-25'],
+      reason: 'nghỉ việc nhà',
+    }
+  );
+  assert.deepEqual(
+    parseCaddieCommandLine('bo phep 03 25/12', {
+      refYMD: REF,
+      commandAliases: customAliases,
+    }),
+    {
+      kind: 'CANCEL',
+      command: 'bo',
+      shiftCode: 'NP',
+      caddieNumber: '03',
+      dates: ['2026-12-25'],
+    }
+  );
+});

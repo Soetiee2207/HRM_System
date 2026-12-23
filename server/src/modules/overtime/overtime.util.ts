@@ -36,6 +36,7 @@ export function hasOvertimeOverlap(
   const e1 = rawE1 > s1 ? rawE1 : rawE1 + 24 * 60;
 
   for (const item of existingRanges) {
+    if (item.startTime === '00:00' && item.endTime === '00:00') continue;
     const s2 = parseHHMMToMinutes(item.startTime);
     const rawE2 = parseHHMMToMinutes(item.endTime);
     const e2 = rawE2 > s2 ? rawE2 : rawE2 + 24 * 60;
@@ -47,11 +48,27 @@ export function hasOvertimeOverlap(
   return false;
 }
 
+/**
+ * Maps a YYYY-MM-DD work date to its 21->20 overtime period { year, month }.
+ * Example: 2026-12-21 -> { year: 2027, month: 1 }, 2027-01-20 -> { year: 2027, month: 1 }.
+ */
+export function getOvertimePeriodKey(workDateYMD: string): { year: number; month: number } {
+  const y = Number(workDateYMD.slice(0, 4));
+  const m = Number(workDateYMD.slice(5, 7));
+  const d = Number(workDateYMD.slice(8, 10));
+  if (d >= 21) {
+    if (m === 12) return { year: y + 1, month: 1 };
+    return { year: y, month: m + 1 };
+  }
+  return { year: y, month: m };
+}
+
 export interface OvertimeAggInput {
   employeeId: string;
   hours: number;
   multiplier: number;
   compensationType: string;
+  entryType?: string;
   status: string;
 }
 
@@ -63,6 +80,7 @@ export interface OvertimeEmpAgg {
   hours30x: number;
   compOffHours: number;
   paidOtHours: number;
+  deductedHours: number;
   totalApprovedHours: number;
   pendingHours: number;
 }
@@ -87,29 +105,26 @@ export function aggregateOvertimeByEmployee(
         hours30x: 0,
         compOffHours: 0,
         paidOtHours: 0,
+        deductedHours: 0,
         totalApprovedHours: 0,
         pendingHours: 0,
       };
       map.set(r.employeeId, agg);
     }
 
+    const isDeduct = r.entryType === 'COMP_OFF_DEDUCT';
+
     if (r.status === 'PENDING_HR') {
       agg.pendingCount += 1;
       agg.pendingHours = round2(agg.pendingHours + r.hours);
     } else if (r.status === 'APPROVED') {
       agg.approvedCount += 1;
-      agg.totalApprovedHours = round2(agg.totalApprovedHours + r.hours);
-      if (r.compensationType === 'COMP_OFF') {
+      if (isDeduct) {
+        agg.deductedHours = round2(agg.deductedHours + r.hours);
+      } else {
+        agg.totalApprovedHours = round2(agg.totalApprovedHours + r.hours);
+        // Company policy: auto multiplier = 1.0, auto COMP_OFF
         agg.compOffHours = round2(agg.compOffHours + r.hours);
-      } else {
-        agg.paidOtHours = round2(agg.paidOtHours + r.hours);
-      }
-
-      if (r.multiplier >= 2.9) {
-        agg.hours30x = round2(agg.hours30x + r.hours);
-      } else if (r.multiplier >= 1.9) {
-        agg.hours20x = round2(agg.hours20x + r.hours);
-      } else {
         agg.hours15x = round2(agg.hours15x + r.hours);
       }
     }
@@ -119,12 +134,17 @@ export function aggregateOvertimeByEmployee(
 }
 
 export function groupCompOffIncrements(
-  records: Array<{ employeeId: string; hours: number; compensationType: string }>
+  records: Array<{
+    employeeId: string;
+    hours: number;
+    compensationType: string;
+    entryType?: string;
+  }>
 ): Map<string, number> {
   const map = new Map<string, number>();
   for (const r of records) {
-    if (r.compensationType !== 'COMP_OFF') continue;
-    map.set(r.employeeId, round2((map.get(r.employeeId) ?? 0) + r.hours));
+    const delta = r.entryType === 'COMP_OFF_DEDUCT' ? -r.hours : r.hours;
+    map.set(r.employeeId, round2((map.get(r.employeeId) ?? 0) + delta));
   }
   return map;
 }

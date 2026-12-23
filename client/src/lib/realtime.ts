@@ -34,6 +34,7 @@ export const TOPIC_TO_QUERY_KEYS: Record<RealtimeTopic, readonly (readonly strin
   overtime: [
     ['overtime-records'],
     ['overtime-summary'],
+    ['overtime-calendar'],
     ['overtime-badge'],
     ['comp-off-balance'],
   ],

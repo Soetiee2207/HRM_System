@@ -65,7 +65,11 @@ export function AppShell() {
   const canViewLeaveApprovals =
     hasPermission(user, 'leave_requests.submit') || canApproveLeave;
   const canViewOvertime =
-    hasPermission(user, 'overtime.submit') || canApproveOvertime;
+    hasPermission(user, 'overtime.view') ||
+    hasPermission(user, 'overtime.view_calendar') ||
+    hasPermission(user, 'overtime.submit') ||
+    hasPermission(user, 'overtime.deduct_comp_off') ||
+    canApproveOvertime;
   const canSeeHrNotifications =
     isAdminOrHR ||
     hasPermission(user, 'notifications.view_hr') ||

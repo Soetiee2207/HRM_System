@@ -15,11 +15,13 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { createHrNotification } from '../../utils/hrNotification.util';
 import { recordSystemLog } from '../../utils/systemLog.util';
-import { formatYMD, getTodayVN, getWeekByDate, isPastWeek, parseYMD } from '../../utils/week2027.util';
+import { formatDMY, formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
 import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
+import { getTimesheetPeriod } from '../timesheets/timesheet.util';
 import {
   aggregateOvertimeByEmployee,
   calculateOvertimeHours,
+  getOvertimePeriodKey,
   groupCompOffIncrements,
   hasOvertimeOverlap,
 } from './overtime.util';
@@ -36,17 +38,23 @@ const createOvertimeSchema = z.object({
   workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không đúng định dạng YYYY-MM-DD.'),
   startTime: hhmmSchema,
   endTime: hhmmSchema,
-  multiplier: z.coerce.number().min(1.0).max(4.0).optional().default(1.5),
-  compensationType: z.enum(['COMP_OFF', 'PAID_OT']).optional().default('COMP_OFF'),
-  reason: z.string().trim().min(3, 'Vui lòng nhập lý do/công việc tăng ca (tối thiểu 3 ký tự).').max(500),
+  reason: z.string().trim().min(3, 'Vui lòng nhập lý do tăng ca (tối thiểu 3 ký tự).').max(500),
   approveImmediately: z.boolean().optional().default(false),
+});
+
+const createDeductSchema = z.object({
+  employeeIds: z.array(z.string().uuid()).min(1, 'Vui lòng chọn ít nhất 1 nhân sự.').max(50),
+  workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không đúng định dạng YYYY-MM-DD.'),
+  hours: z.coerce.number().min(0.5, 'Tối thiểu 0.5 giờ.').max(24, 'Tối đa 24 giờ.'),
+  reason: z.string().trim().min(3, 'Vui lòng nhập lý do trừ bù giờ (tối thiểu 3 ký tự).').max(500),
+  approveImmediately: z.boolean().optional().default(false),
+  allowNegative: z.boolean().optional().default(false),
 });
 
 const updateOvertimeSchema = z.object({
   startTime: hhmmSchema.optional(),
   endTime: hhmmSchema.optional(),
-  multiplier: z.coerce.number().min(1.0).max(4.0).optional(),
-  compensationType: z.enum(['COMP_OFF', 'PAID_OT']).optional(),
+  hours: z.coerce.number().min(0.5).max(24).optional(),
   reason: z.string().trim().min(3, 'Lý do tối thiểu 3 ký tự.').max(500).optional(),
 });
 
@@ -59,17 +67,58 @@ const rejectNoteSchema = z.object({
 });
 
 const batchApproveSchema = z.object({
-  ids: z.array(z.string().uuid()).min(1, 'Vui lòng chọn ít nhất 1 phiếu tăng ca.').max(100),
+  ids: z.array(z.string().uuid()).min(1, 'Vui lòng chọn ít nhất 1 phiếu.').max(100),
   reviewNote: z.string().trim().max(255).optional().nullable(),
 });
 
 const batchRejectSchema = z.object({
-  ids: z.array(z.string().uuid()).min(1, 'Vui lòng chọn ít nhất 1 phiếu tăng ca.').max(100),
+  ids: z.array(z.string().uuid()).min(1, 'Vui lòng chọn ít nhất 1 phiếu.').max(100),
   reviewNote: z.string().trim().min(3, 'Vui lòng nhập lý do từ chối (tối thiểu 3 ký tự).').max(255),
+});
+
+const periodLockSchema = z.object({
+  year: z.coerce.number().int().min(2025).max(2035),
+  month: z.coerce.number().int().min(1).max(12),
+  isLocked: z.boolean(),
+  note: z.string().trim().max(255).optional().nullable(),
 });
 
 function pad2(n: number) {
   return String(n).padStart(2, '0');
+}
+
+function round2(n: number) {
+  return Math.round(n * 100) / 100;
+}
+
+function getDateRangeForOvertimeFilter(year: number, month?: number) {
+  if (month && month >= 1 && month <= 12) {
+    const period = getTimesheetPeriod(year, month);
+    return {
+      period,
+      gte: parseYMD(period.startDate),
+      lte: parseYMD(period.endDate),
+    };
+  }
+  // Full overtime year follows 21/12/(year-1) -> 20/12/year
+  return {
+    period: null,
+    gte: parseYMD(`${year - 1}-12-21`),
+    lte: parseYMD(`${year}-12-20`),
+  };
+}
+
+async function assertOvertimePeriodUnlocked(workDateYMD: string) {
+  const { year, month } = getOvertimePeriodKey(workDateYMD);
+  const lock = await prisma.overtimePeriodLock.findUnique({
+    where: { uq_overtime_period_lock: { year, month } },
+  });
+  if (lock?.isLocked) {
+    const p = getTimesheetPeriod(year, month);
+    throw Errors.weekLocked(
+      `Kỳ Tăng ca & Nghỉ bù T${pad2(month)}/${year} (${formatDMY(p.startDate)} – ${formatDMY(p.endDate)}) đã bị chốt khóa.`
+    );
+  }
 }
 
 function serializeOvertime(rec: {
@@ -83,6 +132,7 @@ function serializeOvertime(rec: {
   endTime: string;
   hours: Prisma.Decimal;
   multiplier: Prisma.Decimal;
+  entryType: string;
   compensationType: string;
   reason: string;
   status: string;
@@ -105,6 +155,7 @@ function serializeOvertime(rec: {
     endTime: rec.endTime,
     hours: Number(rec.hours),
     multiplier: Number(rec.multiplier),
+    entryType: rec.entryType,
     compensationType: rec.compensationType,
     reason: rec.reason,
     status: rec.status,
@@ -130,28 +181,25 @@ function buildOvertimeWhere(req: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const scopedDeptId = resolveScopedDepartmentId(req as any, requestedDeptId);
   const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+  const entryType = typeof req.query.entryType === 'string' ? req.query.entryType : undefined;
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-  let dateFilter: { gte?: Date; lte?: Date } | undefined;
-  if (month && month >= 1 && month <= 12) {
-    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    dateFilter = {
-      gte: parseYMD(`${year}-${pad2(month)}-01`),
-      lte: parseYMD(`${year}-${pad2(month)}-${pad2(daysInMonth)}`),
-    };
-  }
+  const range = getDateRangeForOvertimeFilter(year, month);
 
   return {
     year,
     month,
+    period: range.period,
     scopedDeptId,
     where: {
-      year,
+      workDate: { gte: range.gte, lte: range.lte },
       ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
       ...(weekNumber ? { weekNumber } : {}),
-      ...(dateFilter ? { workDate: dateFilter } : {}),
       ...(status && ['PENDING_HR', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(status)
         ? { status: status as 'PENDING_HR' | 'APPROVED' | 'REJECTED' | 'CANCELLED' }
+        : {}),
+      ...(entryType && ['OVERTIME', 'COMP_OFF_DEDUCT'].includes(entryType)
+        ? { entryType: entryType as 'OVERTIME' | 'COMP_OFF_DEDUCT' }
         : {}),
       ...(search
         ? {
@@ -169,7 +217,8 @@ function buildOvertimeWhere(req: {
 router.get(
   '/',
   asyncHandler(async (req, res) => {
-    const { year, scopedDeptId, where } = buildOvertimeWhere(req);
+    const { year, month, period, scopedDeptId, where } = buildOvertimeWhere(req);
+    const range = getDateRangeForOvertimeFilter(year, month);
 
     const [items, pendingHrGlobalCount] = await Promise.all([
       prisma.overtimeRecord.findMany({
@@ -185,7 +234,7 @@ router.get(
       }),
       prisma.overtimeRecord.count({
         where: {
-          year,
+          workDate: { gte: range.gte, lte: range.lte },
           status: 'PENDING_HR',
           ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
         },
@@ -196,9 +245,8 @@ router.get(
     let approvedCount = 0;
     let rejectedCount = 0;
     let approvedHours = 0;
+    let deductedHours = 0;
     let pendingHours = 0;
-    let compOffHours = 0;
-    let paidOtHours = 0;
 
     for (const r of items) {
       const h = Number(r.hours);
@@ -207,9 +255,8 @@ router.get(
         pendingHours += h;
       } else if (r.status === 'APPROVED') {
         approvedCount += 1;
-        approvedHours += h;
-        if (r.compensationType === 'COMP_OFF') compOffHours += h;
-        else paidOtHours += h;
+        if (r.entryType === 'COMP_OFF_DEDUCT') deductedHours += h;
+        else approvedHours += h;
       } else if (r.status === 'REJECTED') {
         rejectedCount += 1;
       }
@@ -219,6 +266,15 @@ router.get(
       success: true,
       data: {
         items: items.map(serializeOvertime),
+        period: period
+          ? {
+              year: period.year,
+              month: period.month,
+              startDate: period.startDate,
+              endDate: period.endDate,
+              label: period.label,
+            }
+          : null,
         pendingForMeCount: hasPermission(req.user, 'overtime.approve')
           ? pendingHrGlobalCount
           : 0,
@@ -227,19 +283,16 @@ router.get(
           pendingCount,
           approvedCount,
           rejectedCount,
-          approvedHours: Math.round(approvedHours * 100) / 100,
-          pendingHours: Math.round(pendingHours * 100) / 100,
-          compOffHours: Math.round(compOffHours * 100) / 100,
-          paidOtHours: Math.round(paidOtHours * 100) / 100,
+          approvedHours: round2(approvedHours),
+          deductedHours: round2(deductedHours),
+          pendingHours: round2(pendingHours),
+          compOffHours: round2(approvedHours),
+          paidOtHours: 0,
         },
       },
     });
   })
 );
-
-function round2(n: number) {
-  return Math.round(n * 100) / 100;
-}
 
 async function buildOvertimeSummaryData(params: {
   year: number;
@@ -249,14 +302,7 @@ async function buildOvertimeSummaryData(params: {
   search?: string;
 }) {
   const search = params.search?.trim() ?? '';
-  let dateFilter: { gte?: Date; lte?: Date } | undefined;
-  if (params.month && params.month >= 1 && params.month <= 12) {
-    const daysInMonth = new Date(Date.UTC(params.year, params.month, 0)).getUTCDate();
-    dateFilter = {
-      gte: parseYMD(`${params.year}-${pad2(params.month)}-01`),
-      lte: parseYMD(`${params.year}-${pad2(params.month)}-${pad2(daysInMonth)}`),
-    };
-  }
+  const range = getDateRangeForOvertimeFilter(params.year, params.month);
 
   const [departments, otRecords, nbgLeaves] = await Promise.all([
     prisma.department.findMany({
@@ -295,9 +341,8 @@ async function buildOvertimeSummaryData(params: {
     }),
     prisma.overtimeRecord.findMany({
       where: {
-        year: params.year,
+        workDate: { gte: range.gte, lte: range.lte },
         ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
-        ...(dateFilter ? { workDate: dateFilter } : {}),
         status: { in: ['PENDING_HR', 'APPROVED'] },
       },
       select: {
@@ -305,14 +350,14 @@ async function buildOvertimeSummaryData(params: {
         hours: true,
         multiplier: true,
         compensationType: true,
+        entryType: true,
         status: true,
       },
     }),
     prisma.leaveRequest.findMany({
       where: {
-        year: params.year,
+        workDate: { gte: range.gte, lte: range.lte },
         ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
-        ...(dateFilter ? { workDate: dateFilter } : {}),
         requestedShiftCode: 'NBG',
         status: 'APPROVED',
       },
@@ -329,6 +374,7 @@ async function buildOvertimeSummaryData(params: {
       hours: Number(r.hours),
       multiplier: Number(r.multiplier),
       compensationType: r.compensationType,
+      entryType: r.entryType,
       status: r.status,
     }))
   );
@@ -350,6 +396,8 @@ async function buildOvertimeSummaryData(params: {
     hours30x: 0,
     compOffHours: 0,
     paidOtHours: 0,
+    deductedHours: 0,
+    remainingPeriodHours: 0,
     totalApprovedHours: 0,
     pendingHours: 0,
     usedCompOffHoursInPeriod: 0,
@@ -368,10 +416,14 @@ async function buildOvertimeSummaryData(params: {
             hours30x: 0,
             compOffHours: 0,
             paidOtHours: 0,
+            deductedHours: 0,
             totalApprovedHours: 0,
             pendingHours: 0,
           };
-          const usedCompOffHoursInPeriod = usedNbgByEmp.get(emp.id) ?? 0;
+          const usedCompOffHoursInPeriod = round2(
+            (usedNbgByEmp.get(emp.id) ?? 0) + agg.deductedHours
+          );
+          const remainingPeriodHours = round2(agg.totalApprovedHours - usedCompOffHoursInPeriod);
           const remainingCompOffBalance = round2(Number(emp.compOffBalance));
 
           return {
@@ -382,6 +434,7 @@ async function buildOvertimeSummaryData(params: {
             departmentCode: dept.code,
             ...agg,
             usedCompOffHoursInPeriod,
+            remainingPeriodHours,
             remainingCompOffBalance,
           };
         })
@@ -403,7 +456,9 @@ async function buildOvertimeSummaryData(params: {
           hours20x: round2(acc.hours20x + r.hours20x),
           hours30x: round2(acc.hours30x + r.hours30x),
           compOffHours: round2(acc.compOffHours + r.compOffHours),
-          paidOtHours: round2(acc.paidOtHours + r.paidOtHours),
+          paidOtHours: 0,
+          deductedHours: round2(acc.deductedHours + r.deductedHours),
+          remainingPeriodHours: round2(acc.remainingPeriodHours + r.remainingPeriodHours),
           totalApprovedHours: round2(acc.totalApprovedHours + r.totalApprovedHours),
           pendingHours: round2(acc.pendingHours + r.pendingHours),
           usedCompOffHoursInPeriod: round2(
@@ -419,6 +474,8 @@ async function buildOvertimeSummaryData(params: {
           hours30x: 0,
           compOffHours: 0,
           paidOtHours: 0,
+          deductedHours: 0,
+          remainingPeriodHours: 0,
           totalApprovedHours: 0,
           pendingHours: 0,
           usedCompOffHoursInPeriod: 0,
@@ -430,10 +487,11 @@ async function buildOvertimeSummaryData(params: {
       companyTotals.approvedCount += deptTotals.approvedCount;
       companyTotals.pendingCount += deptTotals.pendingCount;
       companyTotals.hours15x = round2(companyTotals.hours15x + deptTotals.hours15x);
-      companyTotals.hours20x = round2(companyTotals.hours20x + deptTotals.hours20x);
-      companyTotals.hours30x = round2(companyTotals.hours30x + deptTotals.hours30x);
       companyTotals.compOffHours = round2(companyTotals.compOffHours + deptTotals.compOffHours);
-      companyTotals.paidOtHours = round2(companyTotals.paidOtHours + deptTotals.paidOtHours);
+      companyTotals.deductedHours = round2(companyTotals.deductedHours + deptTotals.deductedHours);
+      companyTotals.remainingPeriodHours = round2(
+        companyTotals.remainingPeriodHours + deptTotals.remainingPeriodHours
+      );
       companyTotals.totalApprovedHours = round2(
         companyTotals.totalApprovedHours + deptTotals.totalApprovedHours
       );
@@ -458,6 +516,9 @@ async function buildOvertimeSummaryData(params: {
   return {
     year: params.year,
     month: params.month ?? 0,
+    startDate: formatYMD(range.gte),
+    endDate: formatYMD(range.lte),
+    periodLabel: range.period ? range.period.label : `Năm ${params.year}`,
     departments: deptRows,
     companyTotals,
   };
@@ -486,6 +547,489 @@ router.get(
   })
 );
 
+async function buildOvertimeCalendarData(params: {
+  year: number;
+  month: number;
+  departmentId?: string;
+  search?: string;
+}) {
+  const period = getTimesheetPeriod(params.year, params.month);
+  const startDt = parseYMD(period.startDate);
+  const endDt = parseYMD(period.endDate);
+  const search = params.search?.trim() ?? '';
+
+  const [lock, departments, otRecords, nbgLeaves, nbgSchedules] = await Promise.all([
+    prisma.overtimePeriodLock.findUnique({
+      where: { uq_overtime_period_lock: { year: params.year, month: params.month } },
+      include: { updatedBy: { select: { fullName: true } } },
+    }),
+    prisma.department.findMany({
+      where: {
+        isActive: true,
+        ...(params.departmentId ? { id: params.departmentId } : {}),
+      },
+      include: {
+        employees: {
+          where: {
+            status: 'ACTIVE',
+            ...(search
+              ? {
+                  OR: [
+                    { fullName: { contains: search, mode: 'insensitive' } },
+                    { employeeCode: { contains: search, mode: 'insensitive' } },
+                    { caddieNumber: { contains: search, mode: 'insensitive' } },
+                    { position: { contains: search, mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
+          },
+          select: {
+            id: true,
+            employeeCode: true,
+            caddieNumber: true,
+            fullName: true,
+            position: true,
+            teamName: true,
+            sortOrder: true,
+            compOffBalance: true,
+          },
+          orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
+        },
+      },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    }),
+    prisma.overtimeRecord.findMany({
+      where: {
+        workDate: { gte: startDt, lte: endDt },
+        status: 'APPROVED',
+        ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+      },
+      select: {
+        employeeId: true,
+        workDate: true,
+        startTime: true,
+        endTime: true,
+        hours: true,
+        entryType: true,
+        reason: true,
+      },
+    }),
+    prisma.leaveRequest.findMany({
+      where: {
+        workDate: { gte: startDt, lte: endDt },
+        requestedShiftCode: 'NBG',
+        status: 'APPROVED',
+        ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+      },
+      select: {
+        employeeId: true,
+        workDate: true,
+        compOffHours: true,
+        reason: true,
+      },
+    }),
+    prisma.dailySchedule.findMany({
+      where: {
+        workDate: { gte: startDt, lte: endDt },
+        shiftCode: 'NBG',
+        ...(params.departmentId ? { employee: { departmentId: params.departmentId } } : {}),
+      },
+      select: {
+        employeeId: true,
+        workDate: true,
+      },
+    }),
+  ]);
+
+  type CellData = {
+    overtimeHours: number;
+    compOffHours: number;
+    nbgFromSchedule: boolean;
+    details: string[];
+  };
+  const cellMap = new Map<string, Record<string, CellData>>();
+
+  const ensureCell = (empId: string, ymd: string): CellData => {
+    let empCells = cellMap.get(empId);
+    if (!empCells) {
+      empCells = {};
+      cellMap.set(empId, empCells);
+    }
+    if (!empCells[ymd]) {
+      empCells[ymd] = {
+        overtimeHours: 0,
+        compOffHours: 0,
+        nbgFromSchedule: false,
+        details: [],
+      };
+    }
+    return empCells[ymd];
+  };
+
+  for (const r of otRecords) {
+    const ymd = formatYMD(r.workDate);
+    const cell = ensureCell(r.employeeId, ymd);
+    const h = Number(r.hours);
+    if (r.entryType === 'COMP_OFF_DEDUCT') {
+      cell.compOffHours = round2(cell.compOffHours + h);
+      cell.details.push(`Trừ bù -${h}h: ${r.reason}`);
+    } else {
+      cell.overtimeHours = round2(cell.overtimeHours + h);
+      cell.details.push(`Tăng ca +${h}h (${r.startTime}-${r.endTime}): ${r.reason}`);
+    }
+  }
+
+  const nbgLeaveSet = new Set<string>();
+  for (const lr of nbgLeaves) {
+    const ymd = formatYMD(lr.workDate);
+    nbgLeaveSet.add(`${lr.employeeId}:${ymd}`);
+    const cell = ensureCell(lr.employeeId, ymd);
+    const h = lr.compOffHours ? Number(lr.compOffHours) : 8;
+    cell.compOffHours = round2(cell.compOffHours + h);
+    cell.details.push(`Nghỉ bù giờ (NBG) -${h}h${lr.reason ? `: ${lr.reason}` : ''}`);
+  }
+
+  for (const sch of nbgSchedules) {
+    const ymd = formatYMD(sch.workDate);
+    const key = `${sch.employeeId}:${ymd}`;
+    if (nbgLeaveSet.has(key)) continue;
+    const cell = ensureCell(sch.employeeId, ymd);
+    if (cell.compOffHours === 0) {
+      cell.nbgFromSchedule = true;
+      cell.details.push('Lịch ca ghi nhận NBG (chưa có số giờ trừ bù cụ thể)');
+    }
+  }
+
+  const companyTotals = {
+    employeeCount: 0,
+    totalOvertimeHours: 0,
+    totalCompOffHours: 0,
+    remainingHours: 0,
+  };
+
+  const deptResults = departments
+    .map((dept) => {
+      const sortedEmps = sortEmployeesByPosition(dept.employees);
+      let deptOt = 0;
+      let deptComp = 0;
+
+      const empRows = sortedEmps.map((emp) => {
+        const cells = cellMap.get(emp.id) ?? {};
+        let empOt = 0;
+        let empComp = 0;
+        for (const c of Object.values(cells)) {
+          empOt = round2(empOt + c.overtimeHours);
+          empComp = round2(empComp + c.compOffHours);
+        }
+        const rem = round2(empOt - empComp);
+        deptOt = round2(deptOt + empOt);
+        deptComp = round2(deptComp + empComp);
+
+        return {
+          employeeId: emp.id,
+          employeeCode: emp.employeeCode,
+          caddieNumber: emp.caddieNumber,
+          fullName: emp.fullName,
+          position: emp.position,
+          departmentCode: dept.code,
+          compOffBalance: round2(Number(emp.compOffBalance)),
+          cells,
+          totalOvertimeHours: empOt,
+          totalCompOffHours: empComp,
+          remainingHours: rem,
+        };
+      });
+
+      const deptRem = round2(deptOt - deptComp);
+      companyTotals.employeeCount += empRows.length;
+      companyTotals.totalOvertimeHours = round2(companyTotals.totalOvertimeHours + deptOt);
+      companyTotals.totalCompOffHours = round2(companyTotals.totalCompOffHours + deptComp);
+      companyTotals.remainingHours = round2(
+        companyTotals.totalOvertimeHours - companyTotals.totalCompOffHours
+      );
+
+      return {
+        departmentId: dept.id,
+        code: dept.code,
+        name: dept.name,
+        employeeCount: empRows.length,
+        totals: {
+          totalOvertimeHours: deptOt,
+          totalCompOffHours: deptComp,
+          remainingHours: deptRem,
+        },
+        employees: empRows,
+      };
+    })
+    .filter((d) => d.employees.length > 0);
+
+  return {
+    period: {
+      year: period.year,
+      month: period.month,
+      startDate: period.startDate,
+      endDate: period.endDate,
+      label: period.label,
+      days: period.days,
+    },
+    lock: {
+      isLocked: Boolean(lock?.isLocked),
+      note: lock?.note ?? null,
+      updatedAt: lock?.updatedAt ? lock.updatedAt.toISOString() : null,
+      updatedByName: lock?.updatedBy?.fullName ?? null,
+    },
+    departments: deptResults,
+    companyTotals,
+  };
+}
+
+router.get(
+  '/calendar',
+  requirePermission('overtime.view_calendar', 'overtime.view', 'overtime.approve'),
+  asyncHandler(async (req, res) => {
+    const year = Number(req.query.year) || 2027;
+    const month = Math.min(12, Math.max(1, Number(req.query.month) || 1));
+    const departmentId =
+      typeof req.query.departmentId === 'string' && req.query.departmentId
+        ? req.query.departmentId
+        : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+
+    // Company-wide calendar shows all employees by design for those with view_calendar
+    const data = await buildOvertimeCalendarData({ year, month, departmentId, search });
+    res.json({ success: true, data });
+  })
+);
+
+router.patch(
+  '/period-lock',
+  requirePermission('overtime.lock'),
+  asyncHandler(async (req, res) => {
+    const body = periodLockSchema.parse(req.body);
+    const updated = await prisma.overtimePeriodLock.upsert({
+      where: { uq_overtime_period_lock: { year: body.year, month: body.month } },
+      create: {
+        year: body.year,
+        month: body.month,
+        isLocked: body.isLocked,
+        note: body.note ?? null,
+        updatedById: req.user!.id,
+      },
+      update: {
+        isLocked: body.isLocked,
+        note: body.note ?? null,
+        updatedById: req.user!.id,
+      },
+      include: { updatedBy: { select: { fullName: true } } },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'OVERTIME',
+      action: body.isLocked ? 'LOCK_OVERTIME_PERIOD' : 'UNLOCK_OVERTIME_PERIOD',
+      targetType: 'OvertimePeriodLock',
+      targetLabel: `Kỳ T${pad2(body.month)}/${body.year}`,
+      summary: `${body.isLocked ? 'Chốt khóa' : 'Mở khóa'} kỳ Tăng ca & Nghỉ bù T${pad2(body.month)}/${body.year}`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        isLocked: updated.isLocked,
+        note: updated.note,
+        updatedAt: updated.updatedAt.toISOString(),
+        updatedByName: updated.updatedBy?.fullName ?? null,
+      },
+    });
+  })
+);
+
+router.get(
+  '/calendar/export-excel',
+  requirePermission('overtime.view_calendar', 'overtime.view', 'overtime.approve'),
+  asyncHandler(async (req, res) => {
+    const year = Number(req.query.year) || 2027;
+    const month = Math.min(12, Math.max(1, Number(req.query.month) || 1));
+    const departmentId =
+      typeof req.query.departmentId === 'string' && req.query.departmentId
+        ? req.query.departmentId
+        : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+
+    const data = await buildOvertimeCalendarData({ year, month, departmentId, search });
+    const days = data.period.days;
+    const totalCols = 3 + days.length + 3;
+
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'HRM System Đầm Vạc';
+    const ws = wb.addWorksheet('Lịch TC & Nghỉ bù');
+
+    ws.mergeCells(1, 1, 1, totalCols);
+    ws.getCell(1, 1).value = `LỊCH TĂNG CA & NGHỈ BÙ GIỜ — ${data.period.label.toUpperCase()}`;
+    ws.getCell(1, 1).font = { name: 'Times New Roman', size: 13, bold: true };
+    ws.getCell(1, 1).alignment = { horizontal: 'center', vertical: 'middle' };
+    ws.getRow(1).height = 28;
+
+    const headerRow = ws.getRow(3);
+    const leftHeaders = ['TT', 'Họ và tên', 'Mã NV'];
+    const rightHeaders = ['Tổng giờ TC', 'Tổng giờ bù', 'Tổng giờ còn'];
+    leftHeaders.forEach((h, i) => {
+      headerRow.getCell(i + 1).value = h;
+    });
+    days.forEach((d, i) => {
+      headerRow.getCell(4 + i).value = `${pad2(d.dayNumber)}\n${d.dayLabel}`;
+    });
+    rightHeaders.forEach((h, i) => {
+      headerRow.getCell(4 + days.length + i).value = h;
+    });
+    headerRow.height = 30;
+
+    for (let c = 1; c <= totalCols; c++) {
+      const cell = headerRow.getCell(c);
+      cell.font = { name: 'Times New Roman', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF047857' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.border = {
+        top: { style: 'thin' },
+        left: { style: 'thin' },
+        bottom: { style: 'thin' },
+        right: { style: 'thin' },
+      };
+    }
+
+    let rIdx = 4;
+    let stt = 1;
+    const sumOtCol = 4 + days.length;
+    const sumCompCol = sumOtCol + 1;
+    const sumRemCol = sumOtCol + 2;
+
+    for (const dept of data.departments) {
+      // Department header row
+      ws.mergeCells(rIdx, 1, rIdx, totalCols);
+      const dCell = ws.getCell(rIdx, 1);
+      dCell.value = `${dept.code} — ${dept.name} (${dept.employeeCount} nhân sự)`;
+      dCell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FF065F46' } };
+      dCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
+      dCell.alignment = { horizontal: 'left', vertical: 'middle' };
+      ws.getRow(rIdx).height = 20;
+      rIdx += 1;
+
+      for (const emp of dept.employees) {
+        const row = ws.getRow(rIdx);
+        row.getCell(1).value = stt++;
+        row.getCell(2).value = emp.fullName;
+        row.getCell(3).value = emp.employeeCode;
+
+        days.forEach((d, di) => {
+          const c = emp.cells[d.date];
+          const cell = row.getCell(4 + di);
+          if (c) {
+            const parts: string[] = [];
+            if (c.overtimeHours > 0) parts.push(`+${c.overtimeHours}`);
+            if (c.compOffHours > 0) parts.push(`-${c.compOffHours}`);
+            else if (c.nbgFromSchedule) parts.push('NBG');
+            cell.value = parts.join('\n');
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: {
+                argb: c.overtimeHours > 0 && c.compOffHours > 0 ? 'FFFEF3C7' : c.overtimeHours > 0 ? 'FFDCFCE7' : 'FFFFEDD5',
+              },
+            };
+          } else if (d.isSunday) {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F4F5' } };
+          }
+        });
+
+        row.getCell(sumOtCol).value = emp.totalOvertimeHours;
+        row.getCell(sumCompCol).value = emp.totalCompOffHours;
+        row.getCell(sumRemCol).value = emp.remainingHours;
+
+        for (let c = 1; c <= totalCols; c++) {
+          const cell = row.getCell(c);
+          cell.font = {
+            name: 'Times New Roman',
+            size: 9,
+            bold: c >= sumOtCol,
+          };
+          cell.alignment = {
+            horizontal: c === 2 ? 'left' : 'center',
+            vertical: 'middle',
+            wrapText: true,
+          };
+          cell.border = {
+            top: { style: 'thin' },
+            left: { style: 'thin' },
+            bottom: { style: 'thin' },
+            right: { style: 'thin' },
+          };
+        }
+        rIdx += 1;
+      }
+
+      // Department totals row
+      ws.mergeCells(rIdx, 1, rIdx, 3 + days.length);
+      const dtRow = ws.getRow(rIdx);
+      dtRow.getCell(1).value = `Tổng ${dept.code} (${dept.employeeCount} người)`;
+      dtRow.getCell(sumOtCol).value = dept.totals.totalOvertimeHours;
+      dtRow.getCell(sumCompCol).value = dept.totals.totalCompOffHours;
+      dtRow.getCell(sumRemCol).value = dept.totals.remainingHours;
+      for (let c = 1; c <= totalCols; c++) {
+        const cell = dtRow.getCell(c);
+        cell.font = { name: 'Times New Roman', size: 9, bold: true };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
+        cell.alignment = { horizontal: c === 1 ? 'right' : 'center', vertical: 'middle' };
+        cell.border = {
+          top: { style: 'thin' },
+          left: { style: 'thin' },
+          bottom: { style: 'thin' },
+          right: { style: 'thin' },
+        };
+      }
+      rIdx += 1;
+    }
+
+    // Company grand total row
+    ws.mergeCells(rIdx, 1, rIdx, 3 + days.length);
+    const ctRow = ws.getRow(rIdx);
+    ctRow.getCell(1).value = `TỔNG TOÀN CÔNG TY (${data.companyTotals.employeeCount} nhân sự)`;
+    ctRow.getCell(sumOtCol).value = data.companyTotals.totalOvertimeHours;
+    ctRow.getCell(sumCompCol).value = data.companyTotals.totalCompOffHours;
+    ctRow.getCell(sumRemCol).value = data.companyTotals.remainingHours;
+    for (let c = 1; c <= totalCols; c++) {
+      const cell = ctRow.getCell(c);
+      cell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF064E3B' } };
+      cell.alignment = { horizontal: c === 1 ? 'right' : 'center', vertical: 'middle' };
+      cell.border = {
+        top: { style: 'thin' },
+        left: { style: 'thin' },
+        bottom: { style: 'thin' },
+        right: { style: 'thin' },
+      };
+    }
+
+    ws.getColumn(1).width = 5;
+    ws.getColumn(2).width = 24;
+    ws.getColumn(3).width = 10;
+    for (let i = 0; i < days.length; i++) ws.getColumn(4 + i).width = 6;
+    ws.getColumn(sumOtCol).width = 12;
+    ws.getColumn(sumCompCol).width = 12;
+    ws.getColumn(sumRemCol).width = 12;
+
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="LICH_TANG_CA_NGHI_BU_T${pad2(month)}_${year}.xlsx"`
+    );
+    res.send(buf);
+  })
+);
+
 router.get(
   '/comp-off-balance/:employeeId',
   asyncHandler(async (req, res) => {
@@ -508,10 +1052,9 @@ router.get(
       prisma.overtimeRecord.findMany({
         where: {
           employeeId,
-          compensationType: 'COMP_OFF',
           status: { in: ['APPROVED', 'PENDING_HR'] },
         },
-        select: { hours: true, status: true },
+        select: { hours: true, status: true, entryType: true },
       }),
       prisma.leaveRequest.findMany({
         where: {
@@ -525,13 +1068,21 @@ router.get(
 
     let earnedApprovedHours = 0;
     let earnedPendingHours = 0;
+    let deductedApprovedHours = 0;
+    let deductedPendingHours = 0;
     for (const r of otRows) {
-      if (r.status === 'APPROVED') earnedApprovedHours += Number(r.hours);
-      else earnedPendingHours += Number(r.hours);
+      const h = Number(r.hours);
+      if (r.entryType === 'COMP_OFF_DEDUCT') {
+        if (r.status === 'APPROVED') deductedApprovedHours += h;
+        else deductedPendingHours += h;
+      } else {
+        if (r.status === 'APPROVED') earnedApprovedHours += h;
+        else earnedPendingHours += h;
+      }
     }
 
-    let usedApprovedHours = 0;
-    let usedPendingHours = 0;
+    let usedApprovedHours = deductedApprovedHours;
+    let usedPendingHours = deductedPendingHours;
     for (const lr of nbgRequests) {
       const h = lr.compOffHours ? Number(lr.compOffHours) : 0;
       if (lr.status === 'APPROVED') usedApprovedHours += h;
@@ -581,7 +1132,11 @@ router.post(
     });
 
     if (records.length === 0) {
-      throw Errors.validation('Không có phiếu tăng ca nào đang chờ duyệt thuộc phạm vi của bạn.');
+      throw Errors.validation('Không có phiếu nào đang chờ duyệt thuộc phạm vi của bạn.');
+    }
+
+    for (const rec of records) {
+      await assertOvertimePeriodUnlocked(formatYMD(rec.workDate));
     }
 
     const validIds = records.map((r) => r.id);
@@ -590,6 +1145,7 @@ router.post(
         employeeId: r.employeeId,
         hours: Number(r.hours),
         compensationType: r.compensationType,
+        entryType: r.entryType,
       }))
     );
 
@@ -609,17 +1165,23 @@ router.post(
         },
       });
 
-      for (const [empId, incHours] of compIncrements.entries()) {
-        if (incHours > 0) {
+      for (const [empId, deltaHours] of compIncrements.entries()) {
+        if (deltaHours > 0) {
           await tx.employee.update({
             where: { id: empId },
-            data: { compOffBalance: { increment: new Prisma.Decimal(incHours) } },
+            data: { compOffBalance: { increment: new Prisma.Decimal(deltaHours) } },
+          });
+        } else if (deltaHours < 0) {
+          await tx.employee.update({
+            where: { id: empId },
+            data: { compOffBalance: { decrement: new Prisma.Decimal(Math.abs(deltaHours)) } },
           });
         }
       }
 
       if (isDeptMgr) {
         for (const rec of records) {
+          const isDeduct = rec.entryType === 'COMP_OFF_DEDUCT';
           await createHrNotification({
             db: tx,
             eventType: 'OVERTIME_APPROVED_BY_MANAGER',
@@ -630,8 +1192,8 @@ router.post(
             actorName: req.user!.fullName,
             employeeName: rec.employee.fullName,
             employeeCode: rec.employee.employeeCode,
-            title: `${rec.department.code}: ${req.user!.fullName} đã duyệt tăng ca ${Number(rec.hours)}h cho ${rec.employee.fullName}`,
-            message: `Ngày ${formatYMD(rec.workDate)} (${rec.startTime}–${rec.endTime}) · ${rec.compensationType === 'COMP_OFF' ? 'Cộng nghỉ bù' : 'Tính lương OT'}. Đã tự động ghi nhận chính thức.`,
+            title: `${rec.department.code}: ${req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(rec.hours)}h cho ${rec.employee.fullName}`,
+            message: `Ngày ${formatYMD(rec.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
           });
         }
       }
@@ -642,8 +1204,8 @@ router.post(
       module: 'OVERTIME',
       action: 'BATCH_APPROVE_OVERTIME',
       targetType: 'OvertimeRecord',
-      targetLabel: `${records.length} phiếu tăng ca (${totalHoursApproved}h)`,
-      summary: `Duyệt hàng loạt ${records.length} phiếu tăng ca (${totalHoursApproved}h)`,
+      targetLabel: `${records.length} phiếu (${totalHoursApproved}h)`,
+      summary: `Duyệt hàng loạt ${records.length} phiếu tăng ca/trừ bù (${totalHoursApproved}h)`,
       metadata: { ids: validIds, totalHoursApproved },
     });
 
@@ -683,7 +1245,7 @@ router.post(
     });
 
     if (result.count === 0) {
-      throw Errors.validation('Không có phiếu tăng ca nào đang chờ duyệt để từ chối.');
+      throw Errors.validation('Không có phiếu nào đang chờ duyệt để từ chối.');
     }
 
     await recordSystemLog({
@@ -692,8 +1254,8 @@ router.post(
       action: 'BATCH_REJECT_OVERTIME',
       severity: 'INFO',
       targetType: 'OvertimeRecord',
-      targetLabel: `${result.count} phiếu tăng ca`,
-      summary: `Từ chối hàng loạt ${result.count} phiếu tăng ca: ${body.reviewNote.trim()}`,
+      targetLabel: `${result.count} phiếu`,
+      summary: `Từ chối hàng loạt ${result.count} phiếu: ${body.reviewNote.trim()}`,
       metadata: { ids: uniqueIds, count: result.count },
     });
 
@@ -719,22 +1281,10 @@ router.post(
       throw Errors.validation(err instanceof Error ? err.message : 'Khung giờ tăng ca không hợp lệ.');
     }
 
+    await assertOvertimePeriodUnlocked(body.workDate);
+
     const targetYear = Number(body.workDate.slice(0, 4)) || 2027;
     const week = getWeekByDate(body.workDate, targetYear);
-    if (!week) {
-      throw Errors.validation(`Ngày tăng ca nằm ngoài phạm vi lịch tuần năm ${targetYear}.`);
-    }
-
-    const today = getTodayVN();
-    const pastWeekEdit = isPastWeek(week, today);
-    const canEditPastWeek =
-      hasPermission(req.user, 'schedules.edit_past_week') || isAdminOrHR(req.user!.role);
-    if (pastWeekEdit && !canEditPastWeek) {
-      throw Errors.weekLocked(
-        `Tuần ${week.weekNumber} đã kết thúc sau Chủ Nhật. Bạn không thể đăng ký tăng ca cho tuần cũ.`
-      );
-    }
-
     const uniqueEmpIds = Array.from(new Set(body.employeeIds));
     const employees = await prisma.employee.findMany({
       where: { id: { in: uniqueEmpIds } },
@@ -760,6 +1310,7 @@ router.post(
       where: {
         employeeId: { in: uniqueEmpIds },
         workDate: workDateObj,
+        entryType: 'OVERTIME',
         status: { in: ['PENDING_HR', 'APPROVED'] },
       },
       select: { employeeId: true, startTime: true, endTime: true },
@@ -786,13 +1337,14 @@ router.post(
             employeeId: emp.id,
             departmentId: emp.departmentId,
             workDate: workDateObj,
-            year: week.year,
-            weekNumber: week.weekNumber,
+            year: week?.year ?? targetYear,
+            weekNumber: week?.weekNumber ?? 1,
             startTime: body.startTime,
             endTime: body.endTime,
             hours: new Prisma.Decimal(hours),
-            multiplier: new Prisma.Decimal(body.multiplier),
-            compensationType: body.compensationType,
+            multiplier: new Prisma.Decimal(1.0),
+            entryType: 'OVERTIME',
+            compensationType: 'COMP_OFF',
             reason: body.reason.trim(),
             status: autoApprove ? 'APPROVED' : 'PENDING_HR',
             createdById: req.user!.id,
@@ -800,9 +1352,7 @@ router.post(
               ? {
                   reviewedById: req.user!.id,
                   reviewedAt: new Date(),
-                  reviewNote: isDeptMgr
-                    ? 'Trưởng bộ phận tạo & ghi nhận ngay'
-                    : 'HCNS/Admin tạo & duyệt ngay',
+                  reviewNote: isDeptMgr ? 'Tạo & ghi nhận ngay' : 'HCNS/Admin tạo & duyệt ngay',
                 }
               : {}),
           },
@@ -814,7 +1364,7 @@ router.post(
           },
         });
 
-        if (autoApprove && body.compensationType === 'COMP_OFF') {
+        if (autoApprove) {
           await tx.employee.update({
             where: { id: emp.id },
             data: { compOffBalance: { increment: new Prisma.Decimal(hours) } },
@@ -833,7 +1383,7 @@ router.post(
             employeeName: emp.fullName,
             employeeCode: emp.employeeCode,
             title: `${emp.department.code}: ${req.user!.fullName} đã duyệt tăng ca ${hours}h cho ${emp.fullName}`,
-            message: `Ngày ${body.workDate} (${body.startTime}–${body.endTime}) · ${body.compensationType === 'COMP_OFF' ? 'Cộng nghỉ bù' : 'Tính lương OT'} · Lý do: ${body.reason.trim()}`,
+            message: `Ngày ${body.workDate} (${body.startTime}–${body.endTime}) · Cộng quỹ bù giờ · ${body.reason.trim()}`,
           });
         }
 
@@ -846,12 +1396,136 @@ router.post(
       req,
       module: 'OVERTIME',
       action: autoApprove ? 'CREATE_OVERTIME_APPROVED' : 'CREATE_OVERTIME_PENDING',
-      severity: pastWeekEdit ? 'WARNING' : 'INFO',
       targetType: 'OvertimeRecord',
-      targetLabel: `${createdRecords.length} nhân sự — ${body.workDate} (${body.startTime}–${body.endTime})`,
+      targetLabel: `${createdRecords.length} nhân sự — ${body.workDate}`,
       summary: `${autoApprove ? 'Ghi nhận ngay' : 'Đăng ký'} tăng ca ${hours}h cho ${createdRecords.length} nhân sự ngày ${body.workDate}`,
-      isPastWeekEdit: pastWeekEdit,
-      metadata: { hours, compensationType: body.compensationType, autoApprove },
+      metadata: { hours, entryType: 'OVERTIME', autoApprove },
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        createdCount: createdRecords.length,
+        items: createdRecords.map(serializeOvertime),
+      },
+    });
+  })
+);
+
+router.post(
+  '/deduct',
+  requirePermission('overtime.deduct_comp_off', 'overtime.approve'),
+  asyncHandler(async (req, res) => {
+    const body = createDeductSchema.parse(req.body);
+    await assertOvertimePeriodUnlocked(body.workDate);
+
+    const hours = round2(body.hours);
+    const targetYear = Number(body.workDate.slice(0, 4)) || 2027;
+    const week = getWeekByDate(body.workDate, targetYear);
+    const uniqueEmpIds = Array.from(new Set(body.employeeIds));
+
+    const employees = await prisma.employee.findMany({
+      where: { id: { in: uniqueEmpIds } },
+      select: {
+        id: true,
+        fullName: true,
+        employeeCode: true,
+        departmentId: true,
+        compOffBalance: true,
+        department: { select: { code: true } },
+      },
+    });
+    if (employees.length !== uniqueEmpIds.length) {
+      throw Errors.notFound('Một hoặc nhiều nhân sự được chọn không tồn tại.');
+    }
+
+    const canOverrideNegative = req.user!.role === 'ADMIN' && body.allowNegative;
+    for (const emp of employees) {
+      resolveScopedDepartmentId(req, emp.departmentId);
+      const bal = Number(emp.compOffBalance);
+      if (!canOverrideNegative && hours > bal) {
+        throw Errors.validation(
+          `Quỹ bù giờ của ${emp.fullName} chỉ còn ${round2(bal)}h, không đủ để trừ ${hours}h.`
+        );
+      }
+    }
+
+    const workDateObj = parseYMD(body.workDate);
+    const canApproveOt = hasPermission(req.user, 'overtime.approve');
+    const autoApprove = canApproveOt && body.approveImmediately;
+    const isDeptMgr = !isAdminOrHR(req.user!.role);
+
+    const createdRecords = await prisma.$transaction(async (tx) => {
+      const results = [];
+      for (const emp of employees) {
+        const created = await tx.overtimeRecord.create({
+          data: {
+            employeeId: emp.id,
+            departmentId: emp.departmentId,
+            workDate: workDateObj,
+            year: week?.year ?? targetYear,
+            weekNumber: week?.weekNumber ?? 1,
+            startTime: '00:00',
+            endTime: '00:00',
+            hours: new Prisma.Decimal(hours),
+            multiplier: new Prisma.Decimal(1.0),
+            entryType: 'COMP_OFF_DEDUCT',
+            compensationType: 'COMP_OFF',
+            reason: body.reason.trim(),
+            status: autoApprove ? 'APPROVED' : 'PENDING_HR',
+            createdById: req.user!.id,
+            ...(autoApprove
+              ? {
+                  reviewedById: req.user!.id,
+                  reviewedAt: new Date(),
+                  reviewNote: isDeptMgr ? 'Tạo & trừ bù ngay' : 'HCNS/Admin tạo & duyệt trừ bù',
+                }
+              : {}),
+          },
+          include: {
+            employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
+            department: { select: { id: true, code: true, name: true } },
+            createdBy: { select: { id: true, fullName: true, role: true } },
+            reviewedBy: { select: { id: true, fullName: true, role: true } },
+          },
+        });
+
+        if (autoApprove) {
+          await tx.employee.update({
+            where: { id: emp.id },
+            data: { compOffBalance: { decrement: new Prisma.Decimal(hours) } },
+          });
+        }
+
+        if (autoApprove && isDeptMgr) {
+          await createHrNotification({
+            db: tx,
+            eventType: 'OVERTIME_APPROVED_BY_MANAGER',
+            referenceType: 'OvertimeRecord',
+            referenceId: created.id,
+            departmentId: emp.departmentId,
+            departmentCode: emp.department.code,
+            actorName: req.user!.fullName,
+            employeeName: emp.fullName,
+            employeeCode: emp.employeeCode,
+            title: `${emp.department.code}: ${req.user!.fullName} đã trừ bù ${hours}h cho ${emp.fullName}`,
+            message: `Ngày ${body.workDate} · Lý do: ${body.reason.trim()}`,
+          });
+        }
+
+        results.push(created);
+      }
+      return results;
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'OVERTIME',
+      action: autoApprove ? 'CREATE_COMP_OFF_DEDUCT_APPROVED' : 'CREATE_COMP_OFF_DEDUCT_PENDING',
+      targetType: 'OvertimeRecord',
+      targetLabel: `${createdRecords.length} nhân sự — ${body.workDate}`,
+      summary: `${autoApprove ? 'Trừ bù ngay' : 'Tạo phiếu trừ bù'} ${hours}h cho ${createdRecords.length} nhân sự ngày ${body.workDate}`,
+      metadata: { hours, entryType: 'COMP_OFF_DEDUCT', autoApprove },
     });
 
     res.status(201).json({
@@ -871,48 +1545,53 @@ router.patch(
     const body = updateOvertimeSchema.parse(req.body);
 
     const existing = await prisma.overtimeRecord.findUnique({ where: { id } });
-    if (!existing) throw Errors.notFound('Không tìm thấy bản ghi tăng ca.');
+    if (!existing) throw Errors.notFound('Không tìm thấy phiếu.');
 
+    await assertOvertimePeriodUnlocked(formatYMD(existing.workDate));
     resolveScopedDepartmentId(req, existing.departmentId);
     const isPrivileged = isAdminOrHR(req.user!.role);
 
     if (!isPrivileged && existing.status !== 'PENDING_HR') {
-      throw Errors.forbiddenRole('Chỉ sửa được bản ghi tăng ca khi đang ở trạng thái Chờ HCNS duyệt.');
+      throw Errors.forbiddenRole('Chỉ sửa được phiếu khi đang chờ duyệt.');
     }
     if (existing.status === 'REJECTED' || existing.status === 'CANCELLED') {
-      throw Errors.validation('Không thể chỉnh sửa bản ghi tăng ca đã bị từ chối hoặc hủy.');
+      throw Errors.validation('Không thể sửa phiếu đã bị từ chối hoặc hủy.');
     }
 
-    const nextStart = body.startTime ?? existing.startTime;
-    const nextEnd = body.endTime ?? existing.endTime;
-    let nextHours: number;
-    try {
-      nextHours = calculateOvertimeHours(nextStart, nextEnd);
-    } catch (err) {
-      throw Errors.validation(err instanceof Error ? err.message : 'Khung giờ tăng ca không hợp lệ.');
+    const isDeduct = existing.entryType === 'COMP_OFF_DEDUCT';
+    let nextStart = existing.startTime;
+    let nextEnd = existing.endTime;
+    let nextHours = Number(existing.hours);
+
+    if (isDeduct) {
+      if (body.hours !== undefined) nextHours = round2(body.hours);
+    } else {
+      nextStart = body.startTime ?? existing.startTime;
+      nextEnd = body.endTime ?? existing.endTime;
+      try {
+        nextHours = calculateOvertimeHours(nextStart, nextEnd);
+      } catch (err) {
+        throw Errors.validation(err instanceof Error ? err.message : 'Khung giờ tăng ca không hợp lệ.');
+      }
+      const otherSameDay = await prisma.overtimeRecord.findMany({
+        where: {
+          id: { not: existing.id },
+          employeeId: existing.employeeId,
+          workDate: existing.workDate,
+          entryType: 'OVERTIME',
+          status: { in: ['PENDING_HR', 'APPROVED'] },
+        },
+        select: { startTime: true, endTime: true },
+      });
+      if (hasOvertimeOverlap(otherSameDay, nextStart, nextEnd)) {
+        throw Errors.conflict('Khung giờ tăng ca bị trùng với phiếu khác trong cùng ngày.');
+      }
     }
 
-    const otherSameDay = await prisma.overtimeRecord.findMany({
-      where: {
-        id: { not: existing.id },
-        employeeId: existing.employeeId,
-        workDate: existing.workDate,
-        status: { in: ['PENDING_HR', 'APPROVED'] },
-      },
-      select: { startTime: true, endTime: true },
-    });
-    if (hasOvertimeOverlap(otherSameDay, nextStart, nextEnd)) {
-      throw Errors.conflict('Khung giờ tăng ca bị trùng với bản ghi khác trong cùng ngày.');
-    }
-
-    const nextCompType = body.compensationType ?? existing.compensationType;
-    const oldCompHours =
-      existing.status === 'APPROVED' && existing.compensationType === 'COMP_OFF'
-        ? Number(existing.hours)
-        : 0;
-    const newCompHours =
-      existing.status === 'APPROVED' && nextCompType === 'COMP_OFF' ? nextHours : 0;
-    const compDelta = Math.round((newCompHours - oldCompHours) * 100) / 100;
+    const oldSigned =
+      existing.status === 'APPROVED' ? (isDeduct ? -Number(existing.hours) : Number(existing.hours)) : 0;
+    const newSigned = existing.status === 'APPROVED' ? (isDeduct ? -nextHours : nextHours) : 0;
+    const compDelta = round2(newSigned - oldSigned);
 
     const updated = await prisma.$transaction(async (tx) => {
       if (compDelta !== 0) {
@@ -927,9 +1606,8 @@ router.patch(
           startTime: nextStart,
           endTime: nextEnd,
           hours: new Prisma.Decimal(nextHours),
-          multiplier:
-            body.multiplier !== undefined ? new Prisma.Decimal(body.multiplier) : undefined,
-          compensationType: nextCompType,
+          multiplier: new Prisma.Decimal(1.0),
+          compensationType: 'COMP_OFF',
           reason: body.reason !== undefined ? body.reason.trim() : undefined,
         },
         include: {
@@ -950,23 +1628,29 @@ router.delete(
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     const existing = await prisma.overtimeRecord.findUnique({ where: { id } });
-    if (!existing) throw Errors.notFound('Không tìm thấy bản ghi tăng ca.');
+    if (!existing) throw Errors.notFound('Không tìm thấy phiếu.');
 
+    await assertOvertimePeriodUnlocked(formatYMD(existing.workDate));
     resolveScopedDepartmentId(req, existing.departmentId);
     const isPrivileged = isAdminOrHR(req.user!.role);
 
     if (!isPrivileged && existing.status !== 'PENDING_HR') {
-      throw Errors.forbiddenRole('Bộ phận chỉ được xóa phiếu tăng ca khi đang chờ HCNS duyệt.');
+      throw Errors.forbiddenRole('Bộ phận chỉ được xóa phiếu khi đang chờ duyệt.');
     }
 
     await prisma.$transaction(async (tx) => {
-      if (existing.status === 'APPROVED' && existing.compensationType === 'COMP_OFF') {
-        await tx.employee.update({
-          where: { id: existing.employeeId },
-          data: {
-            compOffBalance: { decrement: existing.hours },
-          },
-        });
+      if (existing.status === 'APPROVED') {
+        if (existing.entryType === 'COMP_OFF_DEDUCT') {
+          await tx.employee.update({
+            where: { id: existing.employeeId },
+            data: { compOffBalance: { increment: existing.hours } },
+          });
+        } else {
+          await tx.employee.update({
+            where: { id: existing.employeeId },
+            data: { compOffBalance: { decrement: existing.hours } },
+          });
+        }
       }
       await tx.overtimeRecord.delete({ where: { id } });
     });
@@ -985,22 +1669,25 @@ router.patch(
     const existing = await prisma.overtimeRecord.findUnique({
       where: { id },
       include: {
-        employee: { select: { id: true, employeeCode: true, fullName: true } },
+        employee: { select: { id: true, employeeCode: true, fullName: true, compOffBalance: true } },
         department: { select: { id: true, code: true } },
       },
     });
-    if (!existing) throw Errors.notFound('Không tìm thấy bản ghi tăng ca.');
+    if (!existing) throw Errors.notFound('Không tìm thấy phiếu.');
     if (existing.status !== 'PENDING_HR') {
-      throw Errors.validation('Phiếu tăng ca này không còn ở trạng thái Chờ duyệt.');
+      throw Errors.validation('Phiếu này không còn ở trạng thái Chờ duyệt.');
     }
+
+    await assertOvertimePeriodUnlocked(formatYMD(existing.workDate));
 
     const canApprove =
       hasPermission(req.user, 'overtime.approve_all_depts') ||
       (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
     if (!canApprove) {
-      throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt phiếu tăng ca thuộc bộ phận của mình.');
+      throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt phiếu thuộc bộ phận của mình.');
     }
 
+    const isDeduct = existing.entryType === 'COMP_OFF_DEDUCT';
     const isDeptMgr = !isAdminOrHR(req.user!.role);
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -1011,8 +1698,7 @@ router.patch(
           reviewedById: req.user!.id,
           reviewedAt: new Date(),
           reviewNote:
-            body.reviewNote?.trim() ||
-            (isDeptMgr ? 'Trưởng bộ phận phê duyệt & ghi nhận ngay' : null),
+            body.reviewNote?.trim() || (isDeptMgr ? 'Trưởng bộ phận phê duyệt' : null),
         },
         include: {
           employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
@@ -1022,7 +1708,12 @@ router.patch(
         },
       });
 
-      if (existing.compensationType === 'COMP_OFF') {
+      if (isDeduct) {
+        await tx.employee.update({
+          where: { id: existing.employeeId },
+          data: { compOffBalance: { decrement: existing.hours } },
+        });
+      } else {
         await tx.employee.update({
           where: { id: existing.employeeId },
           data: { compOffBalance: { increment: existing.hours } },
@@ -1040,8 +1731,8 @@ router.patch(
           actorName: req.user!.fullName,
           employeeName: existing.employee.fullName,
           employeeCode: existing.employee.employeeCode,
-          title: `${existing.department.code}: ${req.user!.fullName} đã duyệt tăng ca ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
-          message: `Ngày ${formatYMD(existing.workDate)} (${existing.startTime}–${existing.endTime}) · ${existing.compensationType === 'COMP_OFF' ? 'Cộng nghỉ bù' : 'Tính lương OT'}. Hệ thống đã ghi nhận ngay.`,
+          title: `${existing.department.code}: ${req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
+          message: `Ngày ${formatYMD(existing.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
         });
       }
 
@@ -1051,12 +1742,11 @@ router.patch(
     await recordSystemLog({
       req,
       module: 'OVERTIME',
-      action: 'APPROVE_OVERTIME',
+      action: isDeduct ? 'APPROVE_COMP_OFF_DEDUCT' : 'APPROVE_OVERTIME',
       targetType: 'OvertimeRecord',
       targetId: updated.id,
       targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode}) — ${formatYMD(existing.workDate)}`,
-      summary: `Duyệt phiếu tăng ca ${Number(existing.hours)}h của ${existing.employee.fullName}`,
-      metadata: { hours: Number(existing.hours), compensationType: existing.compensationType },
+      summary: `Duyệt phiếu ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h của ${existing.employee.fullName}`,
     });
 
     res.json({ success: true, data: serializeOvertime(updated) });
@@ -1074,16 +1764,16 @@ router.patch(
       where: { id },
       include: { employee: { select: { employeeCode: true, fullName: true } } },
     });
-    if (!existing) throw Errors.notFound('Không tìm thấy bản ghi tăng ca.');
+    if (!existing) throw Errors.notFound('Không tìm thấy phiếu.');
     if (existing.status !== 'PENDING_HR') {
-      throw Errors.validation('Chỉ có thể từ chối phiếu tăng ca đang chờ duyệt.');
+      throw Errors.validation('Chỉ có thể từ chối phiếu đang chờ duyệt.');
     }
 
     const canReject =
       hasPermission(req.user, 'overtime.approve_all_depts') ||
       (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
     if (!canReject) {
-      throw Errors.forbiddenDepartment('Bạn chỉ có thể từ chối phiếu tăng ca thuộc bộ phận của mình.');
+      throw Errors.forbiddenDepartment('Bạn chỉ có thể từ chối phiếu thuộc bộ phận của mình.');
     }
 
     const updated = await prisma.overtimeRecord.update({
@@ -1109,7 +1799,7 @@ router.patch(
       targetType: 'OvertimeRecord',
       targetId: updated.id,
       targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode}) — ${formatYMD(existing.workDate)}`,
-      summary: `Từ chối phiếu tăng ca ${Number(existing.hours)}h của ${existing.employee.fullName}: ${body.reviewNote.trim()}`,
+      summary: `Từ chối phiếu ${Number(existing.hours)}h của ${existing.employee.fullName}: ${body.reviewNote.trim()}`,
     });
 
     res.json({ success: true, data: serializeOvertime(updated) });
@@ -1119,257 +1809,83 @@ router.patch(
 router.get(
   '/export',
   asyncHandler(async (req, res) => {
-    const { year, month, where } = buildOvertimeWhere(req);
+    const { year, month, period, where } = buildOvertimeWhere(req);
     const items = await prisma.overtimeRecord.findMany({
       where,
       include: {
         employee: { select: { employeeCode: true, fullName: true, position: true } },
         department: { select: { code: true, name: true } },
-        createdBy: { select: { fullName: true } },
-        reviewedBy: { select: { fullName: true } },
       },
       orderBy: [{ department: { sortOrder: 'asc' } }, { workDate: 'asc' }, { startTime: 'asc' }],
     });
 
     const wb = new ExcelJS.Workbook();
     wb.creator = 'HRM System Đầm Vạc';
-    const ws = wb.addWorksheet('Bảng tăng ca');
+    const ws = wb.addWorksheet('Phiếu TC & Trừ bù');
 
-    const titlePeriod = month ? `THÁNG ${pad2(month)}/${year}` : `NĂM ${year}`;
-    ws.mergeCells('A1:K1');
-    ws.getCell('A1').value = `BẢNG TỔNG HỢP TĂNG CA LÀM VIỆC — ${titlePeriod}`;
+    const titlePeriod = period ? period.label.toUpperCase() : `NĂM ${year}`;
+    ws.mergeCells('A1:I1');
+    ws.getCell('A1').value = `BẢNG TĂNG CA & TRỪ BÙ GIỜ — ${titlePeriod}`;
     ws.getCell('A1').font = { name: 'Times New Roman', size: 13, bold: true };
     ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
     ws.getRow(1).height = 28;
 
-    const headers = [
-      'STT',
-      'Ngày',
-      'Mã NV',
-      'Họ và tên',
-      'Bộ phận',
-      'Từ giờ',
-      'Đến giờ',
-      'Số giờ',
-      'Hệ số',
-      'Hình thức',
-      'Trạng thái / Lý do',
-    ];
+    const headers = ['STT', 'Ngày', 'Loại phiếu', 'Mã NV', 'Họ và tên', 'Bộ phận', 'Khung giờ', 'Số giờ', 'Trạng thái / Lý do'];
     const headerRow = ws.getRow(3);
     headers.forEach((h, i) => {
       const cell = headerRow.getCell(i + 1);
       cell.value = h;
       cell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF047857' } };
-      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      cell.border = {
-        top: { style: 'thin' },
-        left: { style: 'thin' },
-        bottom: { style: 'thin' },
-        right: { style: 'thin' },
-      };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
     });
-    headerRow.height = 24;
 
     const statusLabel = (s: string) =>
-      s === 'APPROVED'
-        ? 'Đã duyệt'
-        : s === 'PENDING_HR'
-          ? 'Chờ HCNS'
-          : s === 'REJECTED'
-            ? 'Từ chối'
-            : 'Đã hủy';
+      s === 'APPROVED' ? 'Đã duyệt' : s === 'PENDING_HR' ? 'Chờ duyệt' : s === 'REJECTED' ? 'Từ chối' : 'Đã hủy';
 
     items.forEach((item, idx) => {
       const r = ws.getRow(4 + idx);
+      const isDeduct = item.entryType === 'COMP_OFF_DEDUCT';
       const vals = [
         idx + 1,
         formatYMD(item.workDate),
+        isDeduct ? 'Trừ bù giờ' : 'Tăng ca (+bù)',
         item.employee.employeeCode,
         item.employee.fullName,
         item.department.code,
-        item.startTime,
-        item.endTime,
-        Number(item.hours),
-        `${Number(item.multiplier)}x`,
-        item.compensationType === 'COMP_OFF' ? 'Quy đổi nghỉ bù' : 'Tính công tăng ca',
+        isDeduct ? '—' : `${item.startTime}–${item.endTime}`,
+        isDeduct ? -Number(item.hours) : Number(item.hours),
         `[${statusLabel(item.status)}] ${item.reason}`,
       ];
       vals.forEach((v, cIdx) => {
         const cell = r.getCell(cIdx + 1);
         cell.value = v;
         cell.font = { name: 'Times New Roman', size: 10 };
-        cell.alignment = {
-          horizontal: [0, 1, 2, 5, 6, 7, 8].includes(cIdx) ? 'center' : 'left',
-          vertical: 'middle',
-          wrapText: cIdx === 10,
-        };
-        cell.border = {
-          top: { style: 'thin' },
-          left: { style: 'thin' },
-          bottom: { style: 'thin' },
-          right: { style: 'thin' },
-        };
+        cell.alignment = { horizontal: [0, 1, 2, 3, 5, 6, 7].includes(cIdx) ? 'center' : 'left', vertical: 'middle', wrapText: cIdx === 8 };
+        cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
       });
     });
 
     ws.columns = [
       { width: 6 },
       { width: 12 },
-      { width: 12 },
+      { width: 14 },
+      { width: 11 },
       { width: 24 },
-      { width: 15 },
-      { width: 9 },
-      { width: 9 },
-      { width: 9 },
-      { width: 8 },
-      { width: 18 },
+      { width: 14 },
+      { width: 14 },
+      { width: 10 },
       { width: 38 },
     ];
 
-    // Sheet 2: Tổng hợp theo nhân sự
-    const scopedDeptId =
-      typeof req.query.departmentId === 'string' && req.query.departmentId
-        ? resolveScopedDepartmentId(req, req.query.departmentId)
-        : resolveScopedDepartmentId(req, undefined);
-    const summaryData = await buildOvertimeSummaryData({
-      year,
-      month,
-      scopedDeptId,
-      onlyWithActivity: true,
-      search: typeof req.query.search === 'string' ? req.query.search : '',
-    });
-
-    const wsSum = wb.addWorksheet('Tổng hợp theo nhân sự');
-    wsSum.mergeCells('A1:N1');
-    wsSum.getCell('A1').value = `BẢNG TỔNG HỢP GIỜ TĂNG CA & QUỸ NGHỈ BÙ — ${titlePeriod}`;
-    wsSum.getCell('A1').font = { name: 'Times New Roman', size: 13, bold: true };
-    wsSum.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
-    wsSum.getRow(1).height = 28;
-
-    const sumHeaders = [
-      'STT',
-      'Mã NV',
-      'Họ và tên',
-      'Bộ phận',
-      'Chức vụ',
-      'Số lượt duyệt',
-      'Giờ 1.5x',
-      'Giờ 2.0x',
-      'Giờ 3.0x',
-      'Quy đổi nghỉ bù (h)',
-      'Tính công OT (h)',
-      'Tổng giờ duyệt',
-      'NBG đã dùng (h)',
-      'Quỹ bù còn lại (h)',
-    ];
-    const sumHeaderRow = wsSum.getRow(3);
-    sumHeaderRow.height = 24;
-    sumHeaders.forEach((h, i) => {
-      const c = sumHeaderRow.getCell(i + 1);
-      c.value = h;
-      c.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
-      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF047857' } };
-      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      c.border = {
-        top: { style: 'thin' },
-        left: { style: 'thin' },
-        bottom: { style: 'thin' },
-        right: { style: 'thin' },
-      };
-    });
-
-    let sumRowIdx = 4;
-    let stt = 1;
-    for (const dept of summaryData.departments) {
-      for (const emp of dept.employees) {
-        const r = wsSum.getRow(sumRowIdx);
-        const vals = [
-          stt++,
-          emp.employeeCode,
-          emp.fullName,
-          emp.departmentCode,
-          emp.position,
-          emp.approvedCount,
-          emp.hours15x,
-          emp.hours20x,
-          emp.hours30x,
-          emp.compOffHours,
-          emp.paidOtHours,
-          { formula: `J${sumRowIdx}+K${sumRowIdx}`, result: emp.totalApprovedHours },
-          emp.usedCompOffHoursInPeriod,
-          emp.remainingCompOffBalance,
-        ];
-        vals.forEach((v, cIdx) => {
-          const cell = r.getCell(cIdx + 1);
-          cell.value = v;
-          cell.font = { name: 'Times New Roman', size: 10, bold: cIdx === 11 || cIdx === 13 };
-          cell.alignment = {
-            horizontal: [2, 4].includes(cIdx) ? 'left' : 'center',
-            vertical: 'middle',
-          };
-          cell.border = {
-            top: { style: 'thin' },
-            left: { style: 'thin' },
-            bottom: { style: 'thin' },
-            right: { style: 'thin' },
-          };
-        });
-        sumRowIdx += 1;
-      }
-    }
-
-    if (sumRowIdx > 4) {
-      wsSum.mergeCells(`A${sumRowIdx}:E${sumRowIdx}`);
-      const tRow = wsSum.getRow(sumRowIdx);
-      tRow.getCell(1).value = 'TỔNG CỘNG';
-      const cols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'];
-      cols.forEach((colLet, idx) => {
-        tRow.getCell(6 + idx).value = {
-          formula: `SUM(${colLet}4:${colLet}${sumRowIdx - 1})`,
-        };
-      });
-      for (let c = 1; c <= 14; c++) {
-        const cell = tRow.getCell(c);
-        cell.font = { name: 'Times New Roman', size: 10, bold: true };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE4E4E7' } };
-        cell.border = {
-          top: { style: 'thin' },
-          left: { style: 'thin' },
-          bottom: { style: 'thin' },
-          right: { style: 'thin' },
-        };
-        cell.alignment = { horizontal: c === 1 ? 'left' : 'center', vertical: 'middle' };
-      }
-    }
-
-    wsSum.columns = [
-      { width: 6 },
-      { width: 11 },
-      { width: 24 },
-      { width: 14 },
-      { width: 20 },
-      { width: 11 },
-      { width: 10 },
-      { width: 10 },
-      { width: 10 },
-      { width: 15 },
-      { width: 15 },
-      { width: 14 },
-      { width: 14 },
-      { width: 15 },
-    ];
-
     const buf = Buffer.from(await wb.xlsx.writeBuffer());
-    const fileLabel = month ? `${pad2(month)}_${year}` : `${year}`;
+    const fileLabel = month ? `T${pad2(month)}_${year}` : `${year}`;
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     );
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="BANG_TANG_CA_${fileLabel}.xlsx"`
-    );
+    res.setHeader('Content-Disposition', `attachment; filename="TANG_CA_TRU_BU_${fileLabel}.xlsx"`);
     res.send(buf);
   })
 );

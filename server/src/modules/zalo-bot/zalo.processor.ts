@@ -44,6 +44,7 @@ export interface ProcessZaloMessageParams {
   approvalMode: string; // 'AUTO_APPROVE' | 'REQUIRE_APPROVAL'
   autoRegisterGroups: boolean;
   replyTemplates?: Record<string, unknown> | null;
+  commandAliases?: Record<string, unknown> | null;
   messageId: string;
   chatId: string;
   chatType: string;
@@ -235,8 +236,9 @@ export async function processZaloIncomingMessage(
     }
   }
 
-  // Ensure group is authorized (when message comes from a GROUP)
-  if (!params.dryRun && params.chatType === 'GROUP') {
+  // Ensure group is authorized (case-insensitive chatType check)
+  const isGroupChat = String(params.chatType || '').toUpperCase() === 'GROUP';
+  if (!params.dryRun && isGroupChat) {
     const group = await prisma.zaloGroup.findUnique({
       where: { chatId: params.chatId },
     });
@@ -266,7 +268,11 @@ export async function processZaloIncomingMessage(
 
   const todayYMD = getTodayVN();
   const botNames = params.botDisplayName ? [params.botDisplayName] : [];
-  const commands = parseCaddieMessage(rawText, { refYMD: todayYMD, botNames });
+  const commands = parseCaddieMessage(rawText, {
+    refYMD: todayYMD,
+    botNames,
+    commandAliases: params.commandAliases,
+  });
 
   if (commands.length === 0) {
     return { outcome: 'IGNORED', parsedCommand: null, replyText: null, shouldSendReply: false };

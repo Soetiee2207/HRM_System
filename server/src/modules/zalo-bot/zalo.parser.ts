@@ -1,20 +1,13 @@
 import { getTodayVN } from '../../utils/week2027.util';
+import {
+  COMMAND_KEY_TO_SHIFT,
+  mergeCommandAliases,
+  type ZaloCommandKey,
+} from './zalo.commands';
 
-export type CaddieLeaveCommandCode =
-  | 'xnt'
-  | 'xnp'
-  | 'xnkl'
-  | 'xnol'
-  | 'xnb'
-  | 'xnl'
-  | 'xnbl'
-  | 'xnbt'
-  | 'xno'
-  | 'xnco'
-  | 'xnbh'
-  | 'xnts';
+export type CaddieLeaveCommandCode = string;
 
-export const CADDIE_COMMAND_TO_SHIFT: Record<CaddieLeaveCommandCode, string> = {
+export const CADDIE_COMMAND_TO_SHIFT: Record<string, string> = {
   xnt: 'NT',
   xnp: 'NP',
   xnkl: 'NKL',
@@ -45,11 +38,11 @@ export const SHIFT_TO_LABEL: Record<string, string> = {
 };
 
 export type ParsedCaddieCommand =
-  | { kind: 'HELP'; command: 'hd' | 'intro' }
-  | { kind: 'LOOKUP'; command: 'tracuu'; caddieNumber: string }
+  | { kind: 'HELP'; command: string }
+  | { kind: 'LOOKUP'; command: string; caddieNumber: string }
   | {
       kind: 'LEAVE';
-      command: CaddieLeaveCommandCode;
+      command: string;
       shiftCode: string; // e.g. NP, 1/2P, NT, NKL...
       isHalfDay: boolean;
       caddieNumber: string;
@@ -58,14 +51,14 @@ export type ParsedCaddieCommand =
     }
   | {
       kind: 'CANCEL';
-      command: 'huy';
+      command: string;
       shiftCode: string;
       caddieNumber: string;
       dates: string[];
     }
   | {
       kind: 'AMEND';
-      command: 'dc';
+      command: string;
       shiftCode: string;
       caddieNumber: string;
       oldDate: string;
@@ -74,17 +67,44 @@ export type ParsedCaddieCommand =
   | { kind: 'INVALID_SYNTAX'; command: string; message: string }
   | { kind: 'NOT_A_COMMAND' };
 
-export function stripBotMentionPrefix(rawText: string, botNames: string[] = []): string {
-  let text = rawText.trim();
-  for (const name of botNames) {
-    const clean = name.trim();
-    if (!clean) continue;
-    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`^@${escaped}\\s*[,:-]?\\s*`, 'i');
-    text = text.replace(re, '').trim();
+function buildAliasLookup(rawAliases?: Record<string, unknown> | null) {
+  const merged = mergeCommandAliases(rawAliases);
+  const aliasToKey = new Map<string, ZaloCommandKey>();
+  for (const [k, list] of Object.entries(merged) as Array<[ZaloCommandKey, string[]]>) {
+    for (const tok of list) {
+      aliasToKey.set(tok.toLowerCase(), k);
+    }
   }
-  // Also strip generic single leading @mention if followed by a known command token
-  text = text.replace(/^@\S+\s+(?=(?:hd|intro|dk|tracuu|huy|dc|xn[a-z]+)\b)/i, '').trim();
+  return { merged, aliasToKey };
+}
+
+function normalizeIncomingText(rawText: string): string {
+  // Remove zero-width characters & normalize non-breaking spaces from Zalo mobile/desktop
+  return rawText
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .trim();
+}
+
+export function stripBotMentionPrefix(rawText: string, botNames: string[] = []): string {
+  let text = normalizeIncomingText(rawText);
+  if (!text) return '';
+
+  // Remove configured @BotName mentions at BOTH start and end of the message
+  for (const name of botNames) {
+    const clean = normalizeIncomingText(name);
+    if (!clean) continue;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const startRe = new RegExp(`^@${escaped}\\s*[,:-]?\\s*`, 'i');
+    const endRe = new RegExp(`\\s*[,:-]?\\s*@${escaped}\\s*$`, 'i');
+    text = text.replace(startRe, '').replace(endRe, '').trim();
+  }
+
+  // Fallback: remove generic single-token leading @mention if followed by text
+  text = text.replace(/^@[^\s@]+\s+(?=[/\!a-zA-Z0-9])/i, '').trim();
+  // Fallback: remove generic trailing single-token @mention (e.g. "hd @mybot")
+  text = text.replace(/\s+@[^\s@]+$/i, '').trim();
+
   return text;
 }
 
@@ -116,7 +136,6 @@ function parseSingleDateToken(token: string, refYMD: string): string | null {
   if (m) {
     const day = Number(m[1]);
     const month = Number(m[2]);
-    // Smart year rollover: if today is Dec and date is Jan/Feb, target next year
     let year = refYear;
     if (refMonth >= 11 && month <= 2) year = refYear + 1;
     if (!isValidYMD(year, month, day)) return null;
@@ -149,7 +168,9 @@ function parseDateExpression(expr: string, refYMD: string): string[] | null {
 
   const result = new Set<string>();
   for (const part of parts) {
-    const rangeMatch = part.match(/^(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)\s*[-–~]\s*(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)$/);
+    const rangeMatch = part.match(
+      /^(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)\s*[-–~]\s*(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)$/
+    );
     if (rangeMatch) {
       const start = parseSingleDateToken(rangeMatch[1], refYMD);
       const end = parseSingleDateToken(rangeMatch[2], refYMD);
@@ -181,13 +202,21 @@ function cleanCaddieNumber(tok: string): string {
   return digits.length === 1 ? digits.padStart(2, '0') : digits;
 }
 
-function resolveLeaveCodeToken(tok: string): string | null {
-  const lower = tok.toLowerCase();
-  if (lower in CADDIE_COMMAND_TO_SHIFT) {
-    return CADDIE_COMMAND_TO_SHIFT[lower as CaddieLeaveCommandCode];
+function resolveLeaveCodeToken(
+  tok: string,
+  aliasToKey: Map<string, ZaloCommandKey>
+): string | null {
+  const lower = tok.toLowerCase().replace(/^[/!]/, '');
+  const mappedKey = aliasToKey.get(lower);
+  if (mappedKey && mappedKey in COMMAND_KEY_TO_SHIFT) {
+    return COMMAND_KEY_TO_SHIFT[mappedKey] ?? null;
   }
   const upper = tok.toUpperCase();
-  if (['NT', 'NP', 'NKL', 'NBG', 'NL', 'NBL', 'NBT', 'NỐ', 'NO', 'NCỐ', 'NCO', 'NBH', 'NTS'].includes(upper)) {
+  if (
+    ['NT', 'NP', 'NKL', 'NBG', 'NL', 'NBL', 'NBT', 'NỐ', 'NO', 'NCỐ', 'NCO', 'NBH', 'NTS'].includes(
+      upper
+    )
+  ) {
     if (upper === 'NO') return 'NỐ';
     if (upper === 'NCO') return 'NCỐ';
     return upper;
@@ -197,7 +226,11 @@ function resolveLeaveCodeToken(tok: string): string | null {
 
 export function parseCaddieCommandLine(
   rawLine: string,
-  opts?: { refYMD?: string; botNames?: string[] }
+  opts?: {
+    refYMD?: string;
+    botNames?: string[];
+    commandAliases?: Record<string, unknown> | null;
+  }
 ): ParsedCaddieCommand {
   const refYMD = opts?.refYMD ?? getTodayVN();
   const stripped = stripBotMentionPrefix(rawLine, opts?.botNames ?? []);
@@ -206,63 +239,68 @@ export function parseCaddieCommandLine(
   const tokens = stripped.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return { kind: 'NOT_A_COMMAND' };
 
+  const { merged, aliasToKey } = buildAliasLookup(opts?.commandAliases);
   const cmd = tokens[0].toLowerCase().replace(/^[/!]/, '');
-
-  if (cmd === 'hd' || cmd === 'intro') {
-    return { kind: 'HELP', command: cmd };
-  }
 
   // dk is no longer needed in manager group chat
   if (cmd === 'dk') {
+    const npCmd = merged.NP[0];
     return {
       kind: 'INVALID_SYNTAX',
       command: 'dk',
-      message:
-        'Nhóm quản lý không cần dùng lệnh "dk". Vui lòng nhắn trực tiếp kèm Mã Caddie (VD: xnp 03 25/12 việc gia đình).',
+      message: `Nhóm quản lý không cần dùng lệnh "dk". Vui lòng nhắn trực tiếp kèm Mã Caddie (VD: ${npCmd} 03 25/12 việc gia đình).`,
     };
   }
 
-  // tracuu <số caddie>
-  if (cmd === 'tracuu') {
+  const matchedKey = aliasToKey.get(cmd);
+  if (!matchedKey) {
+    return { kind: 'NOT_A_COMMAND' };
+  }
+
+  if (matchedKey === 'HELP') {
+    return { kind: 'HELP', command: cmd };
+  }
+
+  if (matchedKey === 'LOOKUP') {
     if (tokens.length >= 2 && isCaddieNumberToken(tokens[1]) && !isDateLikeToken(tokens[1])) {
-      return { kind: 'LOOKUP', command: 'tracuu', caddieNumber: cleanCaddieNumber(tokens[1]) };
+      return { kind: 'LOOKUP', command: cmd, caddieNumber: cleanCaddieNumber(tokens[1]) };
     }
     return {
       kind: 'INVALID_SYNTAX',
-      command: 'tracuu',
-      message: 'Thiếu hoặc sai Mã Caddie. Ví dụ đúng: tracuu 03',
+      command: cmd,
+      message: `Thiếu hoặc sai Mã Caddie. Ví dụ đúng: ${merged.LOOKUP[0]} 03`,
     };
   }
 
-  // huy <loại nghỉ> <số caddie> <ngày>
-  if (cmd === 'huy') {
+  if (matchedKey === 'CANCEL') {
+    const ex = `${merged.CANCEL[0]} ${merged.NP[0]} 03 25/12`;
     if (tokens.length < 3) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'huy',
-        message: 'Sai cú pháp hủy nghỉ. Ví dụ đúng: huy xnp 03 25/12',
+        command: cmd,
+        message: `Sai cú pháp hủy nghỉ. Ví dụ đúng: ${ex}`,
       };
     }
-    const shiftCode = resolveLeaveCodeToken(tokens[1]);
+    const shiftCode = resolveLeaveCodeToken(tokens[1], aliasToKey);
     if (!shiftCode) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'huy',
-        message: 'Không nhận diện được loại nghỉ cần hủy. Ví dụ đúng: huy xnp 03 25/12',
+        command: cmd,
+        message: `Không nhận diện được loại nghỉ cần hủy. Ví dụ đúng: ${ex}`,
       };
     }
     if (!isCaddieNumberToken(tokens[2]) || isDateLikeToken(tokens[2])) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'huy',
-        message: 'Thiếu Mã Caddie. Ví dụ đúng: huy xnp 03 25/12',
+        command: cmd,
+        message: `Thiếu Mã Caddie. Ví dụ đúng: ${ex}`,
       };
     }
     if (tokens.length < 4) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'huy',
-        message: 'Thiếu ngày cần hủy. Ví dụ đúng: huy xnp 03 25/12',
+        command: cmd,
+        message: `Thiếu ngày cần hủy. Ví dụ đúng: ${ex}`,
       };
     }
     const caddieNumber = cleanCaddieNumber(tokens[2]);
@@ -271,52 +309,54 @@ export function parseCaddieCommandLine(
     if (!dates || dates.length === 0) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'huy',
-        message: 'Ngày cần hủy không hợp lệ. Ví dụ đúng: huy xnp 03 25/12',
+        command: cmd,
+        message: `Ngày cần hủy không hợp lệ. Ví dụ đúng: ${ex}`,
       };
     }
-    return { kind: 'CANCEL', command: 'huy', shiftCode, caddieNumber, dates };
+    return { kind: 'CANCEL', command: cmd, shiftCode, caddieNumber, dates };
   }
 
-  // dc <loại nghỉ> <số caddie> <ngày cũ> sang <ngày mới>
-  if (cmd === 'dc') {
+  if (matchedKey === 'AMEND') {
+    const ex = `${merged.AMEND[0]} ${merged.NP[0]} 03 25/12 sang 27/12`;
     if (tokens.length < 3) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'dc',
-        message: 'Sai cú pháp đổi ngày. Ví dụ đúng: dc xnp 03 25/12 sang 27/12',
+        command: cmd,
+        message: `Sai cú pháp đổi ngày. Ví dụ đúng: ${ex}`,
       };
     }
-    const shiftCode = resolveLeaveCodeToken(tokens[1]);
+    const shiftCode = resolveLeaveCodeToken(tokens[1], aliasToKey);
     if (!shiftCode) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'dc',
-        message: 'Không nhận diện được loại nghỉ cần đổi. Ví dụ đúng: dc xnp 03 25/12 sang 27/12',
+        command: cmd,
+        message: `Không nhận diện được loại nghỉ cần đổi. Ví dụ đúng: ${ex}`,
       };
     }
     if (!isCaddieNumberToken(tokens[2]) || isDateLikeToken(tokens[2])) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'dc',
-        message: 'Thiếu Mã Caddie. Ví dụ đúng: dc xnp 03 25/12 sang 27/12',
+        command: cmd,
+        message: `Thiếu Mã Caddie. Ví dụ đúng: ${ex}`,
       };
     }
     if (tokens.length < 6) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'dc',
-        message: 'Sai cú pháp đổi ngày. Ví dụ đúng: dc xnp 03 25/12 sang 27/12',
+        command: cmd,
+        message: `Sai cú pháp đổi ngày. Ví dụ đúng: ${ex}`,
       };
     }
     const caddieNumber = cleanCaddieNumber(tokens[2]);
     const rest = tokens.slice(3).join(' ');
-    const m = rest.match(/^(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)\s+(?:sang|->|=>)\s+(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)$/i);
+    const m = rest.match(
+      /^(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)\s+(?:sang|->|=>)\s+(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)$/i
+    );
     if (!m) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'dc',
-        message: 'Sai cú pháp đổi ngày. Ví dụ đúng: dc xnp 03 25/12 sang 27/12',
+        command: cmd,
+        message: `Sai cú pháp đổi ngày. Ví dụ đúng: ${ex}`,
       };
     }
     const oldDate = parseSingleDateToken(m[1], refYMD);
@@ -324,41 +364,36 @@ export function parseCaddieCommandLine(
     if (!oldDate || !newDate) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: 'dc',
+        command: cmd,
         message: 'Ngày cũ hoặc ngày mới không hợp lệ.',
       };
     }
-    return { kind: 'AMEND', command: 'dc', shiftCode, caddieNumber, oldDate, newDate };
+    return { kind: 'AMEND', command: cmd, shiftCode, caddieNumber, oldDate, newDate };
   }
 
-  // Leave commands: xnt, xnp, xnkl, xnol, xnb, xnl, xnbl, xnbt, xno, xnco, xnbh, xnts
-  if (cmd in CADDIE_COMMAND_TO_SHIFT) {
-    const leaveCmd = cmd as CaddieLeaveCommandCode;
-    const baseShift = CADDIE_COMMAND_TO_SHIFT[leaveCmd];
-    const reasonHint = ['xnt', 'xnl', 'xnbl', 'xnbt'].includes(leaveCmd) ? '' : ' lý do';
+  // Leave commands
+  const baseShift = COMMAND_KEY_TO_SHIFT[matchedKey];
+  if (baseShift) {
+    const reasonHint = ['NT', 'NL', 'NBL', 'NBT'].includes(matchedKey) ? '' : ' lý do';
 
     if (tokens.length < 2 || !isCaddieNumberToken(tokens[1]) || isDateLikeToken(tokens[1])) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: leaveCmd,
-        message: `Thiếu Mã Caddie. Ví dụ đúng: ${leaveCmd} 03 25/12${reasonHint}`,
+        command: cmd,
+        message: `Thiếu Mã Caddie. Ví dụ đúng: ${cmd} 03 25/12${reasonHint}`,
       };
     }
 
     const caddieNumber = cleanCaddieNumber(tokens[1]);
     let idx = 2;
 
-    // Gather consecutive date tokens (supports "25/12, 27/12" or "25/12-27/12")
     const dateTokens: string[] = [];
     while (idx < tokens.length) {
       const tok = tokens[idx];
       if (isDateLikeToken(tok)) {
         dateTokens.push(tok.replace(/,+$/, ''));
         idx += 1;
-        // Stop if this token didn't end with comma AND next token isn't a standalone comma
-        if (!tok.endsWith(',') && tokens[idx] !== ',') {
-          break;
-        }
+        if (!tok.endsWith(',') && tokens[idx] !== ',') break;
         if (tokens[idx] === ',') idx += 1;
       } else {
         break;
@@ -369,8 +404,8 @@ export function parseCaddieCommandLine(
     if (!dates || dates.length === 0) {
       return {
         kind: 'INVALID_SYNTAX',
-        command: leaveCmd,
-        message: `Thiếu hoặc sai ngày nghỉ. Ví dụ đúng: ${leaveCmd} 03 25/12${reasonHint}`,
+        command: cmd,
+        message: `Thiếu hoặc sai ngày nghỉ. Ví dụ đúng: ${cmd} 03 25/12${reasonHint}`,
       };
     }
 
@@ -389,7 +424,7 @@ export function parseCaddieCommandLine(
 
     return {
       kind: 'LEAVE',
-      command: leaveCmd,
+      command: cmd,
       shiftCode,
       isHalfDay,
       caddieNumber,
@@ -403,17 +438,20 @@ export function parseCaddieCommandLine(
 
 export function parseCaddieMessage(
   rawText: string,
-  opts?: { refYMD?: string; botNames?: string[] }
+  opts?: {
+    refYMD?: string;
+    botNames?: string[];
+    commandAliases?: Record<string, unknown> | null;
+  }
 ): ParsedCaddieCommand[] {
-  const lines = rawText
+  const lines = normalizeIncomingText(rawText)
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   if (lines.length === 0) return [];
-  const results = lines
+  return lines
     .map((line) => parseCaddieCommandLine(line, opts))
     .filter((r) => r.kind !== 'NOT_A_COMMAND');
-  return results;
 }
 
 export function buildCaddieHelpText(): string {
@@ -428,7 +466,7 @@ export function buildCaddieHelpText(): string {
     '   • Nghỉ phép:  xnp 03 25/12 việc gia đình',
     '   • Nửa phép:   xnp 03 25/12 0,5 khám bệnh',
     '   • Nhiều ngày: xnp 03 25/12-27/12  hoặc  xnp 03 25/12, 27/12',
-    '   • Loại khác:  xnkl (không lương), xnb (bù giờ), xnl (lễ), xnbl (bù lễ), xnbt (bù tuần), xno (ốm), xnco (con ốm), xnbh (BH), xnts (thai sản)',
+    '   • Loại khác:  xnkl, xnb, xnl, xnbl, xnbt, xno, xnco, xnbh, xnts',
     '',
     '2. Đổi / Hủy ngày nghỉ:',
     '   • huy xnp 03 25/12',
@@ -436,11 +474,5 @@ export function buildCaddieHelpText(): string {
     '',
     '3. Tra cứu phép còn lại:',
     '   • tracuu 03',
-    '',
-    'Ví dụ báo nhiều Caddie cùng lúc:',
-    '   xnt 03 25/12',
-    '   xnp 05 25/12 việc gia đình',
-    '',
-    '⚠ Lưu ý: Bot chỉ dùng Mã Caddie làm chuẩn và chỉ ghi nhận cho nhân sự Caddie. Bộ phận khác & Quản lý vui lòng thao tác trên Lịch chia ca tuần HRM.',
   ].join('\n');
 }

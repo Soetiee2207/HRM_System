@@ -1,16 +1,20 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  CalendarRange,
   CheckCircle2,
   CheckSquare,
   Clock,
   Download,
   ListChecks,
+  Lock,
+  MinusCircle,
   Pencil,
   Plus,
   Search,
   TableProperties,
   Trash2,
+  Unlock,
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -20,7 +24,7 @@ import { useAuth } from '@/stores/auth.context';
 import type {
   Department,
   Employee,
-  OvertimeCompensationType,
+  OvertimeCalendarResponse,
   OvertimeRecordItem,
   OvertimeStatus,
   OvertimeSummaryResponse,
@@ -28,7 +32,7 @@ import type {
 import { Badge, Button, Input, Label, Modal, Select } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
-type OvertimeTab = 'DETAIL' | 'SUMMARY';
+type OvertimeTab = 'DETAIL' | 'SUMMARY' | 'CALENDAR';
 
 const STATUS_META: Record<
   OvertimeStatus,
@@ -40,7 +44,10 @@ const STATUS_META: Record<
   CANCELLED: { label: 'Đã hủy', tone: 'neutral' },
 };
 
-function calcDurationPreview(startTime: string, endTime: string): { hours: number; overnight: boolean } | null {
+function calcDurationPreview(
+  startTime: string,
+  endTime: string
+): { hours: number; overnight: boolean } | null {
   const rx = /^([01]\d|2[0-3]):([0-5]\d)$/;
   const m1 = rx.exec(startTime.trim());
   const m2 = rx.exec(endTime.trim());
@@ -55,7 +62,14 @@ function calcDurationPreview(startTime: string, endTime: string): { hours: numbe
 }
 
 function fmtHours(v: number): string {
-  return v > 0 ? v.toFixed(1) : '—';
+  if (!v) return '0';
+  return Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, '');
+}
+
+function getPeriodOptionLabel(m: number): string {
+  const prevM = m === 1 ? 12 : m - 1;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `T${p(m)} (21/${p(prevM)} – 20/${p(m)})`;
 }
 
 export function OvertimePage() {
@@ -65,20 +79,30 @@ export function OvertimePage() {
   const canViewAllDepts =
     hasPermission(user, 'overtime.approve_all_depts') ||
     hasPermission(user, 'employees.view_all_depts');
+  const canSubmitOt =
+    hasPermission(user, 'overtime.submit') || hasPermission(user, 'overtime.approve');
+  const canDeductCompOff =
+    hasPermission(user, 'overtime.deduct_comp_off') || hasPermission(user, 'overtime.approve');
   const canApproveOt = hasPermission(user, 'overtime.approve');
-  const isAdminOrHR = canApproveOt;
+  const canViewCalendar =
+    hasPermission(user, 'overtime.view_calendar') ||
+    hasPermission(user, 'overtime.view') ||
+    canApproveOt;
+  const canLockPeriod = hasPermission(user, 'overtime.lock');
 
   const [activeTab, setActiveTab] = useState<OvertimeTab>('DETAIL');
   const [year] = useState<number>(2027);
   const [month, setMonth] = useState<number>(1);
   const [departmentId, setDepartmentId] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [entryTypeFilter, setEntryTypeFilter] = useState<string>('');
   const [onlyWithActivity, setOnlyWithActivity] = useState<boolean>(true);
   const [search, setSearch] = useState<string>('');
   const [exporting, setExporting] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [formOpen, setFormOpen] = useState(false);
+  const [otFormOpen, setOtFormOpen] = useState(false);
+  const [deductFormOpen, setDeductFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<OvertimeRecordItem | null>(null);
   const [rejectTarget, setRejectTarget] = useState<OvertimeRecordItem | null>(null);
   const [batchRejectOpen, setBatchRejectOpen] = useState(false);
@@ -86,11 +110,8 @@ export function OvertimePage() {
 
   const { data: departments = [] } = useQuery<Department[]>({
     queryKey: ['departments-list'],
-    queryFn: async () => {
-      const res = await http.get('/departments');
-      return res.data.data;
-    },
-    enabled: canViewAllDepts,
+    queryFn: async () => (await http.get('/departments')).data.data,
+    enabled: canViewAllDepts || activeTab === 'CALENDAR',
   });
 
   const { data, isLoading } = useQuery<{
@@ -102,41 +123,59 @@ export function OvertimePage() {
       approvedCount: number;
       rejectedCount: number;
       approvedHours: number;
+      deductedHours: number;
       pendingHours: number;
-      compOffHours: number;
-      paidOtHours: number;
     };
   }>({
-    queryKey: ['overtime-records', year, month, departmentId, statusFilter, search],
-    queryFn: async () => {
-      const res = await http.get('/overtime', {
-        params: {
-          year,
-          ...(month > 0 ? { month } : {}),
-          ...(departmentId ? { departmentId } : {}),
-          ...(statusFilter ? { status: statusFilter } : {}),
-          ...(search.trim() ? { search: search.trim() } : {}),
-        },
-      });
-      return res.data.data;
-    },
+    queryKey: ['overtime-records', year, month, departmentId, statusFilter, entryTypeFilter, search],
+    queryFn: async () =>
+      (
+        await http.get('/overtime', {
+          params: {
+            year,
+            ...(month > 0 ? { month } : {}),
+            ...(departmentId ? { departmentId } : {}),
+            ...(statusFilter ? { status: statusFilter } : {}),
+            ...(entryTypeFilter ? { entryType: entryTypeFilter } : {}),
+            ...(search.trim() ? { search: search.trim() } : {}),
+          },
+        })
+      ).data.data,
   });
 
   const { data: summaryData, isLoading: isLoadingSummary } = useQuery<OvertimeSummaryResponse>({
     queryKey: ['overtime-summary', year, month, departmentId, onlyWithActivity, search],
-    queryFn: async () => {
-      const res = await http.get('/overtime/summary', {
-        params: {
-          year,
-          month,
-          ...(departmentId ? { departmentId } : {}),
-          onlyWithActivity: String(onlyWithActivity),
-          ...(search.trim() ? { search: search.trim() } : {}),
-        },
-      });
-      return res.data.data;
-    },
+    queryFn: async () =>
+      (
+        await http.get('/overtime/summary', {
+          params: {
+            year,
+            month,
+            ...(departmentId ? { departmentId } : {}),
+            onlyWithActivity: String(onlyWithActivity),
+            ...(search.trim() ? { search: search.trim() } : {}),
+          },
+        })
+      ).data.data,
     enabled: activeTab === 'SUMMARY',
+  });
+
+  const calendarMonth = month > 0 ? month : 1;
+  const { data: calendarData, isLoading: isLoadingCalendar } = useQuery<OvertimeCalendarResponse>({
+    queryKey: ['overtime-calendar', year, calendarMonth, departmentId, search],
+    queryFn: async () =>
+      (
+        await http.get('/overtime/calendar', {
+          params: {
+            year,
+            month: calendarMonth,
+            ...(departmentId ? { departmentId } : {}),
+            ...(search.trim() ? { search: search.trim() } : {}),
+          },
+        })
+      ).data.data,
+    enabled: activeTab === 'CALENDAR' && canViewCalendar,
+    placeholderData: (prev) => prev,
   });
 
   const items = data?.items ?? [];
@@ -146,81 +185,47 @@ export function OvertimePage() {
     [items]
   );
 
-  // Clear stale selected IDs if items refresh
   useEffect(() => {
     const validSet = new Set(selectablePendingItems.map((i) => i.id));
     setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
   }, [selectablePendingItems]);
 
-  const selectedHoursTotal = useMemo(() => {
-    const set = new Set(selectedIds);
-    return (
-      Math.round(
-        items.filter((i) => set.has(i.id)).reduce((s, i) => s + i.hours, 0) * 100
-      ) / 100
-    );
-  }, [items, selectedIds]);
-
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ['overtime-records'] });
     queryClient.invalidateQueries({ queryKey: ['overtime-summary'] });
+    queryClient.invalidateQueries({ queryKey: ['overtime-calendar'] });
     queryClient.invalidateQueries({ queryKey: ['overtime-badge'] });
-    queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
     queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
     queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
-    queryClient.invalidateQueries({ queryKey: ['monthly-report'] });
-    queryClient.invalidateQueries({ queryKey: ['employees'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboard-leave-ledger'] });
+    queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
   };
 
   const approveMutation = useMutation({
-    mutationFn: async (id: string) => {
-      await http.patch(`/overtime/${id}/approve`, {});
-    },
+    mutationFn: async (id: string) => http.patch(`/overtime/${id}/approve`, {}),
     onSuccess: () => {
-      toast.success('Đã duyệt phiếu tăng ca.');
+      toast.success('Đã duyệt và cập nhật quỹ bù giờ.');
       invalidateAll();
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
   const batchApproveMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
-      const res = await http.post('/overtime/batch-approve', { ids });
-      return res.data.data as { approvedCount: number; skippedCount: number; totalHoursApproved: number };
-    },
-    onSuccess: (res) => {
-      toast.success(
-        `Đã duyệt hàng loạt ${res.approvedCount} phiếu tăng ca (tổng ${res.totalHoursApproved}h).`
-      );
+    mutationFn: async (ids: string[]) => (await http.post('/overtime/batch-approve', { ids })).data.data,
+    onSuccess: (res: { approvedCount: number; totalHoursApproved: number }) => {
+      toast.success(`Đã duyệt ${res.approvedCount} phiếu (${fmtHours(res.totalHoursApproved)}h).`);
       setSelectedIds([]);
       invalidateAll();
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
-  const rejectMutation = useMutation({
-    mutationFn: async () => {
-      if (batchRejectOpen) {
-        const res = await http.post('/overtime/batch-reject', {
-          ids: selectedIds,
-          reviewNote: rejectReason.trim(),
-        });
-        return res.data.data as { rejectedCount: number };
-      }
-      if (!rejectTarget) return null;
-      await http.patch(`/overtime/${rejectTarget.id}/reject`, {
-        reviewNote: rejectReason.trim(),
-      });
-      return null;
-    },
-    onSuccess: (res) => {
-      if (res && 'rejectedCount' in res) {
-        toast.success(`Đã từ chối hàng loạt ${res.rejectedCount} phiếu tăng ca.`);
-        setSelectedIds([]);
-      } else {
-        toast.success('Đã từ chối phiếu tăng ca.');
-      }
-      setRejectTarget(null);
+  const batchRejectMutation = useMutation({
+    mutationFn: async ({ ids, reviewNote }: { ids: string[]; reviewNote: string }) =>
+      (await http.post('/overtime/batch-reject', { ids, reviewNote })).data.data,
+    onSuccess: (res: { rejectedCount: number }) => {
+      toast.success(`Đã từ chối ${res.rejectedCount} phiếu.`);
+      setSelectedIds([]);
       setBatchRejectOpen(false);
       setRejectReason('');
       invalidateAll();
@@ -228,41 +233,60 @@ export function OvertimePage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: async (id: string) => {
-      await http.delete(`/overtime/${id}`);
-    },
+  const rejectMutation = useMutation({
+    mutationFn: async ({ id, reviewNote }: { id: string; reviewNote: string }) =>
+      http.patch(`/overtime/${id}/reject`, { reviewNote }),
     onSuccess: () => {
-      toast.success('Đã xóa phiếu tăng ca.');
+      toast.success('Đã từ chối phiếu.');
+      setRejectTarget(null);
+      setRejectReason('');
       invalidateAll();
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
-  const handleExportExcel = async () => {
+  const deleteMutation = useMutation({
+    mutationFn: async (id: string) => http.delete(`/overtime/${id}`),
+    onSuccess: () => {
+      toast.success('Đã xóa phiếu và hoàn lại quỹ bù giờ (nếu đã duyệt).');
+      invalidateAll();
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const lockPeriodMutation = useMutation({
+    mutationFn: async (isLocked: boolean) =>
+      http.patch('/overtime/period-lock', { year, month: calendarMonth, isLocked }),
+    onSuccess: (_res, isLocked) => {
+      toast.success(isLocked ? 'Đã chốt khóa kỳ Tăng ca & Nghỉ bù.' : 'Đã mở khóa kỳ Tăng ca & Nghỉ bù.');
+      queryClient.invalidateQueries({ queryKey: ['overtime-calendar'] });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
+  const handleExport = async () => {
     setExporting(true);
     try {
-      const res = await http.get('/overtime/export', {
+      const endpoint = activeTab === 'CALENDAR' ? '/overtime/calendar/export-excel' : '/overtime/export';
+      const res = await http.get(endpoint, {
         params: {
           year,
-          ...(month > 0 ? { month } : {}),
+          month: activeTab === 'CALENDAR' ? calendarMonth : month,
           ...(departmentId ? { departmentId } : {}),
-          ...(statusFilter ? { status: statusFilter } : {}),
           ...(search.trim() ? { search: search.trim() } : {}),
         },
         responseType: 'blob',
       });
-      const blob = new Blob([res.data], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(res.data as Blob);
       const a = document.createElement('a');
       a.href = url;
-      const label = month > 0 ? `${String(month).padStart(2, '0')}_${year}` : `${year}`;
-      a.download = `BANG_TANG_CA_${label}.xlsx`;
+      const pM = String(activeTab === 'CALENDAR' ? calendarMonth : month).padStart(2, '0');
+      a.download =
+        activeTab === 'CALENDAR'
+          ? `LICH_TANG_CA_NGHI_BU_T${pM}_${year}.xlsx`
+          : `TANG_CA_TRU_BU_T${pM}_${year}.xlsx`;
       a.click();
       URL.revokeObjectURL(url);
-      toast.success('Đã xuất file Excel 2 sheet (Chi tiết & Tổng hợp theo nhân sự).');
     } catch (err) {
       toast.error(getApiErrorMessage(err));
     } finally {
@@ -270,130 +294,92 @@ export function OvertimePage() {
     }
   };
 
-  const allPendingSelected =
-    selectablePendingItems.length > 0 &&
-    selectablePendingItems.every((i) => selectedIds.includes(i.id));
-
-  const toggleSelectAll = () => {
-    if (allPendingSelected) {
+  const toggleAllVisible = () => {
+    if (selectedIds.length === selectablePendingItems.length) {
       setSelectedIds([]);
     } else {
       setSelectedIds(selectablePendingItems.map((i) => i.id));
     }
   };
 
-  const toggleSelectOne = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  };
+  const isCalendarLocked = Boolean(calendarData?.lock?.isLocked);
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-zinc-50/40">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-3 sm:px-6 shrink-0">
-        <div>
+    <div className="flex h-full flex-col overflow-hidden bg-white">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
             <Clock className="h-4 w-4 text-emerald-700" />
-            <span>Quản lý Tăng ca Làm việc</span>
-            {canApproveOt && (data?.pendingForMeCount ?? 0) > 0 && (
-              <Badge tone="warning" className="tabular-nums">
-                {data?.pendingForMeCount} chờ duyệt
-              </Badge>
-            )}
+            <span>Tăng ca &amp; Nghỉ bù giờ</span>
           </h1>
-          <p className="text-xs text-zinc-500">
-            Trưởng bộ phận tạo &amp; duyệt tăng ca là ghi nhận chính thức ngay (tự động thông báo sang Phòng HCNS theo dõi).
-          </p>
+          <Badge tone="neutral">{month > 0 ? getPeriodOptionLabel(month) : `Năm ${year}`}</Badge>
+          {activeTab === 'CALENDAR' && (
+            <Badge tone={isCalendarLocked ? 'danger' : 'info'}>
+              {isCalendarLocked ? 'Đã chốt khóa' : 'Chỉ xem'}
+            </Badge>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            value={month}
-            onChange={(e) => setMonth(Number(e.target.value))}
-            className="h-8 w-36 text-xs"
-          >
-            <option value={0}>Cả năm {year}</option>
-            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-              <option key={m} value={m}>
-                Tháng {String(m).padStart(2, '0')}/{year}
-              </option>
-            ))}
-          </Select>
-
-          {canViewAllDepts && (
-            <Select
-              value={departmentId}
-              onChange={(e) => setDepartmentId(e.target.value)}
-              className="h-8 w-44 text-xs"
+        <div className="flex flex-wrap items-center gap-1.5">
+          {activeTab === 'CALENDAR' && canLockPeriod && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={lockPeriodMutation.isPending}
+              onClick={() => lockPeriodMutation.mutate(!isCalendarLocked)}
             >
-              <option value="">Tất cả bộ phận</option>
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.code} — {d.name}
-                </option>
-              ))}
-            </Select>
+              {isCalendarLocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+              <span>{isCalendarLocked ? 'Mở khóa kỳ' : 'Chốt khóa kỳ'}</span>
+            </Button>
           )}
-
-          {activeTab === 'DETAIL' && (
-            <Select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-8 w-36 text-xs"
-            >
-              <option value="">Tất cả trạng thái</option>
-              <option value="PENDING_HR">Chờ duyệt</option>
-              <option value="APPROVED">Đã duyệt</option>
-              <option value="REJECTED">Từ chối</option>
-            </Select>
-          )}
-
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm nhân sự, mã NV..."
-              className="h-8 w-44 pl-8 text-xs"
-            />
-          </div>
-
-          <Button variant="outline" size="sm" disabled={exporting} onClick={handleExportExcel}>
+          <Button variant="outline" size="sm" onClick={handleExport} disabled={exporting}>
             <Download className="h-3.5 w-3.5" />
             <span>{exporting ? 'Đang xuất...' : 'Xuất Excel'}</span>
           </Button>
-
-          <Button
-            size="sm"
-            onClick={() => {
-              setEditingItem(null);
-              setFormOpen(true);
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Tạo tăng ca</span>
-          </Button>
+          {canDeductCompOff && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-amber-300 text-amber-800 hover:bg-amber-50"
+              onClick={() => setDeductFormOpen(true)}
+            >
+              <MinusCircle className="h-3.5 w-3.5" />
+              <span>Tạo trừ bù giờ</span>
+            </Button>
+          )}
+          {canSubmitOt && (
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditingItem(null);
+                setOtFormOpen(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Tạo tăng ca</span>
+            </Button>
+          )}
         </div>
       </header>
 
-      {/* Tabs Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2 sm:px-6 shrink-0">
-        <div className="flex items-center gap-1.5">
+      {/* Tabs & Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50/70 px-4 py-2 sm:px-6 shrink-0">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setActiveTab('DETAIL')}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors',
               activeTab === 'DETAIL'
-                ? 'bg-emerald-600 text-white shadow-2xs'
-                : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200/70'
+                ? 'bg-emerald-700 text-white'
+                : 'bg-zinc-200/70 text-zinc-700 hover:bg-zinc-200'
             )}
           >
             <ListChecks className="h-3.5 w-3.5" />
             <span>Phiếu tăng ca chi tiết</span>
             <span
               className={cn(
-                'rounded-full px-1.5 py-0.2 text-[10px] font-semibold tabular-nums',
+                'rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
                 activeTab === 'DETAIL' ? 'bg-white/20 text-white' : 'bg-white text-zinc-700'
               )}
             >
@@ -405,547 +391,758 @@ export function OvertimePage() {
             type="button"
             onClick={() => setActiveTab('SUMMARY')}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors',
               activeTab === 'SUMMARY'
-                ? 'bg-emerald-600 text-white shadow-2xs'
-                : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200/70'
+                ? 'bg-emerald-700 text-white'
+                : 'bg-zinc-200/70 text-zinc-700 hover:bg-zinc-200'
             )}
           >
             <TableProperties className="h-3.5 w-3.5" />
             <span>Bảng tổng hợp giờ tăng ca</span>
           </button>
+
+          {canViewCalendar && (
+            <button
+              type="button"
+              onClick={() => {
+                if (month === 0) setMonth(1);
+                setActiveTab('CALENDAR');
+              }}
+              className={cn(
+                'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors',
+                activeTab === 'CALENDAR'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-zinc-200/70 text-zinc-700 hover:bg-zinc-200'
+              )}
+            >
+              <CalendarRange className="h-3.5 w-3.5" />
+              <span>Lịch tăng ca &amp; nghỉ bù</span>
+            </button>
+          )}
         </div>
 
-        {activeTab === 'SUMMARY' && (
-          <label className="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={onlyWithActivity}
-              onChange={(e) => setOnlyWithActivity(e.target.checked)}
-              className="h-3.5 w-3.5 accent-emerald-600"
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            className="h-8 w-[178px] text-xs bg-white"
+            value={String(month)}
+            onChange={(e) => setMonth(Number(e.target.value))}
+          >
+            {activeTab !== 'CALENDAR' && <option value="0">Cả năm {year}</option>}
+            {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+              <option key={m} value={m}>
+                {getPeriodOptionLabel(m)}
+              </option>
+            ))}
+          </Select>
+
+          {(canViewAllDepts || activeTab === 'CALENDAR') && (
+            <Select
+              className="h-8 w-[155px] text-xs bg-white"
+              value={departmentId}
+              onChange={(e) => setDepartmentId(e.target.value)}
+            >
+              <option value="">Tất cả bộ phận</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code}
+                </option>
+              ))}
+            </Select>
+          )}
+
+          {activeTab === 'DETAIL' && (
+            <>
+              <Select
+                className="h-8 w-[135px] text-xs bg-white"
+                value={entryTypeFilter}
+                onChange={(e) => setEntryTypeFilter(e.target.value)}
+              >
+                <option value="">Mọi loại phiếu</option>
+                <option value="OVERTIME">Tăng ca (+bù)</option>
+                <option value="COMP_OFF_DEDUCT">Trừ bù giờ</option>
+              </Select>
+              <Select
+                className="h-8 w-[125px] text-xs bg-white"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                <option value="">Mọi trạng thái</option>
+                <option value="PENDING_HR">Chờ duyệt</option>
+                <option value="APPROVED">Đã duyệt</option>
+                <option value="REJECTED">Từ chối</option>
+              </Select>
+            </>
+          )}
+
+          {activeTab === 'SUMMARY' && (
+            <label className="flex items-center gap-1.5 text-xs text-zinc-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyWithActivity}
+                onChange={(e) => setOnlyWithActivity(e.target.checked)}
+              />
+              <span>Chỉ NV phát sinh</span>
+            </label>
+          )}
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-zinc-400" />
+            <Input
+              className="h-8 w-[170px] pl-7 text-xs bg-white"
+              placeholder="Tìm tên, mã NV..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
             />
-            <span>Chỉ hiện nhân sự có phát sinh tăng ca / còn quỹ bù</span>
-          </label>
-        )}
-      </div>
-
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 border-b border-emerald-100 bg-gradient-to-r from-emerald-50/60 via-teal-50/40 to-sky-50/60 px-4 py-2.5 sm:grid-cols-4 sm:px-6 shrink-0">
-        <KpiCard label="Tổng lượt tăng ca" value={summary?.totalRecords ?? 0} tone="violet" />
-        <KpiCard label="Chờ duyệt" value={summary?.pendingCount ?? 0} tone="amber" />
-        <KpiCard
-          label="Giờ tăng ca đã duyệt"
-          value={`${(summary?.approvedHours ?? 0).toFixed(1)}h`}
-          tone="emerald"
-        />
-        <KpiCard
-          label="Nghỉ bù / Tính công"
-          value={`${(summary?.compOffHours ?? 0).toFixed(1)}h / ${(summary?.paidOtHours ?? 0).toFixed(1)}h`}
-          tone="blue"
-        />
-      </div>
-
-      {/* Batch Action Bar (when rows selected on DETAIL tab) */}
-      {activeTab === 'DETAIL' && isAdminOrHR && selectedIds.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 sm:px-6 shrink-0">
-          <div className="flex items-center gap-2 text-xs font-medium text-emerald-950">
-            <CheckSquare className="h-4 w-4 text-emerald-700" />
-            <span>
-              Đã chọn <strong>{selectedIds.length}</strong> phiếu chờ duyệt (tổng{' '}
-              <strong className="tabular-nums">{selectedHoursTotal.toFixed(2)}h</strong>)
-            </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+        </div>
+      </div>
+
+      {/* Batch bar */}
+      {activeTab === 'DETAIL' && canApproveOt && selectedIds.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs sm:px-6 shrink-0">
+          <div className="font-medium text-emerald-900 flex items-center gap-1.5">
+            <CheckSquare className="h-4 w-4" />
+            <span>Đã chọn {selectedIds.length} phiếu chờ duyệt</span>
+          </div>
+          <div className="flex items-center gap-2">
             <Button
               size="sm"
               disabled={batchApproveMutation.isPending}
               onClick={() => batchApproveMutation.mutate(selectedIds)}
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>
-                {batchApproveMutation.isPending
-                  ? 'Đang duyệt...'
-                  : `Duyệt hàng loạt (${selectedIds.length})`}
-              </span>
+              <span>Duyệt hàng loạt</span>
             </Button>
             <Button
-              size="sm"
               variant="outline"
-              className="border-red-300 text-red-700 hover:bg-red-50"
-              onClick={() => {
-                setRejectTarget(null);
-                setBatchRejectOpen(true);
-                setRejectReason('');
-              }}
+              size="sm"
+              className="text-rose-700 border-rose-200 hover:bg-rose-50"
+              onClick={() => setBatchRejectOpen(true)}
             >
               <XCircle className="h-3.5 w-3.5" />
-              <span>Từ chối hàng loạt ({selectedIds.length})</span>
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setSelectedIds([])}>
-              Bỏ chọn
+              <span>Từ chối</span>
             </Button>
           </div>
         </div>
       )}
 
-      {/* Main Workspace */}
-      <div className="flex-1 overflow-auto p-4 sm:p-6 pb-24 md:pb-6">
-        {activeTab === 'DETAIL' ? (
-          isLoading ? (
-            <div className="py-12 text-center text-xs text-zinc-500">
-              Đang tải danh sách tăng ca...
-            </div>
-          ) : items.length === 0 ? (
-            <div className="mx-auto max-w-md rounded-lg border border-dashed border-zinc-300 bg-white p-8 text-center">
-              <Clock className="mx-auto h-7 w-7 text-zinc-300" />
-              <div className="mt-2 text-sm font-medium text-zinc-800">
-                Chưa có bản ghi tăng ca nào
-              </div>
-              <div className="mt-1 text-xs text-zinc-500">
-                Bấm nút <strong>+ Tạo tăng ca</strong> để ghi nhận giờ tăng ca cho nhân sự trong bộ phận.
-              </div>
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white">
+      {/* Body */}
+      <div className="flex-1 overflow-auto p-3 sm:p-4">
+        {activeTab === 'DETAIL' && (
+          <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
+            <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">
-                <thead className="border-b border-zinc-200 bg-zinc-50 text-[11px] font-semibold uppercase text-zinc-600">
+                <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase text-zinc-600">
                   <tr>
-                    {isAdminOrHR && (
-                      <th className="w-9 border-r border-zinc-200 px-2 py-2 text-center">
+                    {canApproveOt && (
+                      <th className="w-9 px-3 py-2.5 text-center">
                         <input
                           type="checkbox"
-                          checked={allPendingSelected}
-                          disabled={selectablePendingItems.length === 0}
-                          onChange={toggleSelectAll}
-                          title="Chọn tất cả phiếu đang chờ HCNS duyệt"
-                          className="h-3.5 w-3.5 accent-emerald-600 cursor-pointer"
+                          checked={
+                            selectablePendingItems.length > 0 &&
+                            selectedIds.length === selectablePendingItems.length
+                          }
+                          onChange={toggleAllVisible}
                         />
                       </th>
                     )}
-                    <th className="border-r border-zinc-200 px-3 py-2 text-left">Ngày</th>
-                    <th className="border-r border-zinc-200 px-3 py-2 text-left">Nhân sự</th>
-                    <th className="border-r border-zinc-200 px-3 py-2 text-left">Bộ phận</th>
-                    <th className="border-r border-zinc-200 px-3 py-2 text-center">Khung giờ</th>
-                    <th className="border-r border-zinc-200 px-3 py-2 text-center">Số giờ</th>
-                    <th className="border-r border-zinc-200 px-3 py-2 text-center">Hệ số</th>
-                    <th className="border-r border-zinc-200 px-3 py-2 text-left">Hình thức</th>
-                    <th className="border-r border-zinc-200 px-3 py-2 text-left">
-                      Lý do / Công việc
-                    </th>
-                    <th className="border-r border-zinc-200 px-3 py-2 text-center">Trạng thái</th>
-                    <th className="px-3 py-2 text-center">Thao tác</th>
+                    <th className="px-3 py-2.5">Ngày</th>
+                    <th className="px-3 py-2.5">Loại</th>
+                    <th className="px-3 py-2.5">Nhân sự</th>
+                    <th className="px-3 py-2.5">Bộ phận</th>
+                    <th className="px-3 py-2.5 text-center">Khung giờ</th>
+                    <th className="px-3 py-2.5 text-center">Số giờ</th>
+                    <th className="px-3 py-2.5">Lý do</th>
+                    <th className="px-3 py-2.5 text-center">Trạng thái</th>
+                    <th className="px-3 py-2.5 text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-200">
-                  {items.map((item) => {
-                    const meta = STATUS_META[item.status];
-                    const canSelect = isAdminOrHR && item.status === 'PENDING_HR';
-                    const isChecked = selectedIds.includes(item.id);
-                    const canEditItem =
-                      item.status === 'PENDING_HR' ||
-                      (canViewAllDepts && item.status === 'APPROVED');
-                    const canDeleteItem = item.status === 'PENDING_HR' || canViewAllDepts;
-
-                    return (
-                      <tr
-                        key={item.id}
-                        className={cn(
-                          'hover:bg-zinc-50/70',
-                          isChecked && 'bg-emerald-50/70'
-                        )}
-                      >
-                        {isAdminOrHR && (
-                          <td className="border-r border-zinc-200 px-2 py-2 text-center">
-                            {canSelect ? (
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => toggleSelectOne(item.id)}
-                                className="h-3.5 w-3.5 accent-emerald-600 cursor-pointer"
-                              />
-                            ) : (
-                              <span className="text-zinc-300">—</span>
+                  {isLoading ? (
+                    <tr>
+                      <td colSpan={10} className="py-10 text-center text-zinc-500">
+                        Đang tải...
+                      </td>
+                    </tr>
+                  ) : items.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-10 text-center text-zinc-500">
+                        Không có phiếu nào trong kỳ đã chọn.
+                      </td>
+                    </tr>
+                  ) : (
+                    items.map((item) => {
+                      const isDeduct = item.entryType === 'COMP_OFF_DEDUCT';
+                      const meta = STATUS_META[item.status];
+                      return (
+                        <tr key={item.id} className="hover:bg-zinc-50/80">
+                          {canApproveOt && (
+                            <td className="px-3 py-2 text-center">
+                              {item.status === 'PENDING_HR' && (
+                                <input
+                                  type="checkbox"
+                                  checked={selectedIds.includes(item.id)}
+                                  onChange={() =>
+                                    setSelectedIds((prev) =>
+                                      prev.includes(item.id)
+                                        ? prev.filter((id) => id !== item.id)
+                                        : [...prev, item.id]
+                                    )
+                                  }
+                                />
+                              )}
+                            </td>
+                          )}
+                          <td className="px-3 py-2 whitespace-nowrap font-mono text-[11px]">
+                            {item.workDate}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <Badge tone={isDeduct ? 'warning' : 'success'}>
+                              {isDeduct ? 'Trừ bù giờ' : 'Tăng ca (+bù)'}
+                            </Badge>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-medium text-zinc-900">{item.employee.fullName}</div>
+                            <div className="text-[10px] text-zinc-500 font-mono">
+                              {item.employee.employeeCode}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap text-zinc-700">
+                            {item.department.code}
+                          </td>
+                          <td className="px-3 py-2 text-center font-mono text-[11px] text-zinc-600">
+                            {isDeduct ? '—' : `${item.startTime}–${item.endTime}`}
+                          </td>
+                          <td
+                            className={cn(
+                              'px-3 py-2 text-center font-bold tabular-nums',
+                              isDeduct ? 'text-amber-700' : 'text-emerald-700'
+                            )}
+                          >
+                            {isDeduct ? `-${fmtHours(item.hours)}h` : `+${fmtHours(item.hours)}h`}
+                          </td>
+                          <td className="px-3 py-2 max-w-[260px] text-zinc-700">
+                            <div className="truncate" title={item.reason}>
+                              {item.reason}
+                            </div>
+                            {item.reviewNote && (
+                              <div className="text-[10px] text-zinc-400 truncate">
+                                Ghi chú: {item.reviewNote}
+                              </div>
                             )}
                           </td>
-                        )}
-                        <td className="border-r border-zinc-200 px-3 py-2 whitespace-nowrap font-mono text-zinc-800">
-                          {item.workDate}
-                          <div className="text-[10px] text-zinc-400">
-                            Tuần {String(item.weekNumber).padStart(2, '0')}
-                          </div>
-                        </td>
-                        <td className="border-r border-zinc-200 px-3 py-2 whitespace-nowrap">
-                          <div className="font-medium text-zinc-950">{item.employee.fullName}</div>
-                          <div className="font-mono text-[10px] text-zinc-500">
-                            {item.employee.employeeCode} · {item.employee.position}
-                          </div>
-                        </td>
-                        <td className="border-r border-zinc-200 px-3 py-2 whitespace-nowrap">
-                          <Badge tone="neutral">{item.department.code}</Badge>
-                        </td>
-                        <td className="border-r border-zinc-200 px-3 py-2 text-center whitespace-nowrap font-mono font-medium text-zinc-900">
-                          {item.startTime} – {item.endTime}
-                        </td>
-                        <td className="border-r border-zinc-200 px-3 py-2 text-center font-bold text-violet-800 tabular-nums">
-                          {item.hours.toFixed(2)}h
-                        </td>
-                        <td className="border-r border-zinc-200 px-3 py-2 text-center tabular-nums">
-                          {item.multiplier}x
-                        </td>
-                        <td className="border-r border-zinc-200 px-3 py-2 whitespace-nowrap">
-                          {item.compensationType === 'COMP_OFF' ? (
-                            <Badge tone="info">Quy đổi nghỉ bù</Badge>
-                          ) : (
-                            <Badge tone="neutral">Tính công tăng ca</Badge>
-                          )}
-                        </td>
-                        <td className="border-r border-zinc-200 px-3 py-2 max-w-[260px]">
-                          <div className="text-zinc-800">{item.reason}</div>
-                          <div className="mt-0.5 text-[10px] text-zinc-400">
-                            Tạo bởi: {item.createdBy?.fullName ?? 'Hệ thống'}
-                            {item.reviewNote ? ` · Ghi chú duyệt: "${item.reviewNote}"` : ''}
-                          </div>
-                        </td>
-                        <td className="border-r border-zinc-200 px-3 py-2 text-center whitespace-nowrap">
-                          <Badge tone={meta.tone}>{meta.label}</Badge>
-                        </td>
-                        <td className="px-3 py-2 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1">
-                            {isAdminOrHR && item.status === 'PENDING_HR' && (
-                              <>
+                          <td className="px-3 py-2 text-center whitespace-nowrap">
+                            <Badge tone={meta.tone}>{meta.label}</Badge>
+                          </td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {canApproveOt && item.status === 'PENDING_HR' && (
+                                <>
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-7 w-7 text-emerald-700 hover:bg-emerald-50"
+                                    title="Duyệt"
+                                    onClick={() => approveMutation.mutate(item.id)}
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    className="h-7 w-7 text-rose-600 hover:bg-rose-50"
+                                    title="Từ chối"
+                                    onClick={() => setRejectTarget(item)}
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" />
+                                  </Button>
+                                </>
+                              )}
+                              {item.status !== 'REJECTED' && item.status !== 'CANCELLED' && (
                                 <Button
-                                  size="sm"
-                                  className="h-7 px-2 text-[11px]"
-                                  disabled={approveMutation.isPending}
-                                  onClick={() => approveMutation.mutate(item.id)}
-                                  title="Duyệt ghi nhận tăng ca ngay"
-                                >
-                                  <CheckCircle2 className="h-3 w-3" />
-                                  <span>Duyệt</span>
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-7 border-red-200 px-2 text-[11px] text-red-700 hover:bg-red-50"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-7 w-7 text-zinc-500 hover:text-zinc-900"
+                                  title="Sửa"
                                   onClick={() => {
-                                    setBatchRejectOpen(false);
-                                    setRejectTarget(item);
-                                    setRejectReason('');
+                                    setEditingItem(item);
+                                    if (isDeduct) setDeductFormOpen(true);
+                                    else setOtFormOpen(true);
                                   }}
                                 >
-                                  <XCircle className="h-3 w-3" />
+                                  <Pencil className="h-3.5 w-3.5" />
                                 </Button>
-                              </>
-                            )}
-                            {canEditItem && (
+                              )}
                               <Button
                                 size="icon"
                                 variant="ghost"
-                                className="h-7 w-7 text-zinc-600"
-                                onClick={() => {
-                                  setEditingItem(item);
-                                  setFormOpen(true);
-                                }}
-                                title="Chỉnh sửa"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                            )}
-                            {canDeleteItem && (
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                className="h-7 w-7 text-rose-600 hover:bg-rose-50"
-                                disabled={deleteMutation.isPending}
-                                onClick={() => {
-                                  if (
-                                    window.confirm(
-                                      `Xóa phiếu tăng ca của ${item.employee.fullName} ngày ${item.workDate}?`
-                                    )
-                                  ) {
-                                    deleteMutation.mutate(item.id);
-                                  }
-                                }}
+                                className="h-7 w-7 text-zinc-400 hover:text-rose-600"
                                 title="Xóa"
+                                onClick={() => deleteMutation.mutate(item.id)}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
-          )
-        ) : isLoadingSummary ? (
-          <div className="py-12 text-center text-xs text-zinc-500">
-            Đang tổng hợp giờ tăng ca theo nhân sự...
           </div>
-        ) : !summaryData || summaryData.departments.length === 0 ? (
-          <div className="mx-auto max-w-md rounded-lg border border-dashed border-zinc-300 bg-white p-8 text-center">
-            <TableProperties className="mx-auto h-7 w-7 text-zinc-300" />
-            <div className="mt-2 text-sm font-medium text-zinc-800">
-              Không có dữ liệu tăng ca trong kỳ này
-            </div>
-            <div className="mt-1 text-xs text-zinc-500">
-              Thử bỏ chọn &ldquo;Chỉ hiện nhân sự có phát sinh&rdquo; hoặc chuyển sang tháng khác.
-            </div>
-          </div>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white">
-            <table className="w-full border-collapse text-xs">
-              <thead className="border-b border-emerald-200 bg-emerald-50 text-[11px] font-semibold uppercase text-slate-700">
-                <tr>
-                  <th className="w-10 border-r border-zinc-200 px-2 py-2 text-center">STT</th>
-                  <th className="border-r border-zinc-200 px-2.5 py-2 text-left">Mã NV</th>
-                  <th className="min-w-[170px] border-r border-zinc-200 px-2.5 py-2 text-left">
-                    Họ và tên
-                  </th>
-                  <th className="min-w-[130px] border-r border-zinc-200 px-2.5 py-2 text-left">
-                    Chức vụ
-                  </th>
-                  <th className="border-r border-zinc-200 px-2 py-2 text-center">Số lượt</th>
-                  <th className="border-r border-zinc-200 px-2 py-2 text-center">1.5x (h)</th>
-                  <th className="border-r border-zinc-200 px-2 py-2 text-center">2.0x (h)</th>
-                  <th className="border-r border-zinc-200 px-2 py-2 text-center">3.0x (h)</th>
-                  <th className="border-r border-zinc-200 bg-sky-50/70 px-2 py-2 text-center text-sky-900">
-                    Nghỉ bù (h)
-                  </th>
-                  <th className="border-r border-zinc-200 px-2 py-2 text-center">Tính công (h)</th>
-                  <th className="border-r border-zinc-200 bg-emerald-100/70 px-2 py-2 text-center text-emerald-950">
-                    Tổng duyệt
-                  </th>
-                  <th className="border-r border-zinc-200 bg-amber-50/70 px-2 py-2 text-center text-amber-900">
-                    Chờ duyệt
-                  </th>
-                  <th className="border-r border-zinc-200 bg-orange-50/70 px-2 py-2 text-center text-orange-900">
-                    NBG đã dùng
-                  </th>
-                  <th className="bg-violet-100/70 px-2 py-2 text-center text-violet-950">
-                    Quỹ bù còn lại
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {summaryData.departments.map((dept) => (
-                  <Fragment key={dept.departmentId}>
-                    <tr className="border-t-2 border-b border-zinc-200 bg-zinc-50">
-                      <td colSpan={14} className="px-3 py-1.5 text-xs font-semibold text-zinc-950">
-                        {dept.code}{' '}
-                        <span className="font-normal text-zinc-500">— {dept.name}</span>
-                        <Badge tone="neutral" className="ml-2 tabular-nums">
-                          {dept.employees.length} NV
-                        </Badge>
+        )}
+
+        {activeTab === 'SUMMARY' && (
+          <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase text-zinc-600">
+                  <tr>
+                    <th className="px-3 py-2.5 w-10 text-center">TT</th>
+                    <th className="px-3 py-2.5">Mã NV</th>
+                    <th className="px-3 py-2.5">Họ và tên</th>
+                    <th className="px-3 py-2.5">Chức vụ</th>
+                    <th className="px-3 py-2.5 text-center">Lượt duyệt</th>
+                    <th className="px-3 py-2.5 text-center">Tổng giờ TC</th>
+                    <th className="px-3 py-2.5 text-center">Tổng giờ bù</th>
+                    <th className="px-3 py-2.5 text-center">Còn lại kỳ</th>
+                    <th className="px-3 py-2.5 text-center">Quỹ bù lũy kế</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200">
+                  {isLoadingSummary ? (
+                    <tr>
+                      <td colSpan={9} className="py-10 text-center text-zinc-500">
+                        Đang tổng hợp...
                       </td>
                     </tr>
-
-                    {dept.employees.map((emp, idx) => (
-                      <tr
-                        key={emp.employeeId}
-                        className="border-b border-zinc-200 hover:bg-emerald-50/40"
-                      >
-                        <td className="border-r border-zinc-200 px-2 py-1.5 text-center text-zinc-500 tabular-nums">
-                          {idx + 1}
+                  ) : !summaryData || summaryData.departments.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-10 text-center text-zinc-500">
+                        Chưa có dữ liệu phát sinh trong kỳ này.
+                      </td>
+                    </tr>
+                  ) : (
+                    <>
+                      {summaryData.departments.map((dept) => (
+                        <Fragment key={dept.departmentId}>
+                          <tr className="bg-emerald-50/70">
+                            <td colSpan={9} className="px-3 py-1.5 font-semibold text-emerald-900">
+                              {dept.code} — {dept.name} ({dept.employees.length} NV)
+                            </td>
+                          </tr>
+                          {dept.employees.map((emp, idx) => {
+                            const remPeriod =
+                              emp.totalApprovedHours - emp.usedCompOffHoursInPeriod;
+                            return (
+                              <tr key={emp.employeeId} className="hover:bg-zinc-50">
+                                <td className="px-3 py-2 text-center text-zinc-500">{idx + 1}</td>
+                                <td className="px-3 py-2 font-mono text-[11px]">{emp.employeeCode}</td>
+                                <td className="px-3 py-2 font-medium text-zinc-900">{emp.fullName}</td>
+                                <td className="px-3 py-2 text-zinc-600">{emp.position}</td>
+                                <td className="px-3 py-2 text-center tabular-nums">{emp.approvedCount}</td>
+                                <td className="px-3 py-2 text-center font-semibold text-emerald-700 tabular-nums">
+                                  {fmtHours(emp.totalApprovedHours)}h
+                                </td>
+                                <td className="px-3 py-2 text-center font-semibold text-amber-700 tabular-nums">
+                                  {fmtHours(emp.usedCompOffHoursInPeriod)}h
+                                </td>
+                                <td
+                                  className={cn(
+                                    'px-3 py-2 text-center font-bold tabular-nums',
+                                    remPeriod > 0
+                                      ? 'text-emerald-800'
+                                      : remPeriod < 0
+                                        ? 'text-rose-700'
+                                        : 'text-zinc-500'
+                                  )}
+                                >
+                                  {fmtHours(remPeriod)}h
+                                </td>
+                                <td className="px-3 py-2 text-center font-bold text-zinc-900 tabular-nums">
+                                  {fmtHours(emp.remainingCompOffBalance)}h
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          <tr className="bg-emerald-50/40 font-semibold">
+                            <td colSpan={5} className="px-3 py-1.5 text-right text-emerald-900">
+                              Tổng {dept.code}
+                            </td>
+                            <td className="px-3 py-1.5 text-center text-emerald-800 tabular-nums">
+                              {fmtHours(dept.totals.totalApprovedHours)}h
+                            </td>
+                            <td className="px-3 py-1.5 text-center text-amber-800 tabular-nums">
+                              {fmtHours(dept.totals.usedCompOffHoursInPeriod)}h
+                            </td>
+                            <td className="px-3 py-1.5 text-center font-bold text-zinc-900 tabular-nums">
+                              {fmtHours(
+                                dept.totals.remainingPeriodHours ??
+                                  dept.totals.totalApprovedHours - dept.totals.usedCompOffHoursInPeriod
+                              )}
+                              h
+                            </td>
+                            <td className="px-3 py-1.5 text-center font-bold text-zinc-900 tabular-nums">
+                              {fmtHours(dept.totals.remainingCompOffBalance)}h
+                            </td>
+                          </tr>
+                        </Fragment>
+                      ))}
+                      <tr className="bg-emerald-900 text-white font-bold">
+                        <td colSpan={5} className="px-3 py-2 text-right">
+                          TỔNG TOÀN CÔNG TY ({summaryData.companyTotals.employeeCount} NV)
                         </td>
-                        <td className="border-r border-zinc-200 px-2.5 py-1.5 font-mono text-zinc-600 tabular-nums">
-                          {emp.employeeCode}
+                        <td className="px-3 py-2 text-center tabular-nums">
+                          {fmtHours(summaryData.companyTotals.totalApprovedHours)}h
                         </td>
-                        <td className="border-r border-zinc-200 px-2.5 py-1.5 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSearch(emp.employeeCode);
-                              setActiveTab('DETAIL');
-                            }}
-                            className="font-medium text-emerald-800 hover:underline cursor-pointer text-left"
-                            title="Bấm để xem các phiếu tăng ca của nhân sự này"
-                          >
-                            {emp.fullName}
-                          </button>
+                        <td className="px-3 py-2 text-center tabular-nums">
+                          {fmtHours(summaryData.companyTotals.usedCompOffHoursInPeriod)}h
                         </td>
-                        <td className="border-r border-zinc-200 px-2.5 py-1.5 text-zinc-600 whitespace-nowrap">
-                          {emp.position}
+                        <td className="px-3 py-2 text-center tabular-nums">
+                          {fmtHours(
+                            summaryData.companyTotals.remainingPeriodHours ??
+                              summaryData.companyTotals.totalApprovedHours -
+                                summaryData.companyTotals.usedCompOffHoursInPeriod
+                          )}
+                          h
                         </td>
-                        <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                          {emp.approvedCount}
-                        </td>
-                        <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                          {fmtHours(emp.hours15x)}
-                        </td>
-                        <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                          {fmtHours(emp.hours20x)}
-                        </td>
-                        <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                          {fmtHours(emp.hours30x)}
-                        </td>
-                        <td className="border-r border-zinc-200 bg-sky-50/40 px-2 py-1.5 text-center font-medium text-sky-900 tabular-nums">
-                          {fmtHours(emp.compOffHours)}
-                        </td>
-                        <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                          {fmtHours(emp.paidOtHours)}
-                        </td>
-                        <td className="border-r border-zinc-200 bg-emerald-50/60 px-2 py-1.5 text-center font-bold text-emerald-900 tabular-nums">
-                          {emp.totalApprovedHours.toFixed(1)}h
-                        </td>
-                        <td className="border-r border-zinc-200 bg-amber-50/40 px-2 py-1.5 text-center text-amber-800 tabular-nums">
-                          {fmtHours(emp.pendingHours)}
-                        </td>
-                        <td className="border-r border-zinc-200 bg-orange-50/40 px-2 py-1.5 text-center text-orange-800 tabular-nums">
-                          {fmtHours(emp.usedCompOffHoursInPeriod)}
-                        </td>
-                        <td className="bg-violet-50/50 px-2 py-1.5 text-center font-bold text-violet-900 tabular-nums">
-                          {emp.remainingCompOffBalance.toFixed(1)}h
+                        <td className="px-3 py-2 text-center tabular-nums">
+                          {fmtHours(summaryData.companyTotals.remainingCompOffBalance)}h
                         </td>
                       </tr>
-                    ))}
+                    </>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
-                    <tr className="border-b border-zinc-300 bg-zinc-50/90 font-semibold text-zinc-900">
-                      <td colSpan={4} className="border-r border-zinc-200 px-3 py-1.5">
-                        Cộng {dept.code}
-                      </td>
-                      <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                        {dept.totals.approvedCount}
-                      </td>
-                      <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                        {dept.totals.hours15x.toFixed(1)}
-                      </td>
-                      <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                        {dept.totals.hours20x.toFixed(1)}
-                      </td>
-                      <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                        {dept.totals.hours30x.toFixed(1)}
-                      </td>
-                      <td className="border-r border-zinc-200 bg-sky-50 px-2 py-1.5 text-center text-sky-950 tabular-nums">
-                        {dept.totals.compOffHours.toFixed(1)}
-                      </td>
-                      <td className="border-r border-zinc-200 px-2 py-1.5 text-center tabular-nums">
-                        {dept.totals.paidOtHours.toFixed(1)}
-                      </td>
-                      <td className="border-r border-zinc-200 bg-emerald-100 px-2 py-1.5 text-center text-emerald-950 tabular-nums">
-                        {dept.totals.totalApprovedHours.toFixed(1)}h
-                      </td>
-                      <td className="border-r border-zinc-200 bg-amber-50 px-2 py-1.5 text-center text-amber-900 tabular-nums">
-                        {dept.totals.pendingHours.toFixed(1)}
-                      </td>
-                      <td className="border-r border-zinc-200 bg-orange-50 px-2 py-1.5 text-center text-orange-900 tabular-nums">
-                        {dept.totals.usedCompOffHoursInPeriod.toFixed(1)}
-                      </td>
-                      <td className="bg-violet-100 px-2 py-1.5 text-center text-violet-950 tabular-nums">
-                        {dept.totals.remainingCompOffBalance.toFixed(1)}h
-                      </td>
+        {activeTab === 'CALENDAR' && canViewCalendar && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-600 px-1">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block h-3 w-3 rounded bg-emerald-100 border border-emerald-300" />
+                  <span>+X giờ tăng ca</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block h-3 w-3 rounded bg-amber-100 border border-amber-300" />
+                  <span>-X giờ bù / NBG</span>
+                </span>
+              </div>
+              <div className="text-zinc-500">
+                <Lock className="inline h-3 w-3 mr-1" />
+                Bảng khóa cứng (chỉ xem)
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
+              <div className="overflow-auto max-h-[calc(100vh-235px)]">
+                <table className="w-full border-collapse text-[11px]">
+                  <thead className="sticky top-0 z-20 bg-zinc-50 border-b border-zinc-200 text-zinc-700">
+                    <tr>
+                      <th className="sticky left-0 z-30 bg-zinc-50 border-r border-zinc-200 px-2 py-2 w-9 text-center">
+                        TT
+                      </th>
+                      <th className="sticky left-9 z-30 bg-zinc-50 border-r border-zinc-200 px-2.5 py-2 min-w-[175px] text-left">
+                        Họ và tên
+                      </th>
+                      <th className="sticky left-[211px] z-30 bg-zinc-50 border-r border-zinc-200 px-2 py-2 w-[72px] text-center">
+                        Mã NV
+                      </th>
+                      {(calendarData?.period.days ?? []).map((d) => (
+                        <th
+                          key={d.date}
+                          className={cn(
+                            'border-r border-zinc-200 px-1 py-1.5 min-w-[38px] text-center font-semibold',
+                            d.isSunday && 'bg-rose-50/70 text-rose-700'
+                          )}
+                        >
+                          <div>{String(d.dayNumber).padStart(2, '0')}</div>
+                          <div className="text-[9px] font-normal text-zinc-500">{d.dayLabel}</div>
+                        </th>
+                      ))}
+                      <th className="sticky right-[144px] z-30 bg-emerald-50 border-l border-r border-zinc-200 px-2 py-2 w-[72px] text-center text-emerald-900">
+                        Tổng giờ TC
+                      </th>
+                      <th className="sticky right-[72px] z-30 bg-amber-50 border-r border-zinc-200 px-2 py-2 w-[72px] text-center text-amber-900">
+                        Tổng giờ bù
+                      </th>
+                      <th className="sticky right-0 z-30 bg-zinc-100 px-2 py-2 w-[72px] text-center text-zinc-900">
+                        Tổng giờ còn
+                      </th>
                     </tr>
-                  </Fragment>
-                ))}
-
-                {summaryData.departments.length > 1 && (
-                  <tr className="border-t-2 border-zinc-400 bg-zinc-200/80 font-bold text-zinc-950">
-                    <td colSpan={4} className="border-r border-zinc-300 px-3 py-2">
-                      TỔNG TOÀN CÔNG TY ({summaryData.companyTotals.employeeCount} NV)
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.approvedCount}
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.hours15x.toFixed(1)}
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.hours20x.toFixed(1)}
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.hours30x.toFixed(1)}
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.compOffHours.toFixed(1)}
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.paidOtHours.toFixed(1)}
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.totalApprovedHours.toFixed(1)}h
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.pendingHours.toFixed(1)}
-                    </td>
-                    <td className="border-r border-zinc-300 px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.usedCompOffHoursInPeriod.toFixed(1)}
-                    </td>
-                    <td className="px-2 py-2 text-center tabular-nums">
-                      {summaryData.companyTotals.remainingCompOffBalance.toFixed(1)}h
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200">
+                    {isLoadingCalendar && !calendarData ? (
+                      <tr>
+                        <td colSpan={40} className="py-12 text-center text-zinc-500">
+                          Đang tải lịch tăng ca &amp; nghỉ bù...
+                        </td>
+                      </tr>
+                    ) : !calendarData || calendarData.departments.length === 0 ? (
+                      <tr>
+                        <td colSpan={40} className="py-12 text-center text-zinc-500">
+                          Không có nhân sự nào khớp bộ lọc.
+                        </td>
+                      </tr>
+                    ) : (
+                      <>
+                        {(() => {
+                          let sttCounter = 0;
+                          const dayCount = calendarData.period.days.length;
+                          return calendarData.departments.map((dept) => (
+                            <Fragment key={dept.departmentId}>
+                              <tr className="bg-emerald-100/75">
+                                <td
+                                  colSpan={3 + dayCount + 3}
+                                  className="sticky left-0 px-3 py-1.5 font-semibold text-emerald-950"
+                                >
+                                  {dept.code} — {dept.name} ({dept.employeeCount} nhân sự)
+                                </td>
+                              </tr>
+                              {dept.employees.map((emp) => {
+                                sttCounter += 1;
+                                const rowStt = sttCounter;
+                                return (
+                                  <tr key={emp.employeeId} className="hover:bg-zinc-50/80">
+                                    <td className="sticky left-0 z-10 bg-white border-r border-zinc-200 px-2 py-1.5 text-center text-zinc-500 tabular-nums">
+                                      {rowStt}
+                                    </td>
+                                    <td className="sticky left-9 z-10 bg-white border-r border-zinc-200 px-2.5 py-1.5">
+                                      <div className="font-medium text-zinc-900 truncate max-w-[165px]">
+                                        {emp.fullName}
+                                        {emp.caddieNumber && (
+                                          <span className="ml-1 text-[10px] font-semibold text-emerald-700">
+                                            #{emp.caddieNumber}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="sticky left-[211px] z-10 bg-white border-r border-zinc-200 px-2 py-1.5 text-center font-mono text-[10px] text-zinc-600">
+                                      {emp.employeeCode}
+                                    </td>
+                                    {calendarData.period.days.map((d) => {
+                                      const cell = emp.cells[d.date];
+                                      const hasOt = Boolean(cell && cell.overtimeHours > 0);
+                                      const hasComp = Boolean(cell && cell.compOffHours > 0);
+                                      const hasNbg = Boolean(cell && cell.nbgFromSchedule);
+                                      return (
+                                        <td
+                                          key={d.date}
+                                          title={cell?.details.join('\n') || ''}
+                                          className={cn(
+                                            'border-r border-zinc-200 px-0.5 py-1 text-center tabular-nums leading-tight select-none',
+                                            hasOt && hasComp
+                                              ? 'bg-amber-100/90 font-semibold'
+                                              : hasOt
+                                                ? 'bg-emerald-100/90 text-emerald-900 font-semibold'
+                                                : hasComp || hasNbg
+                                                  ? 'bg-amber-100/90 text-amber-900 font-semibold'
+                                                  : d.isSunday
+                                                    ? 'bg-rose-50/40'
+                                                    : 'bg-white'
+                                          )}
+                                        >
+                                          {hasOt && (
+                                            <div className="text-[10px] text-emerald-800">
+                                              +{fmtHours(cell!.overtimeHours)}
+                                            </div>
+                                          )}
+                                          {hasComp ? (
+                                            <div className="text-[10px] text-amber-800">
+                                              -{fmtHours(cell!.compOffHours)}
+                                            </div>
+                                          ) : hasNbg ? (
+                                            <div className="text-[9px] text-amber-800">NBG</div>
+                                          ) : null}
+                                        </td>
+                                      );
+                                    })}
+                                    <td className="sticky right-[144px] z-10 bg-emerald-50/70 border-l border-r border-zinc-200 px-2 py-1.5 text-center font-semibold text-emerald-800 tabular-nums">
+                                      {emp.totalOvertimeHours > 0 ? fmtHours(emp.totalOvertimeHours) : '0'}
+                                    </td>
+                                    <td className="sticky right-[72px] z-10 bg-amber-50/70 border-r border-zinc-200 px-2 py-1.5 text-center font-semibold text-amber-800 tabular-nums">
+                                      {emp.totalCompOffHours > 0 ? fmtHours(emp.totalCompOffHours) : '0'}
+                                    </td>
+                                    <td
+                                      className={cn(
+                                        'sticky right-0 z-10 bg-zinc-50 px-2 py-1.5 text-center font-bold tabular-nums',
+                                        emp.remainingHours > 0
+                                          ? 'text-emerald-800'
+                                          : emp.remainingHours < 0
+                                            ? 'text-rose-700'
+                                            : 'text-zinc-500'
+                                      )}
+                                    >
+                                      {fmtHours(emp.remainingHours)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                              <tr className="bg-emerald-50 font-bold border-b-2 border-emerald-200">
+                                <td
+                                  colSpan={3 + dayCount}
+                                  className="sticky left-0 bg-emerald-50 border-r border-zinc-200 px-3 py-1.5 text-right text-emerald-950"
+                                >
+                                  Tổng phòng {dept.code} ({dept.employeeCount} người)
+                                </td>
+                                <td className="sticky right-[144px] z-10 bg-emerald-100 border-l border-r border-zinc-200 px-2 py-1.5 text-center text-emerald-950 tabular-nums">
+                                  {fmtHours(dept.totals.totalOvertimeHours)}
+                                </td>
+                                <td className="sticky right-[72px] z-10 bg-amber-100 border-r border-zinc-200 px-2 py-1.5 text-center text-amber-950 tabular-nums">
+                                  {fmtHours(dept.totals.totalCompOffHours)}
+                                </td>
+                                <td
+                                  className={cn(
+                                    'sticky right-0 z-10 bg-zinc-200 px-2 py-1.5 text-center tabular-nums',
+                                    dept.totals.remainingHours > 0
+                                      ? 'text-emerald-950'
+                                      : dept.totals.remainingHours < 0
+                                        ? 'text-rose-800'
+                                        : 'text-zinc-800'
+                                  )}
+                                >
+                                  {fmtHours(dept.totals.remainingHours)}
+                                </td>
+                              </tr>
+                            </Fragment>
+                          ));
+                        })()}
+                        <tr className="bg-emerald-900 text-white font-bold">
+                          <td
+                            colSpan={3 + calendarData.period.days.length}
+                            className="sticky left-0 bg-emerald-900 border-r border-emerald-800 px-3 py-2 text-right"
+                          >
+                            TỔNG TOÀN CÔNG TY ({calendarData.companyTotals.employeeCount} nhân sự)
+                          </td>
+                          <td className="sticky right-[144px] z-10 bg-emerald-900 border-l border-r border-emerald-800 px-2 py-2 text-center tabular-nums">
+                            {fmtHours(calendarData.companyTotals.totalOvertimeHours)}
+                          </td>
+                          <td className="sticky right-[72px] z-10 bg-emerald-900 border-r border-emerald-800 px-2 py-2 text-center tabular-nums">
+                            {fmtHours(calendarData.companyTotals.totalCompOffHours)}
+                          </td>
+                          <td className="sticky right-0 z-10 bg-emerald-950 px-2 py-2 text-center tabular-nums">
+                            {fmtHours(calendarData.companyTotals.remainingHours)}
+                          </td>
+                        </tr>
+                      </>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         )}
       </div>
 
+      {/* Create/Edit Overtime Modal (No multiplier, Auto COMP_OFF) */}
       <OvertimeFormModal
-        open={formOpen}
+        open={otFormOpen}
+        editingItem={editingItem}
+        canApproveOt={canApproveOt}
         onClose={() => {
-          setFormOpen(false);
+          setOtFormOpen(false);
           setEditingItem(null);
         }}
-        editingItem={editingItem}
-        isPrivileged={canApproveOt}
-        canViewAllDepts={canViewAllDepts}
-        departments={departments}
-        userDepartmentId={user?.departmentId ?? null}
-        onSaved={invalidateAll}
+        onSaved={() => {
+          setOtFormOpen(false);
+          setEditingItem(null);
+          invalidateAll();
+        }}
       />
 
+      {/* Create/Edit Deduct Comp-Off Modal */}
+      <DeductCompOffModal
+        open={deductFormOpen}
+        editingItem={editingItem?.entryType === 'COMP_OFF_DEDUCT' ? editingItem : null}
+        canApproveOt={canApproveOt}
+        isAdmin={user?.role === 'ADMIN'}
+        onClose={() => {
+          setDeductFormOpen(false);
+          setEditingItem(null);
+        }}
+        onSaved={() => {
+          setDeductFormOpen(false);
+          setEditingItem(null);
+          invalidateAll();
+        }}
+      />
+
+      {/* Reject single modal */}
       <Modal
-        open={Boolean(rejectTarget) || batchRejectOpen}
+        open={Boolean(rejectTarget)}
         onClose={() => {
           setRejectTarget(null);
-          setBatchRejectOpen(false);
+          setRejectReason('');
         }}
-        title={
-          batchRejectOpen
-            ? `Từ chối hàng loạt ${selectedIds.length} phiếu tăng ca`
-            : `Từ chối phiếu tăng ca — ${rejectTarget?.employee.fullName ?? ''}`
-        }
-        description="Vui lòng nhập lý do từ chối để bộ phận nắm thông tin."
+        title="Từ chối phiếu"
       >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            rejectMutation.mutate();
-          }}
-          className="space-y-3"
-        >
+        <div className="space-y-3">
+          <Label>Lý do từ chối *</Label>
           <textarea
-            required
-            minLength={3}
             rows={3}
-            autoFocus
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
-            placeholder="VD: Chưa đúng khung giờ phát sinh thực tế hoặc đã tính vào ca chính..."
-            className="w-full rounded-md border border-zinc-300 px-3 py-2 text-xs text-zinc-950 focus:border-red-500 focus:outline-none"
+            className="w-full rounded-md border border-zinc-300 px-3 py-2 text-xs"
+            placeholder="Nhập lý do từ chối..."
           />
           <div className="flex justify-end gap-2">
-            <Button
-              variant="outline"
-              onClick={() => {
-                setRejectTarget(null);
-                setBatchRejectOpen(false);
-              }}
-            >
-              Đóng
+            <Button variant="outline" size="sm" onClick={() => setRejectTarget(null)}>
+              Hủy
             </Button>
             <Button
-              type="submit"
-              variant="danger"
-              disabled={rejectMutation.isPending || rejectReason.trim().length < 3}
+              size="sm"
+              className="bg-rose-600 hover:bg-rose-700"
+              disabled={rejectReason.trim().length < 3 || rejectMutation.isPending}
+              onClick={() =>
+                rejectTarget &&
+                rejectMutation.mutate({ id: rejectTarget.id, reviewNote: rejectReason.trim() })
+              }
             >
-              {rejectMutation.isPending ? 'Đang xử lý...' : 'Xác nhận từ chối'}
+              Xác nhận từ chối
             </Button>
           </div>
-        </form>
+        </div>
+      </Modal>
+
+      {/* Batch reject modal */}
+      <Modal
+        open={batchRejectOpen}
+        onClose={() => {
+          setBatchRejectOpen(false);
+          setRejectReason('');
+        }}
+        title={`Từ chối ${selectedIds.length} phiếu`}
+      >
+        <div className="space-y-3">
+          <Label>Lý do từ chối *</Label>
+          <textarea
+            rows={3}
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            className="w-full rounded-md border border-zinc-300 px-3 py-2 text-xs"
+            placeholder="Nhập lý do từ chối..."
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setBatchRejectOpen(false)}>
+              Hủy
+            </Button>
+            <Button
+              size="sm"
+              className="bg-rose-600 hover:bg-rose-700"
+              disabled={rejectReason.trim().length < 3 || batchRejectMutation.isPending}
+              onClick={() =>
+                batchRejectMutation.mutate({ ids: selectedIds, reviewNote: rejectReason.trim() })
+              }
+            >
+              Từ chối hàng loạt
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );
@@ -953,45 +1150,30 @@ export function OvertimePage() {
 
 function OvertimeFormModal({
   open,
-  onClose,
   editingItem,
-  isPrivileged,
-  canViewAllDepts,
-  departments,
-  userDepartmentId,
+  canApproveOt,
+  onClose,
   onSaved,
 }: {
   open: boolean;
-  onClose: () => void;
   editingItem: OvertimeRecordItem | null;
-  isPrivileged: boolean;
-  canViewAllDepts: boolean;
-  departments: Department[];
-  userDepartmentId: string | null;
+  canApproveOt: boolean;
+  onClose: () => void;
   onSaved: () => void;
 }) {
-  const [deptFilter, setDeptFilter] = useState<string>(userDepartmentId ?? '');
   const [empSearch, setEmpSearch] = useState('');
   const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
-  const [workDate, setWorkDate] = useState('2027-01-04');
+  const [workDate, setWorkDate] = useState('2027-01-05');
   const [startTime, setStartTime] = useState('17:30');
   const [endTime, setEndTime] = useState('19:30');
-  const [multiplier, setMultiplier] = useState<string>('1.5');
-  const [compensationType, setCompensationType] = useState<OvertimeCompensationType>('COMP_OFF');
   const [reason, setReason] = useState('');
-  const [approveImmediately, setApproveImmediately] = useState(false);
+  const [approveImmediately, setApproveImmediately] = useState(canApproveOt);
+  const [saving, setSaving] = useState(false);
 
-  const { data: employeesList = [] } = useQuery<Employee[]>({
-    queryKey: ['employees-for-overtime', deptFilter],
-    queryFn: async () => {
-      const res = await http.get('/employees', {
-        params: {
-          status: 'ACTIVE',
-          ...(deptFilter ? { departmentId: deptFilter } : {}),
-        },
-      });
-      return res.data.data;
-    },
+  const { data: empList = [] } = useQuery<Employee[]>({
+    queryKey: ['employees-for-overtime'],
+    queryFn: async () =>
+      (await http.get('/employees', { params: { status: 'ACTIVE', limit: 600 } })).data.data.items,
     enabled: open && !editingItem,
   });
 
@@ -1001,298 +1183,186 @@ function OvertimeFormModal({
       setWorkDate(editingItem.workDate);
       setStartTime(editingItem.startTime);
       setEndTime(editingItem.endTime);
-      setMultiplier(String(editingItem.multiplier));
-      setCompensationType(editingItem.compensationType);
       setReason(editingItem.reason);
       setSelectedEmpIds([editingItem.employeeId]);
-      setApproveImmediately(false);
     } else {
-      setDeptFilter(userDepartmentId ?? '');
-      setEmpSearch('');
       setSelectedEmpIds([]);
       setStartTime('17:30');
       setEndTime('19:30');
-      setMultiplier('1.5');
-      setCompensationType('COMP_OFF');
       setReason('');
-      setApproveImmediately(isPrivileged);
+      setApproveImmediately(canApproveOt);
+      setEmpSearch('');
     }
-  }, [open, editingItem, userDepartmentId, isPrivileged]);
+  }, [open, editingItem, canApproveOt]);
 
-  const filteredEmployees = useMemo(() => {
+  const filteredEmps = useMemo(() => {
     const q = empSearch.trim().toLowerCase();
-    if (!q) return employeesList;
-    return employeesList.filter(
+    if (!q) return empList;
+    return empList.filter(
       (e) =>
         e.fullName.toLowerCase().includes(q) ||
         e.employeeCode.toLowerCase().includes(q) ||
-        e.position.toLowerCase().includes(q)
+        (e.department?.code ?? '').toLowerCase().includes(q)
     );
-  }, [employeesList, empSearch]);
+  }, [empList, empSearch]);
 
-  const duration = useMemo(() => calcDurationPreview(startTime, endTime), [startTime, endTime]);
+  const preview = calcDurationPreview(startTime, endTime);
 
-  const saveMutation = useMutation({
-    mutationFn: async () => {
-      if (!duration) {
-        throw new Error(
-          'Khung giờ tăng ca không hợp lệ (tối đa 16 giờ/lượt, không trùng giờ bắt đầu và kết thúc).'
-        );
-      }
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!preview) {
+      toast.error('Khung giờ tăng ca không hợp lệ.');
+      return;
+    }
+    if (reason.trim().length < 3) {
+      toast.error('Vui lòng nhập lý do tăng ca.');
+      return;
+    }
+    if (!editingItem && selectedEmpIds.length === 0) {
+      toast.error('Vui lòng chọn ít nhất 1 nhân sự.');
+      return;
+    }
+    setSaving(true);
+    try {
       if (editingItem) {
         await http.patch(`/overtime/${editingItem.id}`, {
           startTime,
           endTime,
-          multiplier: Number(multiplier),
-          compensationType,
           reason: reason.trim(),
         });
-        return;
-      }
-      if (selectedEmpIds.length === 0) {
-        throw new Error('Vui lòng chọn ít nhất 1 nhân sự tăng ca.');
-      }
-      await http.post('/overtime', {
-        employeeIds: selectedEmpIds,
-        workDate,
-        startTime,
-        endTime,
-        multiplier: Number(multiplier),
-        compensationType,
-        reason: reason.trim(),
-        approveImmediately: isPrivileged ? approveImmediately : false,
-      });
-    },
-    onSuccess: () => {
-      toast.success(
-        editingItem
-          ? 'Đã cập nhật phiếu tăng ca.'
-          : `Đã tạo phiếu tăng ca cho ${selectedEmpIds.length} nhân sự.`
-      );
-      onSaved();
-      onClose();
-    },
-    onError: (err) => {
-      if (err instanceof Error && !('response' in err)) {
-        toast.error(err.message);
+        toast.success('Đã cập nhật phiếu tăng ca.');
       } else {
-        toast.error(getApiErrorMessage(err));
+        await http.post('/overtime', {
+          employeeIds: selectedEmpIds,
+          workDate,
+          startTime,
+          endTime,
+          reason: reason.trim(),
+          approveImmediately: canApproveOt ? approveImmediately : false,
+        });
+        toast.success('Đã tạo phiếu tăng ca (hệ số 1, cộng quỹ bù giờ).');
       }
-    },
-  });
-
-  const toggleEmployee = (id: string) => {
-    setSelectedEmpIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+      onSaved();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={editingItem ? `Cập nhật tăng ca — ${editingItem.employee.fullName}` : 'Tạo Ghi nhận Tăng ca'}
-      description="Chọn nhân sự, ngày tăng ca và nhập khung giờ thực tế (hệ thống tự tính số giờ tăng ca)."
+      title={editingItem ? 'Sửa phiếu tăng ca' : 'Tạo phiếu tăng ca'}
       maxWidth="max-w-xl"
     >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          saveMutation.mutate();
-        }}
-        className="space-y-3.5"
-      >
-        {!editingItem && (
-          <div className="space-y-2 rounded-md border border-zinc-200 bg-zinc-50/70 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label className="mb-0">
-                Chọn nhân sự tăng ca ({selectedEmpIds.length} đã chọn) *
-              </Label>
-              <div className="flex items-center gap-1.5">
-                {canViewAllDepts && (
-                  <Select
-                    value={deptFilter}
-                    onChange={(e) => {
-                      setDeptFilter(e.target.value);
-                      setSelectedEmpIds([]);
-                    }}
-                    className="h-7 w-40 text-xs"
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {!editingItem ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="mb-0">Chọn nhân sự ({selectedEmpIds.length})</Label>
+              <Input
+                className="h-7 w-48 text-xs"
+                placeholder="Tìm tên, mã NV..."
+                value={empSearch}
+                onChange={(e) => setEmpSearch(e.target.value)}
+              />
+            </div>
+            <div className="max-h-44 overflow-auto rounded-lg border border-zinc-200 divide-y divide-zinc-100">
+              {filteredEmps.map((emp) => {
+                const checked = selectedEmpIds.includes(emp.id);
+                return (
+                  <label
+                    key={emp.id}
+                    className={cn(
+                      'flex items-center justify-between gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-zinc-50',
+                      checked && 'bg-emerald-50/70'
+                    )}
                   >
-                    <option value="">Tất cả bộ phận</option>
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.code}
-                      </option>
-                    ))}
-                  </Select>
-                )}
-                <Input
-                  value={empSearch}
-                  onChange={(e) => setEmpSearch(e.target.value)}
-                  placeholder="Tìm tên / mã NV..."
-                  className="h-7 w-40 text-xs"
-                />
-              </div>
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedEmpIds((prev) =>
+                            prev.includes(emp.id)
+                              ? prev.filter((id) => id !== emp.id)
+                              : [...prev, emp.id]
+                          )
+                        }
+                      />
+                      <span className="font-medium text-zinc-900 truncate">{emp.fullName}</span>
+                      <span className="text-[11px] font-mono text-zinc-400">{emp.employeeCode}</span>
+                    </span>
+                    <span className="text-[10px] text-zinc-500 shrink-0">{emp.department?.code}</span>
+                  </label>
+                );
+              })}
             </div>
-
-            <div className="max-h-40 overflow-y-auto rounded border border-zinc-200 bg-white divide-y divide-zinc-100">
-              {filteredEmployees.length === 0 ? (
-                <div className="p-3 text-center text-xs text-zinc-400">
-                  Không tìm thấy nhân sự phù hợp.
-                </div>
-              ) : (
-                filteredEmployees.map((emp) => {
-                  const checked = selectedEmpIds.includes(emp.id);
-                  return (
-                    <label
-                      key={emp.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs hover:bg-emerald-50/50 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleEmployee(emp.id)}
-                          className="h-3.5 w-3.5 accent-emerald-600"
-                        />
-                        <span className="truncate font-medium text-zinc-900">{emp.fullName}</span>
-                        <span className="font-mono text-[11px] text-zinc-500">
-                          {emp.employeeCode}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-[11px] text-zinc-500">
-                        {emp.department.code}
-                      </span>
-                    </label>
-                  );
-                })
-              )}
-            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg bg-zinc-50 border border-zinc-200 px-3 py-2 text-xs">
+            <strong>{editingItem.employee.fullName}</strong> ({editingItem.employee.employeeCode}) ·{' '}
+            {editingItem.workDate}
           </div>
         )}
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
-            <Label htmlFor="ot-date">Ngày tăng ca *</Label>
+            <Label>Ngày tăng ca *</Label>
             <Input
-              id="ot-date"
               type="date"
-              required
-              disabled={Boolean(editingItem)}
               value={workDate}
+              disabled={Boolean(editingItem)}
               onChange={(e) => setWorkDate(e.target.value)}
-              className="h-9 text-xs"
             />
           </div>
           <div>
-            <Label htmlFor="ot-start">Từ giờ *</Label>
-            <Input
-              id="ot-start"
-              type="time"
-              required
-              value={startTime}
-              onChange={(e) => setStartTime(e.target.value)}
-              className="h-9 text-xs font-mono"
-            />
+            <Label>Từ giờ *</Label>
+            <Input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
           </div>
           <div>
-            <Label htmlFor="ot-end">Đến giờ *</Label>
-            <Input
-              id="ot-end"
-              type="time"
-              required
-              value={endTime}
-              onChange={(e) => setEndTime(e.target.value)}
-              className="h-9 text-xs font-mono"
-            />
+            <Label>Đến giờ *</Label>
+            <Input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs">
-          <span className="font-medium text-violet-900">Thời lượng tự động tính:</span>
-          {duration ? (
-            <span className="font-bold text-violet-950 tabular-nums">
-              {duration.hours.toFixed(2)} giờ{' '}
-              {duration.overnight && (
-                <Badge tone="info" className="ml-1">
-                  Qua đêm
-                </Badge>
-              )}
-            </span>
-          ) : (
-            <span className="font-medium text-red-700">Khung giờ chưa hợp lệ</span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <Label htmlFor="ot-multiplier">Hệ số tăng ca</Label>
-            <Select
-              id="ot-multiplier"
-              value={multiplier}
-              onChange={(e) => setMultiplier(e.target.value)}
-              className="h-9 text-xs"
-            >
-              <option value="1.5">1.5x — Ngày thường</option>
-              <option value="2">2.0x — Ngày nghỉ tuần (NT)</option>
-              <option value="3">3.0x — Ngày lễ / Tết (NL)</option>
-            </Select>
-          </div>
-          <div>
-            <Label htmlFor="ot-comp-type">Hình thức ghi nhận</Label>
-            <Select
-              id="ot-comp-type"
-              value={compensationType}
-              onChange={(e) => setCompensationType(e.target.value as OvertimeCompensationType)}
-              className="h-9 text-xs"
-            >
-              <option value="COMP_OFF">Quy đổi nghỉ bù giờ (cộng quỹ NBG)</option>
-              <option value="PAID_OT">Tính công tăng ca</option>
-            </Select>
-          </div>
+        <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2 text-xs">
+          <span className="text-emerald-900">Thời lượng cộng quỹ bù giờ (hệ số 1)</span>
+          <span className="font-bold text-emerald-900 tabular-nums">
+            {preview ? `${preview.hours.toFixed(2)} giờ` : '—'}
+          </span>
         </div>
 
         <div>
-          <Label htmlFor="ot-reason">Lý do / Nội dung công việc tăng ca *</Label>
+          <Label>Lý do tăng ca *</Label>
           <textarea
-            id="ot-reason"
-            required
-            minLength={3}
-            maxLength={500}
             rows={2}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="VD: Trực phục vụ giải Golf cuối tuần / Bảo trì máy cắt cỏ sau ca..."
-            className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 focus:border-emerald-600 focus:outline-none"
+            className="w-full rounded-md border border-zinc-300 px-3 py-2 text-xs"
+            placeholder="Nội dung công việc tăng ca..."
           />
         </div>
 
-        {!editingItem && isPrivileged && (
-          <label className="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer">
+        {!editingItem && canApproveOt && (
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
             <input
               type="checkbox"
               checked={approveImmediately}
               onChange={(e) => setApproveImmediately(e.target.checked)}
-              className="h-3.5 w-3.5 accent-emerald-600"
             />
-            <span>Duyệt &amp; ghi nhận chính thức ngay khi tạo (tự động thông báo HCNS)</span>
+            <span className="text-zinc-800">Duyệt &amp; cộng quỹ bù giờ ngay</span>
           </label>
         )}
 
-        <div className="flex justify-end gap-2 pt-2">
-          <Button variant="outline" size="sm" onClick={onClose}>
+        <div className="flex justify-end gap-2 pt-1">
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
             Hủy
           </Button>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={saveMutation.isPending || !duration || reason.trim().length < 3}
-          >
-            {saveMutation.isPending
-              ? 'Đang lưu...'
-              : editingItem
-                ? 'Lưu cập nhật'
-                : 'Tạo phiếu tăng ca'}
+          <Button type="submit" size="sm" disabled={saving || !preview}>
+            {saving ? 'Đang lưu...' : editingItem ? 'Lưu thay đổi' : 'Tạo phiếu tăng ca'}
           </Button>
         </div>
       </form>
@@ -1300,30 +1370,259 @@ function OvertimeFormModal({
   );
 }
 
-function KpiCard({
-  label,
-  value,
-  tone = 'neutral',
+function DeductCompOffModal({
+  open,
+  editingItem,
+  canApproveOt,
+  isAdmin,
+  onClose,
+  onSaved,
 }: {
-  label: string;
-  value: string | number;
-  tone?: 'neutral' | 'emerald' | 'blue' | 'amber' | 'violet';
+  open: boolean;
+  editingItem: OvertimeRecordItem | null;
+  canApproveOt: boolean;
+  isAdmin: boolean;
+  onClose: () => void;
+  onSaved: () => void;
 }) {
-  const cls =
-    tone === 'emerald'
-      ? 'border-emerald-200 bg-emerald-50/90 text-emerald-950'
-      : tone === 'blue'
-        ? 'border-sky-200 bg-sky-50/90 text-sky-950'
-        : tone === 'amber'
-          ? 'border-amber-200 bg-amber-50/90 text-amber-950'
-          : tone === 'violet'
-            ? 'border-violet-200 bg-violet-50/90 text-violet-950'
-            : 'border-zinc-200 bg-white text-zinc-950';
+  const [empSearch, setEmpSearch] = useState('');
+  const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
+  const [workDate, setWorkDate] = useState('2027-01-05');
+  const [hours, setHours] = useState('4');
+  const [reason, setReason] = useState('');
+  const [approveImmediately, setApproveImmediately] = useState(canApproveOt);
+  const [allowNegative, setAllowNegative] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const { data: empList = [] } = useQuery<Employee[]>({
+    queryKey: ['employees-for-overtime'],
+    queryFn: async () =>
+      (await http.get('/employees', { params: { status: 'ACTIVE', limit: 600 } })).data.data.items,
+    enabled: open && !editingItem,
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    if (editingItem) {
+      setWorkDate(editingItem.workDate);
+      setHours(String(editingItem.hours));
+      setReason(editingItem.reason);
+      setSelectedEmpIds([editingItem.employeeId]);
+    } else {
+      setSelectedEmpIds([]);
+      setHours('4');
+      setReason('');
+      setApproveImmediately(canApproveOt);
+      setAllowNegative(false);
+      setEmpSearch('');
+    }
+  }, [open, editingItem, canApproveOt]);
+
+  const filteredEmps = useMemo(() => {
+    const q = empSearch.trim().toLowerCase();
+    if (!q) return empList;
+    return empList.filter(
+      (e) =>
+        e.fullName.toLowerCase().includes(q) ||
+        e.employeeCode.toLowerCase().includes(q) ||
+        (e.department?.code ?? '').toLowerCase().includes(q)
+    );
+  }, [empList, empSearch]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const h = Number(hours);
+    if (!Number.isFinite(h) || h < 0.5 || h > 24) {
+      toast.error('Số giờ trừ phải từ 0.5 đến 24 giờ.');
+      return;
+    }
+    if (reason.trim().length < 3) {
+      toast.error('Vui lòng nhập lý do trừ bù giờ.');
+      return;
+    }
+    if (!editingItem && selectedEmpIds.length === 0) {
+      toast.error('Vui lòng chọn ít nhất 1 nhân sự.');
+      return;
+    }
+    setSaving(true);
+    try {
+      if (editingItem) {
+        await http.patch(`/overtime/${editingItem.id}`, {
+          hours: h,
+          reason: reason.trim(),
+        });
+        toast.success('Đã cập nhật phiếu trừ bù giờ.');
+      } else {
+        await http.post('/overtime/deduct', {
+          employeeIds: selectedEmpIds,
+          workDate,
+          hours: h,
+          reason: reason.trim(),
+          approveImmediately: canApproveOt ? approveImmediately : false,
+          allowNegative: isAdmin ? allowNegative : false,
+        });
+        toast.success('Đã tạo phiếu trừ bù giờ.');
+      }
+      onSaved();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <div className={`rounded-lg border px-3 py-2 shadow-2xs ${cls}`}>
-      <div className="text-[11px] font-medium opacity-75">{label}</div>
-      <div className="mt-0.5 text-base font-bold tabular-nums">{value}</div>
-    </div>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={editingItem ? 'Sửa phiếu trừ bù giờ' : 'Tạo trừ bù giờ'}
+      maxWidth="max-w-xl"
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {!editingItem ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="mb-0">Chọn nhân sự ({selectedEmpIds.length})</Label>
+              <Input
+                className="h-7 w-48 text-xs"
+                placeholder="Tìm tên, mã NV..."
+                value={empSearch}
+                onChange={(e) => setEmpSearch(e.target.value)}
+              />
+            </div>
+            <div className="max-h-44 overflow-auto rounded-lg border border-zinc-200 divide-y divide-zinc-100">
+              {filteredEmps.map((emp) => {
+                const checked = selectedEmpIds.includes(emp.id);
+                const bal = Number((emp as Employee & { compOffBalance?: number }).compOffBalance ?? 0);
+                return (
+                  <label
+                    key={emp.id}
+                    className={cn(
+                      'flex items-center justify-between gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-zinc-50',
+                      checked && 'bg-amber-50/70'
+                    )}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedEmpIds((prev) =>
+                            prev.includes(emp.id)
+                              ? prev.filter((id) => id !== emp.id)
+                              : [...prev, emp.id]
+                          )
+                        }
+                      />
+                      <span className="font-medium text-zinc-900 truncate">{emp.fullName}</span>
+                      <span className="text-[11px] font-mono text-zinc-400">{emp.employeeCode}</span>
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10px] font-semibold text-emerald-700 tabular-nums">
+                        Quỹ: {fmtHours(bal)}h
+                      </span>
+                      <span className="text-[10px] text-zinc-400">{emp.department?.code}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg bg-zinc-50 border border-zinc-200 px-3 py-2 text-xs">
+            <strong>{editingItem.employee.fullName}</strong> ({editingItem.employee.employeeCode}) ·{' '}
+            {editingItem.workDate}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <Label>Ngày trừ bù *</Label>
+            <Input
+              type="date"
+              value={workDate}
+              disabled={Boolean(editingItem)}
+              onChange={(e) => setWorkDate(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label>Số giờ trừ *</Label>
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="number"
+                step="0.5"
+                min="0.5"
+                max="24"
+                value={hours}
+                onChange={(e) => setHours(e.target.value)}
+                className="flex-1"
+              />
+              {[2, 4, 8].map((preset) => (
+                <Button
+                  key={preset}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 px-2 text-xs"
+                  onClick={() => setHours(String(preset))}
+                >
+                  {preset}h
+                </Button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <Label>Lý do trừ bù giờ *</Label>
+          <textarea
+            rows={2}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className="w-full rounded-md border border-zinc-300 px-3 py-2 text-xs"
+            placeholder="VD: Nghỉ bù buổi chiều / Khấu trừ giờ bù..."
+          />
+        </div>
+
+        {!editingItem && (
+          <div className="flex flex-wrap items-center gap-5 text-xs">
+            {canApproveOt && (
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={approveImmediately}
+                  onChange={(e) => setApproveImmediately(e.target.checked)}
+                />
+                <span className="text-zinc-800">Duyệt &amp; trừ quỹ bù giờ ngay</span>
+              </label>
+            )}
+            {isAdmin && (
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowNegative}
+                  onChange={(e) => setAllowNegative(e.target.checked)}
+                />
+                <span className="text-amber-800">Cho phép trừ âm quỹ</span>
+              </label>
+            )}
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
+            Hủy
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            className="bg-amber-600 hover:bg-amber-700"
+            disabled={saving}
+          >
+            {saving ? 'Đang lưu...' : editingItem ? 'Lưu thay đổi' : 'Tạo trừ bù giờ'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }

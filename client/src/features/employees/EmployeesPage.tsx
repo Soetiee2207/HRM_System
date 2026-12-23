@@ -282,14 +282,10 @@ export function EmployeesPage() {
     <div className="flex h-full flex-col overflow-hidden bg-white">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-6 py-3.5 shrink-0">
         <div>
-          <h1 className="text-base font-semibold tracking-tight text-zinc-950">
-            Quản lý Hồ sơ Nhân sự
+          <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
+            <span>Hồ sơ Nhân sự</span>
+            <Badge tone="neutral" className="tabular-nums">{employees.length}</Badge>
           </h1>
-          <p className="text-xs text-zinc-500">
-            {canViewAllDepts
-              ? `Danh sách toàn bộ nhân sự công ty (${employees.length} hồ sơ).`
-              : `Danh sách nhân sự thuộc ${user?.department?.code ?? 'bộ phận của bạn'} (${employees.length} hồ sơ).`}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

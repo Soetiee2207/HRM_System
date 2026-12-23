@@ -312,6 +312,7 @@ export interface OvertimeCell {
 
 export type OvertimeStatus = 'PENDING_HR' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
 export type OvertimeCompensationType = 'COMP_OFF' | 'PAID_OT';
+export type OvertimeEntryType = 'OVERTIME' | 'COMP_OFF_DEDUCT';
 
 export interface OvertimeRecordItem {
   id: string;
@@ -324,6 +325,7 @@ export interface OvertimeRecordItem {
   endTime: string;
   hours: number;
   multiplier: number;
+  entryType: OvertimeEntryType;
   compensationType: OvertimeCompensationType;
   reason: string;
   status: OvertimeStatus;
@@ -510,6 +512,9 @@ export interface OvertimeSummaryRow {
 export interface OvertimeSummaryResponse {
   year: number;
   month: number;
+  startDate?: string;
+  endDate?: string;
+  periodLabel?: string;
   departments: Array<{
     departmentId: string;
     code: string;
@@ -522,6 +527,8 @@ export interface OvertimeSummaryResponse {
       hours30x: number;
       compOffHours: number;
       paidOtHours: number;
+      deductedHours?: number;
+      remainingPeriodHours?: number;
       totalApprovedHours: number;
       pendingHours: number;
       usedCompOffHoursInPeriod: number;
@@ -538,10 +545,68 @@ export interface OvertimeSummaryResponse {
     hours30x: number;
     compOffHours: number;
     paidOtHours: number;
+    deductedHours?: number;
+    remainingPeriodHours?: number;
     totalApprovedHours: number;
     pendingHours: number;
     usedCompOffHoursInPeriod: number;
     remainingCompOffBalance: number;
+  };
+}
+
+export interface OvertimeCalendarCell {
+  overtimeHours: number;
+  compOffHours: number;
+  nbgFromSchedule: boolean;
+  details: string[];
+}
+
+export interface OvertimeCalendarEmployeeRow {
+  employeeId: string;
+  employeeCode: string;
+  caddieNumber?: string | null;
+  fullName: string;
+  position: string;
+  departmentCode: string;
+  compOffBalance: number;
+  cells: Record<string, OvertimeCalendarCell>;
+  totalOvertimeHours: number;
+  totalCompOffHours: number;
+  remainingHours: number;
+}
+
+export interface OvertimeCalendarResponse {
+  period: {
+    year: number;
+    month: number;
+    startDate: string;
+    endDate: string;
+    label: string;
+    days: TimesheetDayInfo[];
+  };
+  lock: {
+    isLocked: boolean;
+    note: string | null;
+    updatedAt: string | null;
+    updatedByName: string | null;
+  };
+  departments: Array<{
+    departmentId: string;
+    code: string;
+    name: string;
+    employeeCount: number;
+    totals: {
+      totalOvertimeHours: number;
+      totalCompOffHours: number;
+      remainingHours: number;
+    };
+    employees: OvertimeCalendarEmployeeRow[];
+  }>;
+  companyTotals: {
+    employeeCount: number;
+    totalOvertimeHours: number;
+    totalCompOffHours: number;
+    remainingHours: number;
   };
 }
 
