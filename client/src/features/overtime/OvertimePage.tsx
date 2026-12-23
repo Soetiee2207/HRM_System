@@ -841,42 +841,42 @@ export function OvertimePage() {
 
             <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
               <div className="overflow-auto max-h-[calc(100vh-235px)]">
-                <table className="w-full border-collapse text-[11px]">
-                  <thead className="sticky top-0 z-20 bg-zinc-50 border-b border-zinc-200 text-zinc-700">
+                <table className="w-full border-separate border-spacing-0 text-[11px]">
+                  <thead className="text-zinc-700">
                     <tr>
-                      <th className="sticky left-0 z-30 bg-zinc-50 border-r border-zinc-200 px-2 py-2 w-9 text-center">
+                      <th className="sticky top-0 left-0 z-30 box-border w-[40px] min-w-[40px] max-w-[40px] bg-zinc-50 border-b border-r border-zinc-200 px-2 py-2 text-center">
                         TT
                       </th>
-                      <th className="sticky left-9 z-30 bg-zinc-50 border-r border-zinc-200 px-2.5 py-2 min-w-[175px] text-left">
+                      <th className="sticky top-0 left-[40px] z-30 box-border w-[180px] min-w-[180px] max-w-[180px] bg-zinc-50 border-b border-r border-zinc-200 px-2.5 py-2 text-left">
                         Họ và tên
                       </th>
-                      <th className="sticky left-[211px] z-30 bg-zinc-50 border-r border-zinc-200 px-2 py-2 w-[72px] text-center">
+                      <th className="sticky top-0 left-[220px] z-30 box-border w-[72px] min-w-[72px] max-w-[72px] bg-zinc-50 border-b border-r border-zinc-200 px-2 py-2 text-center shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                         Mã NV
                       </th>
                       {(calendarData?.period.days ?? []).map((d) => (
                         <th
                           key={d.date}
                           className={cn(
-                            'border-r border-zinc-200 px-1 py-1.5 min-w-[38px] text-center font-semibold',
-                            d.isSunday && 'bg-rose-50/70 text-rose-700'
+                            'sticky top-0 z-20 box-border w-[38px] min-w-[38px] border-b border-r border-zinc-200 px-1 py-1.5 text-center font-semibold',
+                            d.isSunday ? 'bg-rose-50 text-rose-700' : 'bg-zinc-50'
                           )}
                         >
                           <div>{String(d.dayNumber).padStart(2, '0')}</div>
                           <div className="text-[9px] font-normal text-zinc-500">{d.dayLabel}</div>
                         </th>
                       ))}
-                      <th className="sticky right-[144px] z-30 bg-emerald-50 border-l border-r border-zinc-200 px-2 py-2 w-[72px] text-center text-emerald-900">
+                      <th className="sticky top-0 right-[144px] z-30 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-50 border-b border-l border-r border-zinc-200 px-1.5 py-2 text-center text-emerald-900 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                         Tổng giờ TC
                       </th>
-                      <th className="sticky right-[72px] z-30 bg-amber-50 border-r border-zinc-200 px-2 py-2 w-[72px] text-center text-amber-900">
+                      <th className="sticky top-0 right-[72px] z-30 box-border w-[72px] min-w-[72px] max-w-[72px] bg-amber-50 border-b border-r border-zinc-200 px-1.5 py-2 text-center text-amber-900">
                         Tổng giờ bù
                       </th>
-                      <th className="sticky right-0 z-30 bg-zinc-100 px-2 py-2 w-[72px] text-center text-zinc-900">
+                      <th className="sticky top-0 right-0 z-30 box-border w-[72px] min-w-[72px] max-w-[72px] bg-zinc-100 border-b border-zinc-200 px-1.5 py-2 text-center text-zinc-900">
                         Tổng giờ còn
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-200">
+                  <tbody>
                     {isLoadingCalendar && !calendarData ? (
                       <tr>
                         <td colSpan={40} className="py-12 text-center text-zinc-500">
@@ -896,24 +896,26 @@ export function OvertimePage() {
                           const dayCount = calendarData.period.days.length;
                           return calendarData.departments.map((dept) => (
                             <Fragment key={dept.departmentId}>
-                              <tr className="bg-emerald-100/75">
+                              <tr>
                                 <td
                                   colSpan={3 + dayCount + 3}
-                                  className="sticky left-0 px-3 py-1.5 font-semibold text-emerald-950"
+                                  className="bg-emerald-100 border-b border-emerald-200 px-3 py-1.5 font-semibold text-emerald-950"
                                 >
-                                  {dept.code} — {dept.name} ({dept.employeeCount} nhân sự)
+                                  <span className="sticky left-3 inline-block whitespace-nowrap">
+                                    {dept.code} — {dept.name} ({dept.employeeCount} nhân sự)
+                                  </span>
                                 </td>
                               </tr>
                               {dept.employees.map((emp) => {
                                 sttCounter += 1;
                                 const rowStt = sttCounter;
                                 return (
-                                  <tr key={emp.employeeId} className="hover:bg-zinc-50/80">
-                                    <td className="sticky left-0 z-10 bg-white border-r border-zinc-200 px-2 py-1.5 text-center text-zinc-500 tabular-nums">
+                                  <tr key={emp.employeeId} className="group">
+                                    <td className="sticky left-0 z-10 box-border w-[40px] min-w-[40px] max-w-[40px] bg-white group-hover:bg-zinc-50 border-b border-r border-zinc-200 px-2 py-1.5 text-center text-zinc-500 tabular-nums">
                                       {rowStt}
                                     </td>
-                                    <td className="sticky left-9 z-10 bg-white border-r border-zinc-200 px-2.5 py-1.5">
-                                      <div className="font-medium text-zinc-900 truncate max-w-[165px]">
+                                    <td className="sticky left-[40px] z-10 box-border w-[180px] min-w-[180px] max-w-[180px] bg-white group-hover:bg-zinc-50 border-b border-r border-zinc-200 px-2.5 py-1.5">
+                                      <div className="font-medium text-zinc-900 truncate">
                                         {emp.fullName}
                                         {emp.caddieNumber && (
                                           <span className="ml-1 text-[10px] font-semibold text-emerald-700">
@@ -922,7 +924,7 @@ export function OvertimePage() {
                                         )}
                                       </div>
                                     </td>
-                                    <td className="sticky left-[211px] z-10 bg-white border-r border-zinc-200 px-2 py-1.5 text-center font-mono text-[10px] text-zinc-600">
+                                    <td className="sticky left-[220px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-white group-hover:bg-zinc-50 border-b border-r border-zinc-200 px-2 py-1.5 text-center font-mono text-[10px] text-zinc-600 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                                       {emp.employeeCode}
                                     </td>
                                     {calendarData.period.days.map((d) => {
@@ -935,16 +937,16 @@ export function OvertimePage() {
                                           key={d.date}
                                           title={cell?.details.join('\n') || ''}
                                           className={cn(
-                                            'border-r border-zinc-200 px-0.5 py-1 text-center tabular-nums leading-tight select-none',
+                                            'box-border w-[38px] min-w-[38px] border-b border-r border-zinc-200 px-0.5 py-1 text-center tabular-nums leading-tight select-none',
                                             hasOt && hasComp
-                                              ? 'bg-amber-100/90 font-semibold'
+                                              ? 'bg-amber-100 font-semibold'
                                               : hasOt
-                                                ? 'bg-emerald-100/90 text-emerald-900 font-semibold'
+                                                ? 'bg-emerald-100 text-emerald-900 font-semibold'
                                                 : hasComp || hasNbg
-                                                  ? 'bg-amber-100/90 text-amber-900 font-semibold'
+                                                  ? 'bg-amber-100 text-amber-900 font-semibold'
                                                   : d.isSunday
-                                                    ? 'bg-rose-50/40'
-                                                    : 'bg-white'
+                                                    ? 'bg-rose-50'
+                                                    : 'bg-white group-hover:bg-zinc-50'
                                           )}
                                         >
                                           {hasOt && (
@@ -962,15 +964,15 @@ export function OvertimePage() {
                                         </td>
                                       );
                                     })}
-                                    <td className="sticky right-[144px] z-10 bg-emerald-50/70 border-l border-r border-zinc-200 px-2 py-1.5 text-center font-semibold text-emerald-800 tabular-nums">
+                                    <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-50 border-b border-l border-r border-zinc-200 px-1.5 py-1.5 text-center font-semibold text-emerald-800 tabular-nums shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                                       {emp.totalOvertimeHours > 0 ? fmtHours(emp.totalOvertimeHours) : '0'}
                                     </td>
-                                    <td className="sticky right-[72px] z-10 bg-amber-50/70 border-r border-zinc-200 px-2 py-1.5 text-center font-semibold text-amber-800 tabular-nums">
+                                    <td className="sticky right-[72px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-amber-50 border-b border-r border-zinc-200 px-1.5 py-1.5 text-center font-semibold text-amber-800 tabular-nums">
                                       {emp.totalCompOffHours > 0 ? fmtHours(emp.totalCompOffHours) : '0'}
                                     </td>
                                     <td
                                       className={cn(
-                                        'sticky right-0 z-10 bg-zinc-50 px-2 py-1.5 text-center font-bold tabular-nums',
+                                        'sticky right-0 z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-zinc-50 border-b border-zinc-200 px-1.5 py-1.5 text-center font-bold tabular-nums',
                                         emp.remainingHours > 0
                                           ? 'text-emerald-800'
                                           : emp.remainingHours < 0
@@ -983,22 +985,26 @@ export function OvertimePage() {
                                   </tr>
                                 );
                               })}
-                              <tr className="bg-emerald-50 font-bold border-b-2 border-emerald-200">
+                              <tr className="font-bold">
                                 <td
-                                  colSpan={3 + dayCount}
-                                  className="sticky left-0 bg-emerald-50 border-r border-zinc-200 px-3 py-1.5 text-right text-emerald-950"
+                                  colSpan={3}
+                                  className="sticky left-0 z-10 box-border w-[292px] min-w-[292px] max-w-[292px] bg-emerald-50 border-b-2 border-r border-emerald-200 px-3 py-1.5 text-left text-emerald-950 whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]"
                                 >
                                   Tổng phòng {dept.code} ({dept.employeeCount} người)
                                 </td>
-                                <td className="sticky right-[144px] z-10 bg-emerald-100 border-l border-r border-zinc-200 px-2 py-1.5 text-center text-emerald-950 tabular-nums">
+                                <td
+                                  colSpan={dayCount}
+                                  className="bg-emerald-50 border-b-2 border-emerald-200"
+                                />
+                                <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-100 border-b-2 border-l border-r border-emerald-200 px-1.5 py-1.5 text-center text-emerald-950 tabular-nums shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                                   {fmtHours(dept.totals.totalOvertimeHours)}
                                 </td>
-                                <td className="sticky right-[72px] z-10 bg-amber-100 border-r border-zinc-200 px-2 py-1.5 text-center text-amber-950 tabular-nums">
+                                <td className="sticky right-[72px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-amber-100 border-b-2 border-r border-emerald-200 px-1.5 py-1.5 text-center text-amber-950 tabular-nums">
                                   {fmtHours(dept.totals.totalCompOffHours)}
                                 </td>
                                 <td
                                   className={cn(
-                                    'sticky right-0 z-10 bg-zinc-200 px-2 py-1.5 text-center tabular-nums',
+                                    'sticky right-0 z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-zinc-200 border-b-2 border-emerald-200 px-1.5 py-1.5 text-center tabular-nums',
                                     dept.totals.remainingHours > 0
                                       ? 'text-emerald-950'
                                       : dept.totals.remainingHours < 0
@@ -1012,20 +1018,24 @@ export function OvertimePage() {
                             </Fragment>
                           ));
                         })()}
-                        <tr className="bg-emerald-900 text-white font-bold">
+                        <tr className="text-white font-bold">
                           <td
-                            colSpan={3 + calendarData.period.days.length}
-                            className="sticky left-0 bg-emerald-900 border-r border-emerald-800 px-3 py-2 text-right"
+                            colSpan={3}
+                            className="sticky left-0 z-10 box-border w-[292px] min-w-[292px] max-w-[292px] bg-emerald-900 border-r border-emerald-800 px-3 py-2 text-left whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.18)]"
                           >
-                            TỔNG TOÀN CÔNG TY ({calendarData.companyTotals.employeeCount} nhân sự)
+                            TỔNG TOÀN CÔNG TY ({calendarData.companyTotals.employeeCount} NV)
                           </td>
-                          <td className="sticky right-[144px] z-10 bg-emerald-900 border-l border-r border-emerald-800 px-2 py-2 text-center tabular-nums">
+                          <td
+                            colSpan={calendarData.period.days.length}
+                            className="bg-emerald-900"
+                          />
+                          <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-900 border-l border-r border-emerald-800 px-1.5 py-2 text-center tabular-nums shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.18)]">
                             {fmtHours(calendarData.companyTotals.totalOvertimeHours)}
                           </td>
-                          <td className="sticky right-[72px] z-10 bg-emerald-900 border-r border-emerald-800 px-2 py-2 text-center tabular-nums">
+                          <td className="sticky right-[72px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-900 border-r border-emerald-800 px-1.5 py-2 text-center tabular-nums">
                             {fmtHours(calendarData.companyTotals.totalCompOffHours)}
                           </td>
-                          <td className="sticky right-0 z-10 bg-emerald-950 px-2 py-2 text-center tabular-nums">
+                          <td className="sticky right-0 z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-950 px-1.5 py-2 text-center tabular-nums">
                             {fmtHours(calendarData.companyTotals.remainingHours)}
                           </td>
                         </tr>
