@@ -8,11 +8,13 @@ import { useAuth } from '@/stores/auth.context';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { PwaInstallBanner } from '@/components/layout/PwaInstallBanner';
 import { Button, Input, Label, Modal } from '@/components/ui/primitives';
+import { useRealtimeSync } from '@/hooks/useRealtimeSync';
 import { cn } from '@/lib/utils';
 
 export function CaddieShell() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  useRealtimeSync(Boolean(user && user.role === 'CADDIE'));
 
   const [pinOpen, setPinOpen] = useState(false);
   const [currentPin, setCurrentPin] = useState('');

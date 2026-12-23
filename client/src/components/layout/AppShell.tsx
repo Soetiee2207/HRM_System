@@ -32,6 +32,7 @@ import { hasPermission } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
 import { PwaInstallBanner } from '@/components/layout/PwaInstallBanner';
+import { useRealtimeSync } from '@/hooks/useRealtimeSync';
 
 export function AppShell() {
   const { user, logout, isDefaultPassword, clearDefaultPasswordNotice } = useAuth();
@@ -70,6 +71,8 @@ export function AppShell() {
     hasPermission(user, 'notifications.view_hr') ||
     hasPermission(user, 'leave_requests.approve_all_depts');
 
+  const { status: realtimeStatus, lastSyncedAt, syncNow } = useRealtimeSync(Boolean(user));
+
   const { data: leaveBadgeData } = useQuery<{ pendingForMeCount: number }>({
     queryKey: ['leave-requests-badge', user?.id],
     queryFn: async () => {
@@ -78,7 +81,7 @@ export function AppShell() {
     },
     enabled: Boolean(user) && canApproveLeave,
     staleTime: 30 * 1000,
-    refetchInterval: 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
   });
 
   const { data: hrNotifBadgeData } = useQuery<{ unreadCount: number }>({
@@ -91,7 +94,7 @@ export function AppShell() {
     },
     enabled: Boolean(user) && canSeeHrNotifications,
     staleTime: 30 * 1000,
-    refetchInterval: 45 * 1000,
+    refetchInterval: 5 * 60 * 1000,
   });
 
   const { data: overtimeBadgeData } = useQuery<{ pendingForMeCount: number }>({
@@ -102,7 +105,7 @@ export function AppShell() {
     },
     enabled: Boolean(user) && canApproveOvertime,
     staleTime: 30 * 1000,
-    refetchInterval: 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
   });
 
   const pendingBadgeCount = canApproveLeave ? (leaveBadgeData?.pendingForMeCount ?? 0) : 0;
@@ -245,6 +248,48 @@ export function AppShell() {
         </nav>
 
         <div className="app-sidebar-divider border-t border-emerald-800/80 p-2.5">
+          <button
+            type="button"
+            onClick={() => void syncNow()}
+            title={
+              lastSyncedAt
+                ? `Đồng bộ trực tiếp gần nhất lúc ${lastSyncedAt.toLocaleTimeString('vi-VN')} (bấm để kiểm tra ngay)`
+                : 'Đang kết nối đồng bộ trực tiếp'
+            }
+            className={cn(
+              'mb-2 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors cursor-pointer hover:bg-emerald-800/50',
+              collapsed ? 'justify-center px-0' : 'justify-between'
+            )}
+          >
+            <span className="flex items-center gap-1.5 truncate text-emerald-200/85">
+              <span
+                className={cn(
+                  'h-2 w-2 rounded-full shrink-0',
+                  realtimeStatus === 'live' && 'bg-emerald-400 animate-pulse',
+                  realtimeStatus === 'syncing' && 'bg-amber-400 animate-ping',
+                  realtimeStatus === 'offline' && 'bg-rose-500'
+                )}
+              />
+              {!collapsed && (
+                <span className="truncate">
+                  {realtimeStatus === 'live'
+                    ? 'Đồng bộ trực tiếp'
+                    : realtimeStatus === 'syncing'
+                      ? 'Đang cập nhật...'
+                      : 'Mất kết nối mạng'}
+                </span>
+              )}
+            </span>
+            {!collapsed && lastSyncedAt && realtimeStatus !== 'offline' && (
+              <span className="text-[10px] text-emerald-300/65 tabular-nums">
+                {lastSyncedAt.toLocaleTimeString('vi-VN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })}
+              </span>
+            )}
+          </button>
           {canSeeHrNotifications && !collapsed && (
             <button
               type="button"

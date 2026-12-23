@@ -580,3 +580,13 @@ model ZaloInboxEvent {
   @@index([outcome])
   @@map("zalo_inbox_events")
 }
+
+model RealtimeRevision {
+  topic       String   @id @db.VarChar(50)
+  version     Int      @default(1)
+  lastActorId String?  @map("last_actor_id") @db.Uuid
+  lastSummary String?  @map("last_summary") @db.VarChar(200)
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("realtime_revisions")
+}

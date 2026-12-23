@@ -1,4 +1,5 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import { broadcastRealtimeTopics, resolveTopicsForRequestUrl } from '@/lib/realtime';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api/v1';
 
@@ -34,7 +35,13 @@ function shouldRetryColdStart(err: AxiosError): boolean {
 }
 
 http.interceptors.response.use(
-  (res) => res,
+  (res) => {
+    const topics = resolveTopicsForRequestUrl(res.config?.method, res.config?.url);
+    if (topics.length > 0) {
+      broadcastRealtimeTopics(topics);
+    }
+    return res;
+  },
   async (err: AxiosError) => {
     if (shouldRetryColdStart(err)) {
       const cfg = err.config as RetryableConfig;

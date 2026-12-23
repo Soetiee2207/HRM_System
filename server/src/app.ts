@@ -25,6 +25,8 @@ import { caddieRouter } from './modules/caddie/caddie.routes';
 import { timesheetsRouter } from './modules/timesheets/timesheets.routes';
 import { systemLogsRouter } from './modules/system-logs/system-logs.routes';
 import { zaloBotRouter, zaloWebhookRouter } from './modules/zalo-bot/zalo-bot.routes';
+import { realtimeRouter } from './modules/realtime/realtime.routes';
+import { realtimeAutoBumpMiddleware } from './modules/realtime/realtime.middleware';
 
 export function createApp() {
   const app = express();
@@ -46,6 +48,7 @@ export function createApp() {
   app.use(cookieParser());
   app.use(express.json({ limit: '2mb' }));
   app.use(morgan(env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+  app.use(realtimeAutoBumpMiddleware);
 
   app.get('/api/v1/health', async (req, res) => {
     const checkDb = req.query.db === '1' || req.query.db === 'true';
@@ -85,6 +88,7 @@ export function createApp() {
   app.use('/api/v1/system-logs', systemLogsRouter);
   app.use('/api/v1/zalo-bot', zaloBotRouter);
   app.use('/api/v1/integrations/zalo/webhook', zaloWebhookRouter);
+  app.use('/api/v1/realtime', realtimeRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({

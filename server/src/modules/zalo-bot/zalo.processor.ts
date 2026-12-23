@@ -21,6 +21,7 @@ import {
   mergeReplyTemplates,
   renderReplyTemplate,
 } from './zalo.templates';
+import { bumpRealtimeTopics } from '../realtime/realtime.service';
 import type { ZaloWebhookEvent } from './zalo.client';
 
 function formatNowVN(): string {
@@ -307,6 +308,31 @@ export async function processZaloIncomingMessage(
         replySent: false,
       },
     });
+
+    const isLeaveChange =
+      finalOutcome === 'LEAVE_RECORDED' ||
+      finalOutcome === 'LEAVE_CANCELLED' ||
+      finalOutcome === 'LEAVE_AMENDED';
+    if (isLeaveChange) {
+      const actionLabel =
+        finalOutcome === 'LEAVE_RECORDED'
+          ? 'báo nghỉ'
+          : finalOutcome === 'LEAVE_CANCELLED'
+            ? 'hủy lịch nghỉ'
+            : 'đổi ngày nghỉ';
+      await bumpRealtimeTopics(
+        ['schedules', 'leave_ledger', 'leave_requests', 'timesheets', 'notifications', 'zalo_bot'],
+        {
+          actorId: null,
+          summary: `Zalo Bot: ${params.zaloDisplayName || 'Quản lý'} vừa ${actionLabel} (${rawText.slice(0, 60)})`,
+        }
+      );
+    } else {
+      await bumpRealtimeTopics(['zalo_bot'], {
+        actorId: null,
+        summary: null,
+      });
+    }
   }
 
   return {
