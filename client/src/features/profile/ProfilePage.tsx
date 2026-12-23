@@ -25,6 +25,7 @@ import type {
   UserProfileResponse,
 } from '@/types';
 import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
+import { WebPushSettingsCard } from '@/components/profile/WebPushSettingsCard';
 
 const ROLE_LABELS: Record<Role, { label: string; tone: 'warning' | 'success' | 'info' | 'neutral' }> = {
   ADMIN: { label: 'Admin toàn hệ thống', tone: 'warning' },
@@ -396,6 +397,9 @@ export function ProfilePage() {
               </div>
             </div>
           </section>
+
+          {/* Block 1.6: Web Push Notifications */}
+          <WebPushSettingsCard />
 
           {/* Block 2: Linked Employee Record */}
           <section className="rounded-xl border border-zinc-200 bg-white shadow-2xs overflow-hidden">

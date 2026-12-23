@@ -14,6 +14,7 @@ import {
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { createHrNotification } from '../../utils/hrNotification.util';
+import { dispatchPushForNotification } from '../push/push.service';
 import { recordSystemLog } from '../../utils/systemLog.util';
 import { formatDMY, formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
 import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
@@ -1184,12 +1185,14 @@ router.post(
           const isDeduct = rec.entryType === 'COMP_OFF_DEDUCT';
           await createHrNotification({
             db: tx,
+            skipPush: true,
             category: 'OVERTIME',
             eventType: 'OVERTIME_APPROVED_BY_MANAGER',
             referenceType: 'OvertimeRecord',
             referenceId: rec.id,
             departmentId: rec.departmentId,
             departmentCode: rec.department.code,
+            actorId: req.user!.id,
             actorName: req.user!.nickname || req.user!.fullName,
             employeeName: rec.employee.fullName,
             employeeCode: rec.employee.employeeCode,
@@ -1201,6 +1204,16 @@ router.post(
         }
       }
     });
+
+    if (isDeptMgr && records.length > 0) {
+      await dispatchPushForNotification({
+        category: 'OVERTIME',
+        departmentId: records[0].departmentId,
+        actorId: req.user!.id,
+        title: `${req.user!.nickname || req.user!.fullName} đã duyệt hàng loạt ${records.length} phiếu tăng ca/trừ bù`,
+        message: `Tổng cộng ${totalHoursApproved}h.`,
+      });
+    }
 
     await recordSystemLog({
       req,
@@ -1377,12 +1390,14 @@ router.post(
         if (autoApprove && isDeptMgr) {
           await createHrNotification({
             db: tx,
+            skipPush: true,
             category: 'OVERTIME',
             eventType: 'OVERTIME_APPROVED_BY_MANAGER',
             referenceType: 'OvertimeRecord',
             referenceId: created.id,
             departmentId: emp.departmentId,
             departmentCode: emp.department.code,
+            actorId: req.user!.id,
             actorName: req.user!.nickname || req.user!.fullName,
             employeeName: emp.fullName,
             employeeCode: emp.employeeCode,
@@ -1397,6 +1412,16 @@ router.post(
       }
       return results;
     });
+
+    if (autoApprove && isDeptMgr && createdRecords.length > 0) {
+      await dispatchPushForNotification({
+        category: 'OVERTIME',
+        departmentId: createdRecords[0].departmentId,
+        actorId: req.user!.id,
+        title: `${req.user!.nickname || req.user!.fullName} đã duyệt tăng ca ${hours}h (${createdRecords.length} NV)`,
+        message: `Ngày ${body.workDate} (${body.startTime}–${body.endTime}) · ${body.reason.trim()}`,
+      });
+    }
 
     await recordSystemLog({
       req,
@@ -1506,12 +1531,14 @@ router.post(
         if (autoApprove && isDeptMgr) {
           await createHrNotification({
             db: tx,
+            skipPush: true,
             category: 'OVERTIME',
             eventType: 'OVERTIME_APPROVED_BY_MANAGER',
             referenceType: 'OvertimeRecord',
             referenceId: created.id,
             departmentId: emp.departmentId,
             departmentCode: emp.department.code,
+            actorId: req.user!.id,
             actorName: req.user!.nickname || req.user!.fullName,
             employeeName: emp.fullName,
             employeeCode: emp.employeeCode,
@@ -1526,6 +1553,16 @@ router.post(
       }
       return results;
     });
+
+    if (autoApprove && isDeptMgr && createdRecords.length > 0) {
+      await dispatchPushForNotification({
+        category: 'OVERTIME',
+        departmentId: createdRecords[0].departmentId,
+        actorId: req.user!.id,
+        title: `${req.user!.nickname || req.user!.fullName} đã trừ bù ${hours}h (${createdRecords.length} NV)`,
+        message: `Ngày ${body.workDate} · ${body.reason.trim()}`,
+      });
+    }
 
     await recordSystemLog({
       req,
@@ -1732,12 +1769,14 @@ router.patch(
       if (isDeptMgr) {
         await createHrNotification({
           db: tx,
+          skipPush: true,
           category: 'OVERTIME',
           eventType: 'OVERTIME_APPROVED_BY_MANAGER',
           referenceType: 'OvertimeRecord',
           referenceId: rec.id,
           departmentId: existing.departmentId,
           departmentCode: existing.department.code,
+          actorId: req.user!.id,
           actorName: req.user!.nickname || req.user!.fullName,
           employeeName: existing.employee.fullName,
           employeeCode: existing.employee.employeeCode,
@@ -1750,6 +1789,17 @@ router.patch(
 
       return rec;
     });
+
+    if (isDeptMgr) {
+      await dispatchPushForNotification({
+        notificationId: updated.id,
+        category: 'OVERTIME',
+        departmentId: existing.departmentId,
+        actorId: req.user!.id,
+        title: `${existing.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
+        message: `Ngày ${formatYMD(existing.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
+      });
+    }
 
     await recordSystemLog({
       req,

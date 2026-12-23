@@ -13,6 +13,7 @@ import {
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { createHrNotification } from '../../utils/hrNotification.util';
+import { dispatchPushForNotification } from '../push/push.service';
 import {
   evaluateShift,
   normalizeShiftCode,
@@ -779,12 +780,14 @@ router.post(
 
         await createHrNotification({
           db: tx,
+          skipPush: true,
           category: 'LEAVE',
           eventType: 'LEAVE_APPROVED_BY_MANAGER',
           referenceType: 'LeaveRequest',
           referenceId: leave.id,
           departmentId: employee.departmentId,
           departmentCode: employee.department.code,
+          actorId: req.user!.id,
           actorName: req.user!.nickname || req.user!.fullName,
           employeeName: employee.fullName,
           employeeCode: employee.employeeCode,
@@ -796,6 +799,15 @@ router.post(
         });
 
         return leave;
+      });
+
+      await dispatchPushForNotification({
+        notificationId: created.id,
+        category: 'LEAVE',
+        departmentId: employee.departmentId,
+        actorId: req.user!.id,
+        title: `${employee.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt nghỉ ${created.requestedShiftCode} cho ${employee.fullName}`,
+        message: `Ngày ${body.workDate} · Mã ${created.requestedShiftCode} · Lý do: ${finalCellNote}.`,
       });
 
       await recordSystemLog({
@@ -840,6 +852,7 @@ router.post(
       referenceId: created.id,
       departmentId: employee.departmentId,
       departmentCode: employee.department.code,
+      actorId: req.user!.id,
       actorName: actorLabel,
       employeeName: employee.fullName,
       employeeCode: employee.employeeCode,
@@ -1046,12 +1059,14 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
 
     await createHrNotification({
       db: tx,
+      skipPush: true,
       category: 'LEAVE',
       eventType: 'LEAVE_APPROVED_BY_MANAGER',
       referenceType: 'LeaveRequest',
       referenceId: leaveUpdated.id,
       departmentId: existing.departmentId,
       departmentCode: existing.employee.department.code,
+      actorId: req.user!.id,
       actorName: req.user!.nickname || req.user!.fullName,
       employeeName: existing.employee.fullName,
       employeeCode: existing.employee.employeeCode,
@@ -1063,6 +1078,15 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
     });
 
     return leaveUpdated;
+  });
+
+  await dispatchPushForNotification({
+    notificationId: updated.id,
+    category: 'LEAVE',
+    departmentId: existing.departmentId,
+    actorId: req.user!.id,
+    title: `${existing.employee.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt nghỉ ${evaluated.normalizedCode} cho ${existing.employee.fullName}`,
+    message: `Ngày ${workDateYMD} · Mã ${evaluated.normalizedCode} · Lý do: ${finalNote}.`,
   });
 
   await recordSystemLog({
@@ -1263,25 +1287,38 @@ router.post(
             changedById: req.user!.id,
           },
         });
-        await createHrNotification({
-          db: tx,
-          category: 'LEAVE',
-          eventType: 'LEAVE_APPROVED_BY_MANAGER',
-          referenceType: 'LeaveRequest',
-          referenceId: existing.id,
-          departmentId: existing.departmentId,
-          departmentCode: existing.employee.department.code,
-          actorName: actorLabel,
-          employeeName: existing.employee.fullName,
-          employeeCode: existing.employee.employeeCode,
-          workDate: existing.workDate,
-          shiftCode: evaluated.normalizedCode,
-          oldShiftCode: prevSchedule?.shiftCode ?? null,
-          title: `${existing.employee.department.code}: ${actorLabel} đã duyệt nghỉ ${evaluated.normalizedCode} cho ${existing.employee.fullName}`,
-          message: `Ngày ${workDateYMD} · Mã ${evaluated.normalizedCode} · Lý do: ${finalNote}.`,
-        });
+      await createHrNotification({
+        db: tx,
+        skipPush: true,
+        category: 'LEAVE',
+        eventType: 'LEAVE_APPROVED_BY_MANAGER',
+        referenceType: 'LeaveRequest',
+        referenceId: existing.id,
+        departmentId: existing.departmentId,
+        departmentCode: existing.employee.department.code,
+        actorId: req.user!.id,
+        actorName: actorLabel,
+        employeeName: existing.employee.fullName,
+        employeeCode: existing.employee.employeeCode,
+        workDate: existing.workDate,
+        shiftCode: evaluated.normalizedCode,
+        oldShiftCode: prevSchedule?.shiftCode ?? null,
+        title: `${existing.employee.department.code}: ${actorLabel} đã duyệt nghỉ ${evaluated.normalizedCode} cho ${existing.employee.fullName}`,
+        message: `Ngày ${workDateYMD} · Mã ${evaluated.normalizedCode} · Lý do: ${finalNote}.`,
       });
-      approvedCount += 1;
+    });
+    approvedCount += 1;
+    }
+
+    if (approvedCount > 0) {
+      const sampleDeptId = canApproveAll ? null : req.user!.departmentId;
+      await dispatchPushForNotification({
+        category: 'LEAVE',
+        departmentId: sampleDeptId,
+        actorId: req.user!.id,
+        title: `${actorLabel} đã duyệt hàng loạt ${approvedCount} đơn nghỉ phép`,
+        message: `Mở trang Duyệt & Thông báo Lịch làm việc để xem chi tiết.`,
+      });
     }
 
     await recordSystemLog({
@@ -1368,6 +1405,7 @@ router.patch(
       referenceId: updated.id,
       departmentId: existing.departmentId,
       departmentCode: updated.department.code,
+      actorId: req.user!.id,
       actorName: rejectActor,
       employeeName: existing.employee.fullName,
       employeeCode: existing.employee.employeeCode,
@@ -1431,6 +1469,7 @@ router.patch(
       referenceId: updated.id,
       departmentId: existing.departmentId,
       departmentCode: updated.department.code,
+      actorId: req.user!.id,
       actorName: cancelActor,
       employeeName: existing.employee.fullName,
       employeeCode: existing.employee.employeeCode,

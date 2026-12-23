@@ -28,6 +28,9 @@ const envSchema = z.object({
   GDRIVE_CLIENT_SECRET: z.string().optional(),
   GDRIVE_REFRESH_TOKEN: z.string().optional(),
   GDRIVE_SERVICE_ACCOUNT_JSON: z.string().optional(),
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
+  VAPID_SUBJECT: z.string().optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

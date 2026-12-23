@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma } from '../config/db';
 import { parseYMD } from './week2027.util';
+import { dispatchPushForNotification } from '../modules/push/push.service';
 
 type DbLike = Prisma.TransactionClient | PrismaClient;
 
@@ -34,6 +35,7 @@ export interface CreateHrNotificationInput {
   referenceId: string;
   departmentId?: string | null;
   departmentCode?: string | null;
+  actorId?: string | null;
   actorName: string;
   employeeName: string;
   employeeCode?: string | null;
@@ -42,6 +44,7 @@ export interface CreateHrNotificationInput {
   oldShiftCode?: string | null;
   title: string;
   message: string;
+  skipPush?: boolean;
 }
 
 export function inferNotificationCategory(input: {
@@ -75,7 +78,7 @@ export async function createHrNotification(input: CreateHrNotificationInput): Pr
   const workDateObj = normalizeWorkDate(input.workDate);
 
   try {
-    await client.hrNotification.create({
+    const created = await client.hrNotification.create({
       data: {
         category,
         eventType: input.eventType,
@@ -93,6 +96,17 @@ export async function createHrNotification(input: CreateHrNotificationInput): Pr
         message: input.message,
       },
     });
+
+    if (!input.skipPush && !input.db) {
+      await dispatchPushForNotification({
+        notificationId: created.id,
+        category,
+        departmentId: input.departmentId ?? null,
+        actorId: input.actorId ?? null,
+        title: input.title,
+        message: input.message,
+      });
+    }
   } catch (err) {
     console.error('[HrNotification] Failed to create notification:', err);
   }

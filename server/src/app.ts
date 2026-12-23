@@ -27,6 +27,7 @@ import { systemLogsRouter } from './modules/system-logs/system-logs.routes';
 import { zaloBotRouter, zaloWebhookRouter } from './modules/zalo-bot/zalo-bot.routes';
 import { realtimeRouter } from './modules/realtime/realtime.routes';
 import { realtimeAutoBumpMiddleware } from './modules/realtime/realtime.middleware';
+import { pushRouter } from './modules/push/push.routes';
 
 export function createApp() {
   const app = express();
@@ -89,6 +90,7 @@ export function createApp() {
   app.use('/api/v1/zalo-bot', zaloBotRouter);
   app.use('/api/v1/integrations/zalo/webhook', zaloWebhookRouter);
   app.use('/api/v1/realtime', realtimeRouter);
+  app.use('/api/v1/push', pushRouter);
 
   app.use('/api', (_req, res) => {
     res.status(404).json({

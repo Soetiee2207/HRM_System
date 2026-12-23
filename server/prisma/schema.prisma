@@ -173,6 +173,7 @@ model User {
   updatedOvertimeLocks   OvertimePeriodLock[]        @relation("OvertimeLockUpdatedBy")
   hrNotificationsRead    HrNotification[]            @relation("HrNotificationReadBy")
   systemLogs             SystemLog[]                 @relation("SystemLogActor")
+  pushSubscriptions      PushSubscription[]
 
   @@index([departmentId])
   @@map("users")
@@ -618,4 +619,26 @@ model RealtimeRevision {
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   @@map("realtime_revisions")
+}
+
+model PushSubscription {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  endpoint        String    @unique @db.Text
+  p256dh          String    @db.VarChar(255)
+  auth            String    @db.VarChar(255)
+  userAgent       String?   @map("user_agent") @db.VarChar(255)
+  deviceLabel     String?   @map("device_label") @db.VarChar(120)
+  notifyLeave     Boolean   @default(true) @map("notify_leave")
+  notifyWorkShift Boolean   @default(true) @map("notify_work_shift")
+  notifyOvertime  Boolean   @default(true) @map("notify_overtime")
+  isActive        Boolean   @default(true) @map("is_active")
+  lastUsedAt      DateTime? @map("last_used_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+  @@map("push_subscriptions")
 }

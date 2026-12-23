@@ -9,6 +9,7 @@ import {
 import {
   ArrowRight,
   Ban,
+  BellRing,
   CalendarCheck2,
   CalendarOff,
   CheckCheck,
@@ -37,6 +38,12 @@ import type {
   LeaveRequestStatus,
 } from '@/types';
 import { OFF_CODE_LABELS } from '@/lib/shiftFormula';
+import {
+  getCurrentPushState,
+  subscribeWebPush,
+  type PushConfigResponse,
+  type WebPushState,
+} from '@/lib/webPush';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
@@ -259,6 +266,41 @@ export function LeaveApprovalsPage() {
   const [busyLeaveId, setBusyLeaveId] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<LeaveRequestItem | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [pushState, setPushState] = useState<WebPushState>('unsupported');
+  const [busyPush, setBusyPush] = useState(false);
+
+  const { data: pushConfig } = useQuery<PushConfigResponse>({
+    queryKey: ['push-config'],
+    queryFn: async () => {
+      const res = await http.get('/push/config');
+      return res.data.data;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  useEffect(() => {
+    void getCurrentPushState().then((res) => setPushState(res.state));
+  }, []);
+
+  const handleQuickEnablePush = async () => {
+    if (!pushConfig?.configured || !pushConfig.publicKey) {
+      toast.info('Máy chủ chưa cấu hình khóa VAPID cho thông báo đẩy.');
+      return;
+    }
+    setBusyPush(true);
+    try {
+      await subscribeWebPush(pushConfig.publicKey);
+      setPushState('subscribed');
+      void queryClient.invalidateQueries({ queryKey: ['push-subscriptions'] });
+      toast.success('Đã bật thông báo đẩy trên thiết bị này!');
+    } catch (err) {
+      const latest = await getCurrentPushState();
+      setPushState(latest.state);
+      toast.error(err instanceof Error ? err.message : getApiErrorMessage(err));
+    } finally {
+      setBusyPush(false);
+    }
+  };
 
   useEffect(() => {
     const parsed = parseMainTab(searchParams.get('tab'));
@@ -733,15 +775,44 @@ export function LeaveApprovalsPage() {
           )}
         </div>
 
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={invalidateAll}
-          className="h-8 gap-1.5 text-xs"
-        >
-          <RefreshCw className={cn('h-3.5 w-3.5', isFetchingAny && 'animate-spin')} />
-          <span>Làm mới</span>
-        </Button>
+        <div className="flex items-center gap-2">
+          {pushState === 'subscribed' ? (
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              title="Quản lý tùy chọn thông báo đẩy"
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Đã bật đẩy</span>
+            </button>
+          ) : pushConfig?.configured && (pushState === 'prompt' || pushState === 'ios-pwa-required') ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busyPush}
+              onClick={() => void handleQuickEnablePush()}
+              className="h-8 gap-1.5 border-amber-300 bg-amber-50 text-xs text-amber-900 hover:bg-amber-100"
+            >
+              {busyPush ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <BellRing className="h-3.5 w-3.5" />
+              )}
+              <span>Bật thông báo đẩy</span>
+            </Button>
+          ) : null}
+
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={invalidateAll}
+            className="h-8 gap-1.5 text-xs"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', isFetchingAny && 'animate-spin')} />
+            <span>Làm mới</span>
+          </Button>
+        </div>
       </header>
 
       {/* Main Separated Tabs */}
