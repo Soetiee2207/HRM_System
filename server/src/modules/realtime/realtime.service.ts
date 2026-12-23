@@ -11,6 +11,7 @@ export const REALTIME_TOPICS = [
   'employees',
   'departments',
   'users',
+  'calendar',
 ] as const;
 
 export type RealtimeTopic = (typeof REALTIME_TOPICS)[number];

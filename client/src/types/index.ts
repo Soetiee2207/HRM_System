@@ -912,3 +912,57 @@ export interface TimesheetResponse {
   };
   departments: TimesheetDepartmentGroup[];
 }
+
+export type CalendarEventType =
+  | 'HOLIDAY'
+  | 'TOURNAMENT'
+  | 'COMPANY_EVENT'
+  | 'MEETING'
+  | 'DEADLINE';
+
+export type CalendarEventColor = 'rose' | 'emerald' | 'violet' | 'sky' | 'amber' | 'indigo';
+
+export interface CompanyCalendarEvent {
+  id: string;
+  title: string;
+  eventType: CalendarEventType;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  dayCount: number;
+  isAllDay: boolean;
+  startTime: string | null;
+  endTime: string | null;
+  location: string | null;
+  description: string | null;
+  color: CalendarEventColor | null;
+  isCompanyWide: boolean;
+  isPinned: boolean;
+  departments: Array<{ id: string; code: string; name: string }>;
+  createdBy: { id: string; name: string } | null;
+  updatedBy: { id: string; name: string } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CalendarEventsResponse {
+  events: CompanyCalendarEvent[];
+  canManage: boolean;
+}
+
+export interface CalendarHolidaysResponse {
+  year: number;
+  holidays: CompanyCalendarEvent[];
+  summary: {
+    totalPeriods: number;
+    totalDays: number;
+    companyWideCount: number;
+    deptSpecificCount: number;
+  };
+  canManage: boolean;
+}
+
+export interface CalendarUpcomingResponse {
+  today: string;
+  events: CompanyCalendarEvent[];
+  canManage: boolean;
+}

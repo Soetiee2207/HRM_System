@@ -46,6 +46,11 @@ const SystemLogsPage = lazy(() =>
 const ProfilePage = lazy(() =>
   import('@/features/profile/ProfilePage').then((m) => ({ default: m.ProfilePage }))
 );
+const CompanyCalendarPage = lazy(() =>
+  import('@/features/calendar/CompanyCalendarPage').then((m) => ({
+    default: m.CompanyCalendarPage,
+  }))
+);
 const ZaloBotPage = lazy(() =>
   import('@/features/zalo-bot/ZaloBotPage').then((m) => ({ default: m.ZaloBotPage }))
 );
@@ -167,6 +172,14 @@ export function App() {
               >
                 <Route index element={<Navigate to="/dashboard" replace />} />
                 <Route path="dashboard" element={<DashboardPage />} />
+                <Route
+                  path="calendar"
+                  element={
+                    <PermissionRoute permission="calendar.view">
+                      <CompanyCalendarPage />
+                    </PermissionRoute>
+                  }
+                />
                 <Route path="schedules" element={<PermissionRoute permission="schedules.view"><SchedulesPage /></PermissionRoute>} />
                 <Route path="leave-approvals" element={<LeaveApprovalsPage />} />
                 <Route path="leave-ledger" element={<PermissionRoute permission="leave_ledger.view"><LeaveLedgerPage /></PermissionRoute>} />

@@ -50,6 +50,11 @@ const MUTATION_RULES: MutationRule[] = [
     summary: 'Tài khoản hệ thống vừa được cập nhật',
   },
   {
+    prefix: '/api/v1/calendar',
+    topics: ['calendar', 'schedules'],
+    summary: 'Lịch sự kiện / Ngày lễ công ty vừa được cập nhật',
+  },
+  {
     prefix: '/api/v1/zalo-bot',
     topics: ['zalo_bot'],
     summary: 'Cấu hình Bot Zalo vừa được cập nhật',
@@ -78,6 +83,7 @@ const MUTATION_RULES: MutationRule[] = [
       'employees',
       'departments',
       'users',
+      'calendar',
     ],
     summary: 'Dữ liệu hệ thống vừa được khôi phục từ bản sao lưu',
     excludePaths: [/\/export/],

@@ -8,7 +8,8 @@ export type RealtimeTopic =
   | 'zalo_bot'
   | 'employees'
   | 'departments'
-  | 'users';
+  | 'users'
+  | 'calendar';
 
 export const TOPIC_TO_QUERY_KEYS: Record<RealtimeTopic, readonly (readonly string[])[]> = {
   schedules: [
@@ -50,6 +51,7 @@ export const TOPIC_TO_QUERY_KEYS: Record<RealtimeTopic, readonly (readonly strin
   ],
   departments: [['departments-list'], ['departments-admin']],
   users: [['system-users']],
+  calendar: [['calendar-events'], ['calendar-holidays'], ['calendar-upcoming']],
 };
 
 const MUTATING_METHODS = new Set(['post', 'put', 'patch', 'delete']);
@@ -73,6 +75,7 @@ const URL_TOPIC_RULES: Array<{
   { prefix: '/employees', topics: ['employees', 'schedules', 'leave_ledger', 'timesheets'] },
   { prefix: '/departments', topics: ['departments', 'schedules'] },
   { prefix: '/users', topics: ['users'] },
+  { prefix: '/calendar', topics: ['calendar', 'schedules'] },
   { prefix: '/zalo-bot', topics: ['zalo_bot'], exclude: [/\/simulate$/, /\/test$/] },
   { prefix: '/caddie', topics: ['leave_requests', 'schedules', 'leave_ledger', 'notifications'] },
   { prefix: '/excel', topics: ['schedules', 'leave_ledger', 'timesheets', 'employees'] },
@@ -89,6 +92,7 @@ const URL_TOPIC_RULES: Array<{
       'employees',
       'departments',
       'users',
+      'calendar',
     ],
     exclude: [/\/export/],
   },

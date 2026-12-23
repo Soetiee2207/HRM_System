@@ -14,11 +14,13 @@ import {
   BellRing,
   ArrowRight,
   CalendarRange,
+  CalendarHeart,
 } from 'lucide-react';
 import { http } from '@/api/http';
 import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type {
+  CalendarUpcomingResponse,
   DashboardLeaveLookupItem,
   DashboardTodayResponse,
   DashboardWeather,
@@ -26,6 +28,14 @@ import type {
 } from '@/types';
 import { Badge, Button, Input, Select } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
+import {
+  COLOR_STYLES,
+  EVENT_TYPE_MAP,
+  formatEventDateRange,
+  getCountdownLabel,
+  getEventColor,
+  getTodayLocalYmd,
+} from '@/features/calendar/calendarMeta';
 
 function getGreetingVi(): string {
   const vnHour = Number(
@@ -59,6 +69,8 @@ function formatNum(n: number) {
 export function DashboardPage() {
   const { user, serverToday } = useAuth();
   const isAdminOrHR = hasPermission(user, 'dashboard.view_all_depts');
+  const canViewCalendar = hasPermission(user, 'calendar.view');
+  const todayLocalYmd = useMemo(() => getTodayLocalYmd(), []);
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialTab = searchParams.get('tab') === 'working' ? 'working' : 'off';
@@ -104,6 +116,21 @@ export function DashboardPage() {
     },
     staleTime: 30 * 60 * 1000,
     retry: 0,
+  });
+
+  const { data: upcomingCalendar } = useQuery<CalendarUpcomingResponse>({
+    queryKey: ['calendar-upcoming', departmentId || 'ALL'],
+    queryFn: async () => {
+      const res = await http.get('/calendar/upcoming', {
+        params: {
+          limit: 5,
+          ...(departmentId ? { departmentId } : {}),
+        },
+      });
+      return res.data.data;
+    },
+    enabled: canViewCalendar,
+    staleTime: 2 * 60 * 1000,
   });
 
   const targetYear = 2027;
@@ -331,6 +358,83 @@ export function DashboardPage() {
             )}
           </div>
         </section>
+
+        {/* Upcoming Company Events & Holidays */}
+        {canViewCalendar && (upcomingCalendar?.events?.length ?? 0) > 0 && (
+          <section className="rounded-xl border border-zinc-200 bg-white p-4 shadow-2xs">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarHeart className="h-4 w-4 text-primary" />
+                <h2 className="text-sm font-bold text-zinc-950">Lịch sự kiện & Ngày lễ sắp tới</h2>
+              </div>
+              <Link
+                to="/calendar"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+              >
+                Mở cuốn lịch <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {upcomingCalendar!.events.slice(0, 3).map((ev) => {
+                const cKey = getEventColor(ev);
+                const style = COLOR_STYLES[cKey];
+                const meta = EVENT_TYPE_MAP[ev.eventType];
+                const Icon = meta.icon;
+                const countdown = getCountdownLabel(ev.startDate, ev.endDate, todayLocalYmd);
+                return (
+                  <Link
+                    key={ev.id}
+                    to="/calendar"
+                    className={cn(
+                      'flex items-start gap-2.5 rounded-xl border border-l-4 p-3 transition-all hover:shadow-xs',
+                      style.cardBg,
+                      style.borderLeft,
+                      'border-zinc-200/80'
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold',
+                            style.badge
+                          )}
+                        >
+                          <Icon className="h-3 w-3" />
+                          {meta.shortLabel}
+                        </span>
+                        <span
+                          className={cn(
+                            'rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
+                            countdown.tone === 'today' || countdown.tone === 'ongoing'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : countdown.tone === 'soon'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-white/90 text-zinc-600'
+                          )}
+                        >
+                          {countdown.label}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 truncate text-xs font-bold text-zinc-900">
+                        {ev.title}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-600">
+                        <span>{formatEventDateRange(ev.startDate, ev.endDate)}</span>
+                        <span>·</span>
+                        <span className="truncate">
+                          {ev.isCompanyWide
+                            ? 'Toàn công ty'
+                            : ev.departments.map((d) => d.code).join(', ')}
+                        </span>
+                      </div>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Today's Off & Working Lists */}
         <section

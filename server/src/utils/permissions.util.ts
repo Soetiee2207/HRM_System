@@ -4,6 +4,8 @@ export const PERMISSION_KEYS = [
   // 1. Tổng quan & Thông báo
   'dashboard.view_all_depts',
   'notifications.view_hr',
+  'calendar.view',
+  'calendar.manage',
   // 2. Lịch chia ca tuần
   'schedules.view',
   'schedules.view_all_depts',
@@ -110,6 +112,25 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     label: 'Xem & đánh dấu đã đọc Thông báo HCNS',
     description: 'Nhận và xử lý chuông thông báo khi các bộ phận tạo/duyệt nghỉ phép hoặc tăng ca.',
     level: 'view',
+    defaultRoles: ['ADMIN', 'HR_MANAGER'],
+  },
+  {
+    key: 'calendar.view',
+    groupKey: 'dashboard',
+    groupLabel: '1. Tổng quan & Thông báo',
+    label: 'Xem Lịch sự kiện & Ngày lễ công ty',
+    description: 'Xem cuốn lịch sự kiện chung của công ty và danh sách ngày lễ áp dụng theo bộ phận.',
+    level: 'view',
+    defaultRoles: ['ADMIN', 'HR_MANAGER', 'DEPARTMENT_MANAGER'],
+  },
+  {
+    key: 'calendar.manage',
+    groupKey: 'dashboard',
+    groupLabel: '1. Tổng quan & Thông báo',
+    label: 'Quản lý Lịch sự kiện & Cấu hình Ngày lễ (HCNS)',
+    description: 'Thêm, sửa, xóa sự kiện công ty và cấu hình ngày lễ cho từng bộ phận (chỉ phòng HCNS).',
+    level: 'admin',
+    requires: ['calendar.view'],
     defaultRoles: ['ADMIN', 'HR_MANAGER'],
   },
 

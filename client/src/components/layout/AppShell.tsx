@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   LayoutDashboard,
   CalendarDays,
+  CalendarHeart,
   FileCheck2,
   CalendarRange,
   ClipboardCheck,
@@ -53,6 +54,7 @@ export function AppShell() {
   const isAdminOrHR = isAdmin || isHR;
 
   const canViewSchedules = hasPermission(user, 'schedules.view');
+  const canViewCalendar = hasPermission(user, 'calendar.view');
   const canViewReports = hasPermission(user, 'reports.view');
   const canViewTimesheets = hasPermission(user, 'timesheets.view');
   const canViewLeaveLedger = hasPermission(user, 'leave_ledger.view');
@@ -134,6 +136,7 @@ export function AppShell() {
 
   const navItems = [
     { to: '/dashboard', label: 'Tổng quan', title: 'Tổng quan', icon: LayoutDashboard, visible: true, badge: 0 },
+    { to: '/calendar', label: 'Lịch sự kiện', title: 'Lịch Sự kiện & Ngày lễ', icon: CalendarHeart, visible: canViewCalendar, badge: 0 },
     { to: '/schedules', label: 'Lịch chia ca tuần', title: 'Lịch chia ca tuần', icon: CalendarDays, visible: canViewSchedules, badge: 0 },
     {
       to: '/leave-approvals',

@@ -22,6 +22,8 @@ import { http, getApiErrorMessage } from '@/api/http';
 import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type {
+  CalendarHolidaysResponse,
+  CompanyCalendarEvent,
   Department,
   WeekInfo,
   WeeklyDepartmentGroup,
@@ -158,6 +160,30 @@ export function SchedulesPage() {
       return res.data.data;
     },
   });
+
+  const { data: holidaysData } = useQuery<CalendarHolidaysResponse>({
+    queryKey: ['calendar-holidays', 2027, selectedDeptId || 'ALL'],
+    queryFn: async () => {
+      const res = await http.get('/calendar/holidays', {
+        params: {
+          year: 2027,
+          ...(selectedDeptId ? { departmentId: selectedDeptId } : {}),
+        },
+      });
+      return res.data.data;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const holidayMapByDate = useMemo(() => {
+    const map = new Map<string, CompanyCalendarEvent[]>();
+    const list = holidaysData?.holidays ?? [];
+    for (const day of scheduleData?.week.days ?? []) {
+      const matched = list.filter((h) => day.date >= h.startDate && day.date <= h.endDate);
+      if (matched.length > 0) map.set(day.date, matched);
+    }
+    return map;
+  }, [holidaysData, scheduleData?.week.days]);
 
   // Optimistic UI mutation cho từng ô mã ca (0ms instant totals recalculation!)
   const cellMutation = useMutation({
@@ -797,23 +823,53 @@ export function SchedulesPage() {
                 <th className="min-w-[165px] border-r border-zinc-200 px-2 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-700">
                   Chức vụ
                 </th>
-                {days.map((d) => (
-                  <th
-                    key={d.date}
-                    className={cn(
-                      'min-w-[88px] border-r border-zinc-200 px-1.5 py-1.5 text-center',
-                      !d.inTargetYear && 'bg-zinc-100/70 text-zinc-400',
-                      d.dayOfWeek === 7 && d.inTargetYear && 'bg-rose-100/70 text-rose-900'
-                    )}
-                  >
-                    <div className={cn('text-[11px] font-semibold', d.dayOfWeek === 7 && d.inTargetYear ? 'text-rose-800' : 'text-slate-800')}>
-                      {d.dayLabel}
-                    </div>
-                    <div className="text-[11px] font-normal text-slate-500 tabular-nums">
-                      {d.shortDate}
-                    </div>
-                  </th>
-                ))}
+                {days.map((d) => {
+                  const dayHolidays = holidayMapByDate.get(d.date) ?? [];
+                  const isHoliday = dayHolidays.length > 0;
+                  const holidayTooltip = dayHolidays
+                    .map((h) =>
+                      h.isCompanyWide
+                        ? `${h.title} (Toàn công ty)`
+                        : `${h.title} (${h.departments.map((dep) => dep.code).join(', ')})`
+                    )
+                    .join(' · ');
+                  return (
+                    <th
+                      key={d.date}
+                      title={isHoliday ? holidayTooltip : undefined}
+                      className={cn(
+                        'min-w-[88px] border-r border-zinc-200 px-1.5 py-1.5 text-center',
+                        !d.inTargetYear && 'bg-zinc-100/70 text-zinc-400',
+                        d.dayOfWeek === 7 && d.inTargetYear && !isHoliday && 'bg-rose-100/70 text-rose-900',
+                        isHoliday && 'bg-rose-100 text-rose-900'
+                      )}
+                    >
+                      <div
+                        className={cn(
+                          'flex items-center justify-center gap-1 text-[11px] font-semibold',
+                          isHoliday || (d.dayOfWeek === 7 && d.inTargetYear)
+                            ? 'text-rose-800'
+                            : 'text-slate-800'
+                        )}
+                      >
+                        <span>{d.dayLabel}</span>
+                        {isHoliday && (
+                          <span className="rounded bg-rose-600 px-1 py-0.2 text-[9px] font-bold uppercase text-white">
+                            Lễ
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-normal text-slate-500 tabular-nums">
+                        {d.shortDate}
+                      </div>
+                      {isHoliday && (
+                        <div className="mx-auto mt-0.5 max-w-[82px] truncate text-[9px] font-semibold text-rose-700">
+                          {dayHolidays[0].title}
+                        </div>
+                      )}
+                    </th>
+                  );
+                })}
                 <th className="min-w-[60px] border-r border-zinc-200 bg-emerald-100/75 px-2 py-2 text-center text-[11px] font-semibold text-emerald-950">
                   Công
                 </th>
