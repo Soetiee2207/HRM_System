@@ -2,12 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveDepartmentWeekLock } from './weekLock.util';
 
-test('resolveDepartmentWeekLock handles AUTO_PAST, MANUAL_LOCKED, MANUAL_UNLOCKED and ADMIN override', () => {
-  const pastWeek = { endDate: '2027-01-03' };
+test('resolveDepartmentWeekLock handles Tuesday AUTO_PAST, MANUAL_LOCKED, MANUAL_UNLOCKED and HR/ADMIN override', () => {
+  const pastWeek = { endDate: '2027-01-03' }; // Sunday
   const activeWeek = { endDate: '2027-01-10' };
-  const today = '2027-01-04';
+  const mondayNextWeek = '2027-01-04';
+  const today = '2027-01-05'; // Tuesday next week => locked!
 
-  // Past week locked by default for manager
+  // Monday of next week stays OPEN for department managers
+  const mondayOpen = resolveDepartmentWeekLock({
+    week: pastWeek,
+    todayYMD: mondayNextWeek,
+    role: 'DEPARTMENT_MANAGER',
+  });
+  assert.equal(mondayOpen.lockMode, 'OPEN');
+  assert.equal(mondayOpen.canEdit, true);
+
+  // Starting Tuesday of next week, past week is locked by default for manager
   const autoPast = resolveDepartmentWeekLock({
     week: pastWeek,
     todayYMD: today,

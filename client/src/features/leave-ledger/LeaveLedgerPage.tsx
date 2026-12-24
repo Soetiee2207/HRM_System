@@ -23,6 +23,7 @@ import type {
   LeaveLedgerRow,
 } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { MobileFilterSheet } from '@/components/ui/MobileFilterSheet';
 import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { LeaveLedgerCellEditor } from '@/components/leave-ledger/LeaveLedgerCellEditor';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
@@ -307,8 +308,138 @@ export function LeaveLedgerPage() {
   }, []);
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0">
+    <div className="flex h-full flex-col overflow-x-hidden overflow-y-hidden bg-white">
+      {/* Mobile Compact 1-Row Header */}
+      <header className="flex h-12 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-3 shrink-0 md:hidden">
+        <div className="flex items-center gap-2 min-w-0">
+          <CalendarRange className="h-4 w-4 text-emerald-700 shrink-0" />
+          <span className="truncate text-sm font-bold text-zinc-950">
+            Phép năm T{String(month).padStart(2, '0')}/{year}
+          </span>
+        </div>
+        <MobileFilterSheet
+          title="Lọc & Thao tác Bảng phép"
+          activeCount={
+            (departmentId ? 1 : 0) +
+            (empTypeFilter ? 1 : 0) +
+            (statusFilter !== 'ACTIVE' ? 1 : 0) +
+            (search.trim() ? 1 : 0)
+          }
+          onReset={() => {
+            setDepartmentId('');
+            setEmpTypeFilter('');
+            setStatusFilter('ACTIVE');
+            setSearch('');
+          }}
+        >
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Năm</label>
+              <Select
+                value={year}
+                onChange={(e) => setYear(Number(e.target.value))}
+                className="h-10 w-full text-xs"
+              >
+                <option value={2026}>2026</option>
+                <option value={2027}>2027</option>
+              </Select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Tháng</label>
+              <Select
+                value={month}
+                onChange={(e) => setMonth(Number(e.target.value))}
+                className="h-10 w-full text-xs"
+              >
+                {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                  <option key={m} value={m}>
+                    Tháng {String(m).padStart(2, '0')}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-zinc-700">Tìm nhân sự</label>
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tên, mã NV, #caddie..."
+              className="h-10 text-xs"
+            />
+          </div>
+          {canViewAllDepts && (
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Bộ phận</label>
+              <Select
+                value={departmentId}
+                onChange={(e) => setDepartmentId(e.target.value)}
+                className="h-10 w-full text-xs"
+              >
+                <option value="">Tất cả bộ phận</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Loại hình</label>
+              <Select
+                value={empTypeFilter}
+                onChange={(e) => setEmpTypeFilter(e.target.value)}
+                className="h-10 w-full text-xs"
+              >
+                <option value="">Tất cả</option>
+                <option value="FULL_TIME">Full-time</option>
+                <option value="PART_TIME">Part-time</option>
+              </Select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Trạng thái</label>
+              <Select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="h-10 w-full text-xs"
+              >
+                <option value="ACTIVE">Đang làm việc</option>
+                <option value="MATERNITY_LEAVE">Thai sản</option>
+                <option value="RESIGNED">Đã nghỉ</option>
+                <option value="ALL">Tất cả</option>
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <Button
+              variant={summaryMode === 'MONTH' ? 'primary' : 'outline'}
+              size="sm"
+              className="h-9"
+              onClick={() => setSummaryMode('MONTH')}
+            >
+              Tháng {String(month).padStart(2, '0')}
+            </Button>
+            <Button
+              variant={summaryMode === 'YTD' ? 'primary' : 'outline'}
+              size="sm"
+              className="h-9"
+              onClick={() => setSummaryMode('YTD')}
+            >
+              Lũy kế năm
+            </Button>
+          </div>
+          <div className="flex flex-wrap gap-2 border-t border-zinc-100 pt-3">
+            <Button size="sm" disabled={exporting} onClick={handleExportExcel}>
+              <Download className="h-3.5 w-3.5" /> Xuất Excel
+            </Button>
+          </div>
+        </MobileFilterSheet>
+      </header>
+
+      {/* Desktop Header */}
+      <header className="hidden md:flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0">
         <div>
           <h1 className="text-base font-semibold tracking-tight text-zinc-950 flex items-center gap-2">
             <CalendarRange className="h-4 w-4 text-emerald-700" />
@@ -427,7 +558,7 @@ export function LeaveLedgerPage() {
         </div>
       </header>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 bg-emerald-50/50 px-4 py-1.5 text-[11px] text-slate-600 shrink-0">
+      <div className="hidden md:flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 bg-emerald-50/50 px-4 py-1.5 text-[11px] text-slate-600 shrink-0">
         <div className="flex items-center gap-1.5">
           <Info className="h-3.5 w-3.5 text-emerald-700" />
           <span>

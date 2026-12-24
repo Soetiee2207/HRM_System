@@ -77,29 +77,45 @@ export function shouldDeliverPushToSubscription(
   // CADDIE accounts use self-service portal only
   if (sub.user.role === 'CADDIE') return false;
 
-  if (sub.user.role === 'ADMIN' || sub.user.role === 'HR_MANAGER') {
-    return true;
-  }
-
   const perms = resolveEffectivePermissions(
     sub.user.role,
     sub.user.useCustomPermissions,
     sub.user.permissions
   );
 
+  // Enforce granular per-category notification receive permissions
+  if (
+    event.category === 'LEAVE' &&
+    !hasEffectivePermission(perms, 'notifications.receive_leave') &&
+    !hasEffectivePermission(perms, 'notifications.view_hr')
+  ) {
+    return false;
+  }
+  if (
+    event.category === 'WORK_SHIFT' &&
+    !hasEffectivePermission(perms, 'notifications.receive_work_shift') &&
+    !hasEffectivePermission(perms, 'notifications.view_hr')
+  ) {
+    return false;
+  }
+  if (
+    event.category === 'OVERTIME' &&
+    !hasEffectivePermission(perms, 'notifications.receive_overtime') &&
+    !hasEffectivePermission(perms, 'notifications.view_hr')
+  ) {
+    return false;
+  }
+
+  if (sub.user.role === 'ADMIN' || sub.user.role === 'HR_MANAGER') {
+    return true;
+  }
+
   const canSeeAll =
-    hasEffectivePermission(perms, 'notifications.view_hr') ||
-    hasEffectivePermission(perms, 'leave_requests.approve_all_depts') ||
-    hasEffectivePermission(perms, 'schedules.view_all_depts');
+    hasEffectivePermission(perms, 'notifications.view_all_depts') ||
+    hasEffectivePermission(perms, 'notifications.view_hr');
 
   if (canSeeAll) return true;
 
-  const canSeeOwnDept =
-    hasEffectivePermission(perms, 'leave_requests.approve') ||
-    hasEffectivePermission(perms, 'leave_requests.submit') ||
-    hasEffectivePermission(perms, 'schedules.view');
-
-  if (!canSeeOwnDept) return false;
   if (!event.departmentId) return false;
   return sub.user.departmentId === event.departmentId;
 }

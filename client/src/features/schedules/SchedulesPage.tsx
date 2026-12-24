@@ -16,6 +16,9 @@ import {
   Search,
   History,
   ShieldAlert,
+  CheckSquare,
+  X,
+  Loader2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
@@ -41,6 +44,7 @@ import {
   requiresLeaveApprovalClient,
 } from '@/lib/shiftFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
+import { MobileFilterSheet } from '@/components/ui/MobileFilterSheet';
 import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { ShiftCellEditor } from '@/components/schedule/ShiftCellEditor';
@@ -59,7 +63,7 @@ export function SchedulesPage() {
   const canEditAllDepts = hasPermission(user, 'schedules.edit_all_depts');
   const canLockUnlock = hasPermission(user, 'schedules.lock_unlock');
   const canExcelIo = hasPermission(user, 'schedules.excel_io');
-  const canApproveLeave = hasPermission(user, 'leave_requests.approve');
+  const canHrConfirmLeave = hasPermission(user, 'leave_requests.hr_confirm');
   const isAdminOrHR = canViewAllDepts;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -75,6 +79,13 @@ export function SchedulesPage() {
   const [leaveTarget, setLeaveTarget] = useState<LeaveReasonTarget | null>(null);
   const [forceFullGridMobile, setForceFullGridMobile] = useState(false);
   const [exporting, setExporting] = useState(false);
+
+  // Batch cell edit mode ("Sửa hàng loạt")
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedCells, setSelectedCells] = useState<Set<string>>(() => new Set());
+  const [batchShiftCode, setBatchShiftCode] = useState('HC');
+  const [batchNote, setBatchNote] = useState('');
+  const batchAnchorRef = useRef<{ row: number; col: number } | null>(null);
 
   const { data: weeksData } = useQuery<{
     weeks: WeekInfo[];
@@ -395,6 +406,43 @@ export function SchedulesPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
+  // Reset batch selection when switching week or turning off batch mode
+  useEffect(() => {
+    setSelectedCells(new Set());
+    batchAnchorRef.current = null;
+  }, [weekNumber, selectedDeptId, batchMode]);
+
+  const batchCellsMutation = useMutation({
+    mutationFn: async (vars: {
+      items: Array<{ employeeId: string; workDate: string }>;
+      shiftCode: string;
+      cellNote?: string | null;
+    }) => {
+      const res = await http.post('/schedules/batch-cells', vars);
+      return res.data.data as {
+        updatedCount: number;
+        skippedCount: number;
+        skippedReasons: string[];
+      };
+    },
+    onSuccess: (res, vars) => {
+      const actionLabel = vars.shiftCode.trim()
+        ? `áp dụng "${vars.shiftCode.trim()}"`
+        : 'xóa ca';
+      toast.success(
+        `Đã ${actionLabel} cho ${res.updatedCount} ô${res.skippedCount > 0 ? ` (bỏ qua ${res.skippedCount} ô)` : ''}.`
+      );
+      if (res.skippedReasons?.length) {
+        toast.info(res.skippedReasons.slice(0, 2).join(' · '));
+      }
+      setSelectedCells(new Set());
+      setBatchNote('');
+      batchAnchorRef.current = null;
+      queryClient.invalidateQueries({ queryKey: weeklyQueryKey });
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   const handleExportExcel = async () => {
     setExporting(true);
     try {
@@ -468,17 +516,158 @@ export function SchedulesPage() {
   );
 
   // Tính chỉ số dòng phẳng cho điều hướng bàn phím chuẩn Excel giữa tất cả các hàng đang mở
-  const { deptRowOffsets, totalVisibleRows } = useMemo(() => {
+  const { deptRowOffsets, totalVisibleRows, flatEditableRows } = useMemo(() => {
     const offsets: Record<string, number> = {};
+    const flatRows: Array<{ employeeId: string; canEdit: boolean }> = [];
     let cursor = 0;
     for (const dept of departments) {
       offsets[dept.id] = cursor;
       if (!collapsedDepts[dept.id]) {
+        for (const emp of dept.employees) {
+          flatRows.push({ employeeId: emp.id, canEdit: dept.canEdit });
+        }
         cursor += dept.employees.length;
       }
     }
-    return { deptRowOffsets: offsets, totalVisibleRows: cursor };
+    return { deptRowOffsets: offsets, totalVisibleRows: cursor, flatEditableRows: flatRows };
   }, [departments, collapsedDepts]);
+
+  const toggleBatchCell = (
+    employeeId: string,
+    workDate: string,
+    rowIndex: number,
+    colIndex: number,
+    shiftKey: boolean
+  ) => {
+    setSelectedCells((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && batchAnchorRef.current && days.length > 0) {
+        const r1 = Math.min(batchAnchorRef.current.row, rowIndex);
+        const r2 = Math.max(batchAnchorRef.current.row, rowIndex);
+        const c1 = Math.min(batchAnchorRef.current.col, colIndex);
+        const c2 = Math.max(batchAnchorRef.current.col, colIndex);
+        for (let r = r1; r <= r2; r++) {
+          const rowInfo = flatEditableRows[r];
+          if (!rowInfo || !rowInfo.canEdit) continue;
+          for (let c = c1; c <= c2; c++) {
+            const d = days[c];
+            if (!d || !d.inTargetYear) continue;
+            next.add(`${rowInfo.employeeId}|${d.date}`);
+          }
+        }
+        return next;
+      }
+      const key = `${employeeId}|${workDate}`;
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      batchAnchorRef.current = { row: rowIndex, col: colIndex };
+      return next;
+    });
+  };
+
+  const toggleBatchRow = (employeeId: string) => {
+    const validDates = days.filter((d) => d.inTargetYear).map((d) => d.date);
+    setSelectedCells((prev) => {
+      const next = new Set(prev);
+      const allSelected =
+        validDates.length > 0 && validDates.every((dt) => next.has(`${employeeId}|${dt}`));
+      for (const dt of validDates) {
+        const key = `${employeeId}|${dt}`;
+        if (allSelected) next.delete(key);
+        else next.add(key);
+      }
+      return next;
+    });
+  };
+
+  const toggleBatchDept = (dept: WeeklyDepartmentGroup) => {
+    if (!dept.canEdit) return;
+    const validDates = days.filter((d) => d.inTargetYear).map((d) => d.date);
+    const keys: string[] = [];
+    for (const emp of dept.employees) {
+      for (const dt of validDates) {
+        keys.push(`${emp.id}|${dt}`);
+      }
+    }
+    setSelectedCells((prev) => {
+      const next = new Set(prev);
+      const allSelected = keys.length > 0 && keys.every((k) => next.has(k));
+      for (const k of keys) {
+        if (allSelected) next.delete(k);
+        else next.add(k);
+      }
+      return next;
+    });
+  };
+
+  const toggleBatchDayColumn = (workDate: string) => {
+    const keys = flatEditableRows
+      .filter((r) => r.canEdit)
+      .map((r) => `${r.employeeId}|${workDate}`);
+    setSelectedCells((prev) => {
+      const next = new Set(prev);
+      const allSelected = keys.length > 0 && keys.every((k) => next.has(k));
+      for (const k of keys) {
+        if (allSelected) next.delete(k);
+        else next.add(k);
+      }
+      return next;
+    });
+  };
+
+  const applyWeekdayPresetToSelectedEmps = (allowedDays: number[]) => {
+    const empIds = new Set<string>();
+    selectedCells.forEach((k) => {
+      const [empId] = k.split('|');
+      if (empId) empIds.add(empId);
+    });
+    if (empIds.size === 0) return;
+    const next = new Set<string>();
+    const targetDates = days
+      .filter((d) => d.inTargetYear && allowedDays.includes(d.dayOfWeek))
+      .map((d) => d.date);
+    empIds.forEach((empId) => {
+      targetDates.forEach((dt) => next.add(`${empId}|${dt}`));
+    });
+    setSelectedCells(next);
+  };
+
+  const handleApplyBatch = (clear = false) => {
+    if (selectedCells.size === 0) return;
+    const items = Array.from(selectedCells).map((k) => {
+      const [employeeId, workDate] = k.split('|');
+      return { employeeId, workDate };
+    });
+    const code = clear ? '' : batchShiftCode.trim();
+    if (!clear && !code) {
+      toast.error('Vui lòng nhập hoặc chọn mã ca cần áp dụng.');
+      return;
+    }
+    if (!clear && !canHrConfirmLeave && requiresLeaveApprovalClient(code)) {
+      toast.error(`Mã nghỉ "${code}" bắt buộc gửi đơn chờ Phòng HCNS xác nhận (trừ NT).`);
+      return;
+    }
+    batchCellsMutation.mutate({
+      items,
+      shiftCode: code,
+      ...(batchNote.trim() ? { cellNote: batchNote.trim() } : {}),
+    });
+  };
+
+  const batchShiftSuggestions = useMemo(() => {
+    const codes = new Set<string>(['HC', 'A', 'B', 'C', 'NT', '1/2HC']);
+    departments.forEach((d) => {
+      d.shiftRules.forEach((r) => {
+        if (r.category === 'WORK' || isWeeklyOffCodeClient(r.shiftCode)) {
+          codes.add(r.shiftCode);
+        }
+      });
+    });
+    return Array.from(codes).slice(0, 18);
+  }, [departments]);
+
+  const activeMobileFilterCount =
+    (selectedDeptId ? 1 : 0) + (empTypeFilter ? 1 : 0) + (search.trim() ? 1 : 0);
 
   const handleNavigateCell = (fromRow: number, fromCol: number, dRow: number, dCol: number) => {
     let nextRow = fromRow + dRow;
@@ -500,9 +689,133 @@ export function SchedulesPage() {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white print:overflow-visible print:h-auto">
-      {/* Top Toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2.5 shrink-0 print:hidden">
+    <div className="flex h-full flex-col overflow-x-hidden overflow-y-hidden bg-white print:overflow-visible print:h-auto">
+      {/* Mobile Compact 1-Row Header */}
+      <header className="flex h-12 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-3 shrink-0 md:hidden print:hidden">
+        <div className="flex items-center rounded-lg border border-zinc-200 bg-white">
+          <button
+            type="button"
+            disabled={weekNumber <= 1}
+            onClick={() => setWeekNumber((w) => Math.max(1, w - 1))}
+            className="flex h-9 w-8 items-center justify-center border-r border-zinc-200 text-zinc-600 disabled:opacity-40"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <select
+            value={weekNumber}
+            onChange={(e) => setWeekNumber(Number(e.target.value))}
+            className="h-9 max-w-[140px] bg-white px-1.5 text-xs font-bold text-zinc-950 focus:outline-none tabular-nums"
+          >
+            {(weeksData?.weeks ?? []).map((w) => (
+              <option key={w.weekNumber} value={w.weekNumber}>
+                T{String(w.weekNumber).padStart(2, '0')} ({w.startDate.slice(5)}→{w.endDate.slice(5)})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={weekNumber >= 53}
+            onClick={() => setWeekNumber((w) => Math.min(53, w + 1))}
+            className="flex h-9 w-8 items-center justify-center border-l border-zinc-200 text-zinc-600 disabled:opacity-40"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {!canEdit && (
+            <span className="inline-flex h-8 items-center gap-1 rounded-md bg-amber-100 px-2 text-[10px] font-bold text-amber-900">
+              <Lock className="h-3 w-3" />
+              Khóa
+            </span>
+          )}
+          <MobileFilterSheet
+            title="Lọc & Thao tác lịch tuần"
+            activeCount={activeMobileFilterCount}
+            onReset={() => {
+              setSelectedDeptId('');
+              setEmpTypeFilter('');
+              setSearch('');
+            }}
+          >
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Tìm nhân sự</label>
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Tên, mã NV, số caddie..."
+                className="h-10 text-xs"
+              />
+            </div>
+            {isAdminOrHR && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-zinc-700">Bộ phận</label>
+                <Select
+                  value={selectedDeptId}
+                  onChange={(e) => setSelectedDeptId(e.target.value)}
+                  className="h-10 w-full text-xs"
+                >
+                  <option value="">Tất cả bộ phận</option>
+                  {(allDepartments ?? []).map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Loại hình</label>
+              <Select
+                value={empTypeFilter}
+                onChange={(e) => setEmpTypeFilter(e.target.value)}
+                className="h-10 w-full text-xs"
+              >
+                <option value="">Mọi loại hình</option>
+                <option value="FULL_TIME">Full-time</option>
+                <option value="PART_TIME">Part-time</option>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-2">
+              <Button
+                variant={viewMode === 'detailed' ? 'primary' : 'outline'}
+                size="sm"
+                className="h-9"
+                onClick={() => setViewMode('detailed')}
+              >
+                Chi tiết ca
+              </Button>
+              <Button
+                variant={viewMode === 'kitchen' ? 'primary' : 'outline'}
+                size="sm"
+                className="h-9"
+                onClick={() => setViewMode('kitchen')}
+              >
+                Báo bếp
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-2 border-t border-zinc-100 pt-3">
+              <Button variant="outline" size="sm" onClick={() => setWeekNumber(weeksData?.activeWeekNumber ?? activeWeekNumber)}>
+                Tuần hiện tại
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setLegendOpen(true)}>
+                <BookOpen className="h-3.5 w-3.5" /> Ký hiệu
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setAuditOpen(true)}>
+                <History className="h-3.5 w-3.5" /> Lịch sử
+              </Button>
+              {canExcelIo && (
+                <Button size="sm" disabled={exporting} onClick={handleExportExcel}>
+                  <Download className="h-3.5 w-3.5" /> Xuất Excel
+                </Button>
+              )}
+            </div>
+          </MobileFilterSheet>
+        </div>
+      </header>
+
+      {/* Desktop Top Toolbar */}
+      <header className="hidden md:flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2.5 shrink-0 print:hidden">
         <div className="flex flex-wrap items-center gap-2">
           {/* Week Navigator */}
           <div className="flex items-center rounded-md border border-zinc-200 bg-white">
@@ -548,10 +861,12 @@ export function SchedulesPage() {
 
           {/* Lock status badge */}
           {!canEdit && (
-            <Badge tone="warning" className="gap-1 py-1">
-              <Lock className="h-3 w-3" />
-              <span>Tuần đã khóa sổ (Chỉ xem)</span>
-            </Badge>
+            <span title="Lịch tuần tự động khóa từ 00:00 Thứ 3 tuần sau. Chỉ Phòng HCNS / Admin được chỉnh sửa.">
+              <Badge tone="warning" className="gap-1 py-1">
+                <Lock className="h-3 w-3" />
+                <span>Đã khóa từ T3 tuần sau (Chỉ xem)</span>
+              </Badge>
+            </span>
           )}
           {isPastWeek && canEdit && !canEditAllDepts && (
             <Badge tone="info" className="py-1">
@@ -655,6 +970,16 @@ export function SchedulesPage() {
           {canEdit && viewMode === 'detailed' && (
             <>
               <Button
+                variant={batchMode ? 'primary' : 'outline'}
+                size="sm"
+                className={cn(batchMode && 'bg-indigo-600 hover:bg-indigo-700 text-white')}
+                onClick={() => setBatchMode((b) => !b)}
+                title="Chọn nhiều ô hoặc cả nhân sự (hỗ trợ Shift+Click) để áp dụng 1 mã ca nhanh"
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span>{batchMode ? 'Thoát sửa loạt' : 'Sửa hàng loạt'}</span>
+              </Button>
+              <Button
                 variant="outline"
                 size="sm"
                 disabled={bulkMutation.isPending || weekNumber <= 1}
@@ -717,8 +1042,8 @@ export function SchedulesPage() {
         </div>
       </header>
 
-      {/* Subtle colorful status strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 bg-gradient-to-r from-emerald-50/70 via-teal-50/40 to-sky-50/60 px-4 py-1.5 text-[11px] text-slate-600 shrink-0 print:hidden">
+      {/* Subtle colorful status strip (desktop only; mobile keeps full height for data) */}
+      <div className="hidden md:flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 bg-gradient-to-r from-emerald-50/70 via-teal-50/40 to-sky-50/60 px-4 py-1.5 text-[11px] text-slate-600 shrink-0 print:hidden">
         <div>
           Hiển thị <strong className="text-emerald-900 tabular-nums">{totalEmployees}</strong> nhân sự ·{' '}
           <strong className="text-emerald-900 tabular-nums">{departments.length}</strong> bộ phận
@@ -727,9 +1052,14 @@ export function SchedulesPage() {
               (Ngày hệ thống: {scheduleData.serverToday})
             </span>
           )}
-          {viewMode === 'detailed' && canEdit && (
+          {batchMode && (
+            <span className="ml-2 font-semibold text-indigo-700">
+              · Chế độ Sửa hàng loạt: Click chọn nhiều ô hoặc giữ Shift+Click chọn cả vùng
+            </span>
+          )}
+          {!batchMode && viewMode === 'detailed' && canEdit && (
             <span className="ml-2 hidden xl:inline text-slate-400">
-              · Gõ trực tiếp mã ca, Enter/Tab chuyển ô, Delete xóa ô
+              · Khóa tự động từ Thứ 3 tuần sau (chỉ HCNS sửa được)
             </span>
           )}
         </div>
@@ -836,9 +1166,17 @@ export function SchedulesPage() {
                   return (
                     <th
                       key={d.date}
-                      title={isHoliday ? holidayTooltip : undefined}
+                      onClick={batchMode ? () => toggleBatchDayColumn(d.date) : undefined}
+                      title={
+                        batchMode
+                          ? `Bấm để chọn/bỏ chọn cả cột ${d.dayLabel} (${d.shortDate})`
+                          : isHoliday
+                            ? holidayTooltip
+                            : undefined
+                      }
                       className={cn(
                         'min-w-[88px] border-r border-zinc-200 px-1.5 py-1.5 text-center',
+                        batchMode && 'cursor-pointer hover:bg-indigo-100/70 select-none',
                         !d.inTargetYear && 'bg-zinc-100/70 text-zinc-400',
                         d.dayOfWeek === 7 && d.inTargetYear && !isHoliday && 'bg-rose-100/70 text-rose-900',
                         isHoliday && 'bg-rose-100 text-rose-900'
@@ -898,6 +1236,11 @@ export function SchedulesPage() {
                   rowStartOffset={deptRowOffsets[dept.id] ?? 0}
                   days={days}
                   canEdit={dept.canEdit}
+                  batchMode={batchMode}
+                  selectedCells={selectedCells}
+                  onToggleBatchCell={toggleBatchCell}
+                  onToggleBatchRow={toggleBatchRow}
+                  onToggleBatchDept={() => toggleBatchDept(dept)}
                   collapsed={Boolean(collapsedDepts[dept.id])}
                   onToggleCollapse={() =>
                     setCollapsedDepts((prev) => ({ ...prev, [dept.id]: !prev[dept.id] }))
@@ -926,7 +1269,7 @@ export function SchedulesPage() {
                         }
                       }
 
-                      // Luật 2: Ngoài NT, mọi mã nghỉ khác bắt buộc popup nhập lý do & quy trình duyệt 2 cấp
+                      // Luật 2: Ngoài NT, mọi mã nghỉ khác bắt buộc popup nhập lý do & HCNS xác nhận duyệt
                       if (trimmed && requiresLeaveApprovalClient(trimmed)) {
                         const dayMeta = days.find((d) => d.date === workDate);
                         setLeaveTarget({
@@ -1105,10 +1448,101 @@ export function SchedulesPage() {
         />
       )}
 
+      {/* Floating Batch Action Bar */}
+      {batchMode && (
+        <div className="fixed inset-x-0 bottom-14 md:bottom-4 z-40 mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-300 bg-indigo-950/95 px-4 py-2.5 text-white shadow-2xl backdrop-blur-sm">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold">
+              <CheckSquare className="h-4 w-4 text-indigo-300" />
+              Đã chọn {selectedCells.size} ô
+            </span>
+            {selectedCells.size > 0 && (
+              <div className="hidden sm:flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => applyWeekdayPresetToSelectedEmps([1, 2, 3, 4, 5])}
+                  className="rounded border border-indigo-600 bg-indigo-900 px-2 py-0.5 text-[10px] hover:bg-indigo-800 cursor-pointer"
+                >
+                  T2–T6
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyWeekdayPresetToSelectedEmps([1, 2, 3, 4, 5, 6])}
+                  className="rounded border border-indigo-600 bg-indigo-900 px-2 py-0.5 text-[10px] hover:bg-indigo-800 cursor-pointer"
+                >
+                  T2–T7
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyWeekdayPresetToSelectedEmps([1, 2, 3, 4, 5, 6, 7])}
+                  className="rounded border border-indigo-600 bg-indigo-900 px-2 py-0.5 text-[10px] hover:bg-indigo-800 cursor-pointer"
+                >
+                  Cả tuần
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              list="batch-shift-codes"
+              value={batchShiftCode}
+              onChange={(e) => setBatchShiftCode(e.target.value)}
+              placeholder="Mã ca (HC, A, NT...)"
+              className="h-8 w-28 rounded-md border border-indigo-400 bg-white px-2 text-xs font-semibold text-zinc-950 focus:outline-none"
+            />
+            <datalist id="batch-shift-codes">
+              {batchShiftSuggestions.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+            <input
+              value={batchNote}
+              onChange={(e) => setBatchNote(e.target.value)}
+              placeholder="Ghi chú (tùy chọn)"
+              className="hidden sm:block h-8 w-36 rounded-md border border-indigo-400 bg-white px-2 text-xs text-zinc-950 focus:outline-none"
+            />
+            <Button
+              size="sm"
+              className="h-8 bg-emerald-500 text-white hover:bg-emerald-600"
+              disabled={selectedCells.size === 0 || batchCellsMutation.isPending}
+              onClick={() => handleApplyBatch(false)}
+            >
+              {batchCellsMutation.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : null}
+              <span>Áp dụng ({selectedCells.size})</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 border-rose-400 bg-rose-500/20 text-rose-100 hover:bg-rose-600 hover:text-white"
+              disabled={selectedCells.size === 0 || batchCellsMutation.isPending}
+              onClick={() => handleApplyBatch(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Xóa ca</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 text-indigo-200 hover:bg-indigo-800 hover:text-white"
+              onClick={() => {
+                setSelectedCells(new Set());
+                setBatchMode(false);
+              }}
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Đóng</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Popup nhập lý do nghỉ bắt buộc */}
       <LeaveReasonModal
         target={leaveTarget}
-        isPrivileged={canApproveLeave}
+        isPrivileged={canHrConfirmLeave}
         onClose={() => setLeaveTarget(null)}
         onSubmitted={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
       />
@@ -1123,6 +1557,11 @@ function DepartmentSection({
   rowStartOffset,
   days,
   canEdit,
+  batchMode,
+  selectedCells,
+  onToggleBatchCell,
+  onToggleBatchRow,
+  onToggleBatchDept,
   collapsed,
   onToggleCollapse,
   onNavigateCell,
@@ -1136,6 +1575,17 @@ function DepartmentSection({
   rowStartOffset: number;
   days: WeeklyScheduleResponse['week']['days'];
   canEdit: boolean;
+  batchMode: boolean;
+  selectedCells: Set<string>;
+  onToggleBatchCell: (
+    employeeId: string,
+    workDate: string,
+    rowIndex: number,
+    colIndex: number,
+    shiftKey: boolean
+  ) => void;
+  onToggleBatchRow: (employeeId: string) => void;
+  onToggleBatchDept: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onNavigateCell: (fromRow: number, fromCol: number, dRow: number, dCol: number) => void;
@@ -1204,6 +1654,18 @@ function DepartmentSection({
               </Badge>
             )}
           </button>
+          {batchMode && canEdit && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleBatchDept();
+              }}
+              className="ml-3 rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+            >
+              Chọn cả phòng
+            </button>
+          )}
         </td>
       </tr>
 
@@ -1290,6 +1752,10 @@ function DepartmentSection({
             flatRowIndex={rowStartOffset + idx}
             days={days}
             canEdit={canEdit}
+            batchMode={batchMode}
+            selectedCells={selectedCells}
+            onToggleBatchCell={onToggleBatchCell}
+            onToggleBatchRow={onToggleBatchRow}
             onNavigateCell={onNavigateCell}
             onSaveCell={onSaveCell}
             onSaveMeta={onSaveMeta}
@@ -1310,6 +1776,10 @@ const ScheduleEmployeeRow = memo(function ScheduleEmployeeRow({
   flatRowIndex,
   days,
   canEdit,
+  batchMode,
+  selectedCells,
+  onToggleBatchCell,
+  onToggleBatchRow,
   onNavigateCell,
   onSaveCell,
   onSaveMeta,
@@ -1324,6 +1794,16 @@ const ScheduleEmployeeRow = memo(function ScheduleEmployeeRow({
   flatRowIndex: number;
   days: WeeklyScheduleResponse['week']['days'];
   canEdit: boolean;
+  batchMode: boolean;
+  selectedCells: Set<string>;
+  onToggleBatchCell: (
+    employeeId: string,
+    workDate: string,
+    rowIndex: number,
+    colIndex: number,
+    shiftKey: boolean
+  ) => void;
+  onToggleBatchRow: (employeeId: string) => void;
   onNavigateCell: (fromRow: number, fromCol: number, dRow: number, dCol: number) => void;
   onSaveCell: (
     employeeId: string,
@@ -1365,7 +1845,22 @@ const ScheduleEmployeeRow = memo(function ScheduleEmployeeRow({
   return (
     <tr className="group/row border-b border-zinc-200 hover:bg-zinc-50/60">
       <td className="sticky left-0 z-10 border-r border-zinc-200 bg-white px-2 py-1 text-center text-[11px] text-zinc-500 tabular-nums">
-        {idx + 1}
+        {batchMode && canEdit ? (
+          <input
+            type="checkbox"
+            checked={
+              days.some((d) => d.inTargetYear) &&
+              days
+                .filter((d) => d.inTargetYear)
+                .every((d) => selectedCells.has(`${emp.id}|${d.date}`))
+            }
+            onChange={() => onToggleBatchRow(emp.id)}
+            className="h-3.5 w-3.5 accent-indigo-600 cursor-pointer"
+            title="Chọn cả tuần cho nhân sự này"
+          />
+        ) : (
+          idx + 1
+        )}
       </td>
       <td className="sticky left-10 z-10 border-r border-zinc-200 bg-white px-2.5 py-1 text-[13px] font-medium text-zinc-950 whitespace-nowrap">
         <div className="flex items-center justify-between gap-1.5">
@@ -1393,24 +1888,50 @@ const ScheduleEmployeeRow = memo(function ScheduleEmployeeRow({
         {emp.position}
       </td>
 
-      {days.map((d, dIdx) => (
-        <td key={d.date} className="border-r border-zinc-200 p-0 align-middle">
-          <ShiftCellEditor
-            entry={emp.days[d.date]}
-            pendingLeave={emp.pendingLeaves?.[d.date]}
-            approvedLeave={emp.approvedLeaves?.[d.date]}
-            overtimes={emp.overtimes?.[d.date]}
-            shiftRules={shiftRules}
-            isAdmin={isAdmin}
-            canEdit={canEdit}
-            inTargetYear={d.inTargetYear}
-            rowIndex={flatRowIndex}
-            colIndex={dIdx}
-            onNavigate={(dr, dc) => onNavigateCell(flatRowIndex, dIdx, dr, dc)}
-            onSave={(payload) => onSaveCell(emp.id, d.date, payload)}
-          />
-        </td>
-      ))}
+      {days.map((d, dIdx) => {
+        const isCellSelected = batchMode && selectedCells.has(`${emp.id}|${d.date}`);
+        return (
+          <td
+            key={d.date}
+            className={cn(
+              'border-r border-zinc-200 p-0 align-middle relative',
+              isCellSelected && 'ring-2 ring-inset ring-indigo-600 bg-indigo-50/70'
+            )}
+          >
+            {batchMode && canEdit && d.inTargetYear ? (
+              <button
+                type="button"
+                onClick={(e) => onToggleBatchCell(emp.id, d.date, flatRowIndex, dIdx, e.shiftKey)}
+                className={cn(
+                  'flex h-[34px] w-full items-center justify-center text-xs font-semibold cursor-pointer select-none transition-colors',
+                  isCellSelected
+                    ? 'bg-indigo-600 text-white'
+                    : emp.days[d.date]?.shiftCode
+                      ? getShiftCellTone(emp.days[d.date].shiftCode)
+                      : 'bg-white hover:bg-indigo-50 text-zinc-400'
+                )}
+              >
+                {emp.days[d.date]?.shiftCode || '·'}
+              </button>
+            ) : (
+              <ShiftCellEditor
+                entry={emp.days[d.date]}
+                pendingLeave={emp.pendingLeaves?.[d.date]}
+                approvedLeave={emp.approvedLeaves?.[d.date]}
+                overtimes={emp.overtimes?.[d.date]}
+                shiftRules={shiftRules}
+                isAdmin={isAdmin}
+                canEdit={canEdit}
+                inTargetYear={d.inTargetYear}
+                rowIndex={flatRowIndex}
+                colIndex={dIdx}
+                onNavigate={(dr, dc) => onNavigateCell(flatRowIndex, dIdx, dr, dc)}
+                onSave={(payload) => onSaveCell(emp.id, d.date, payload)}
+              />
+            )}
+          </td>
+        );
+      })}
 
       <td className="border-r border-zinc-200 bg-emerald-50/50 px-2 py-1 text-center text-xs font-semibold text-emerald-900 tabular-nums">
         {empWeekWorkUnits.toFixed(1)}

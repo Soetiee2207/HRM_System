@@ -5,9 +5,8 @@ import type {
   TimesheetDayInfo,
   TimesheetDepartmentGroup,
 } from '@/types';
-import { getShiftCellTone } from '@/lib/shiftFormula';
 import { getTimesheetCellTone } from '@/lib/timesheetFormula';
-import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
+import { CaddieNumberTag } from '@/components/ui/EmploymentBadges';
 import { TimesheetCellEditor } from '@/components/timesheet/TimesheetCellEditor';
 import { cn } from '@/lib/utils';
 
@@ -115,77 +114,45 @@ export function MobileLeaveLedgerList({
                       key={row.employeeId}
                       type="button"
                       onClick={() => onOpenDetail(row)}
-                      className="flex w-full flex-col gap-2 p-3 text-left transition-colors active:bg-emerald-50/40"
+                      className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors active:bg-emerald-50/40"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-sm font-bold text-zinc-950">{row.fullName}</span>
-                            <CaddieNumberTag caddieNumber={row.caddieNumber} compact />
-                            {canEdit && <Settings2 className="h-3 w-3 text-zinc-400" />}
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
-                            <span className="font-mono">#{row.employeeCode}</span>
-                            <EmploymentTypeBadge type={row.employmentType} compact />
-                          </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="truncate text-[13.5px] font-semibold text-zinc-950">
+                            {row.fullName}
+                          </span>
+                          <CaddieNumberTag caddieNumber={row.caddieNumber} compact />
+                          {canEdit && <Settings2 className="h-3 w-3 shrink-0 text-zinc-400" />}
                         </div>
-
-                        <span
-                          className={cn(
-                            'shrink-0 rounded-full px-2.5 py-1 text-xs font-extrabold tabular-nums',
-                            s.pc < 0
-                              ? 'bg-red-100 text-red-800'
-                              : 'bg-emerald-100 text-emerald-900'
+                        <div className="mt-0.5 flex items-center gap-2 truncate text-[11px] text-zinc-500 tabular-nums">
+                          <span className="font-mono">#{row.employeeCode}</span>
+                          <span>·</span>
+                          <span>Tổng {fmt(row.config.totalEntitlement)}</span>
+                          <span>·</span>
+                          <span className="text-orange-700 font-medium">
+                            {summaryMode === 'MONTH' ? `T${pad2(month)}` : 'YTD'} {fmt(s.tn)}
+                          </span>
+                          {leaveChips.length > 0 && (
+                            <>
+                              <span>·</span>
+                              <span className="text-emerald-700 font-medium">
+                                {leaveChips.length} ngày nghỉ
+                              </span>
+                            </>
                           )}
-                        >
-                          Còn {fmt(s.pc)}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-zinc-50 p-2 text-center text-[11px] tabular-nums">
-                        <div>
-                          <div className="text-[10px] text-zinc-500">Tổng P</div>
-                          <div className="font-bold text-zinc-900">
-                            {fmt(row.config.totalEntitlement)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] text-zinc-500">
-                            {summaryMode === 'MONTH' ? `TN T${pad2(month)}` : 'Đã nghỉ'}
-                          </div>
-                          <div className="font-bold text-orange-700">{fmt(s.tn)}</div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] text-zinc-500">
-                            {month >= 2 ? `Lũy kế TN1${month}` : 'P.Tồn'}
-                          </div>
-                          <div className="font-bold text-amber-800">
-                            {month >= 2 ? fmt(s.tnCum) : fmt(row.config.carryOverDays)}
-                          </div>
                         </div>
                       </div>
 
-                      {leaveChips.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {leaveChips.slice(0, 8).map((chip) => (
-                            <span
-                              key={chip.day}
-                              className={cn(
-                                'inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] tabular-nums',
-                                getShiftCellTone(chip.code)
-                              )}
-                            >
-                              <span className="opacity-80">{pad2(chip.day)}:</span>
-                              <strong>{chip.code}</strong>
-                            </span>
-                          ))}
-                          {leaveChips.length > 8 && (
-                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-600">
-                              +{leaveChips.length - 8}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                      <span
+                        className={cn(
+                          'shrink-0 rounded-full px-2.5 py-1 text-xs font-extrabold tabular-nums',
+                          s.pc < 0
+                            ? 'bg-red-100 text-red-800'
+                            : 'bg-emerald-100 text-emerald-900'
+                        )}
+                      >
+                        {fmt(s.pc)}
+                      </span>
                     </button>
                   );
                 })}
@@ -279,15 +246,19 @@ export function MobileTimesheetList({
                             [emp.employeeId]: !prev[emp.employeeId],
                           }))
                         }
-                        className="flex w-full items-start justify-between gap-2 text-left"
+                        className="flex w-full items-center justify-between gap-2 text-left"
                       >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-sm font-bold text-zinc-950">{emp.fullName}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate text-[13.5px] font-semibold text-zinc-950">
+                              {emp.fullName}
+                            </span>
                             <CaddieNumberTag caddieNumber={emp.caddieNumber} compact />
                           </div>
-                          <div className="mt-0.5 text-[11px] text-zinc-500">
-                            #{emp.employeeCode} · {emp.position}
+                          <div className="mt-0.5 truncate text-[11px] text-zinc-500 tabular-nums">
+                            #{emp.employeeCode} · Công {fmt(emp.totals.actualWorkDays)}/{fmt(emp.totals.standardWorkDays)}
+                            {emp.totals.paidLeaveDays > 0 ? ` · P ${fmt(emp.totals.paidLeaveDays)}` : ''}
+                            {emp.totals.unpaidOffDays > 0 ? ` · O ${fmt(emp.totals.unpaidOffDays)}` : ''}
                           </div>
                         </div>
 
@@ -301,101 +272,87 @@ export function MobileTimesheetList({
                         >
                           {isMismatch
                             ? `${variance > 0 ? '+' : ''}${fmt(variance)}`
-                            : 'Đủ công'}
+                            : 'Đủ'}
                         </span>
                       </button>
 
-                      <div className="mt-2 grid grid-cols-5 gap-1 rounded-lg bg-zinc-50 p-1.5 text-center text-[10px] tabular-nums">
-                        <div>
-                          <div className="text-zinc-500">+</div>
-                          <div className="font-bold text-zinc-900">
-                            {fmt(emp.totals.workedDays)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-zinc-500">P</div>
-                          <div className="font-bold text-green-700">
-                            {fmt(emp.totals.paidLeaveDays)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-zinc-500">L</div>
-                          <div className="font-bold text-sky-800">
-                            {fmt(emp.totals.holidayDays)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-zinc-500">O</div>
-                          <div className="font-bold text-rose-700">
-                            {fmt(emp.totals.unpaidOffDays)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-zinc-500">Thực tế</div>
-                          <div
-                            className={cn(
-                              'font-extrabold',
-                              isMismatch ? 'text-red-700' : 'text-emerald-800'
-                            )}
-                          >
-                            {fmt(emp.totals.actualWorkDays)}
-                          </div>
-                        </div>
-                      </div>
-
                       {isExpanded && (
-                        <div className="mt-2.5 grid grid-cols-7 gap-1 border-t border-zinc-100 pt-2.5">
-                          {days.map((d, dIdx) => {
-                            const cell = emp.days[d.date];
-                            const sym = cell?.symbol ?? '';
-                            return (
-                              <div key={d.date} className="flex flex-col items-center gap-0.5">
-                                <span
-                                  className={cn(
-                                    'text-[9px] font-semibold tabular-nums',
-                                    d.isSunday ? 'text-rose-600' : 'text-zinc-500'
-                                  )}
-                                >
-                                  {pad2(d.dayNumber)}/{pad2(d.monthNumber)}
-                                </span>
-                                <div
-                                  className={cn(
-                                    'w-full overflow-hidden rounded border border-zinc-200',
-                                    getTimesheetCellTone(sym, d.isSunday, isMismatch, cell?.sourceCode)
-                                  )}
-                                >
-                                  <TimesheetCellEditor
-                                    cell={cell}
-                                    isSunday={d.isSunday}
-                                    isMismatchRow={isMismatch}
-                                    canEdit={canEditTimesheet}
-                                    rowIndex={0}
-                                    colIndex={dIdx}
-                                    onSave={(payload) =>
-                                      onSaveCell(emp.employeeId, d.date, payload)
-                                    }
-                                  />
-                                </div>
+                        <>
+                          <div className="mt-2 grid grid-cols-5 gap-1 rounded-lg bg-zinc-50 p-1.5 text-center text-[10px] tabular-nums">
+                            <div>
+                              <div className="text-zinc-500">+</div>
+                              <div className="font-bold text-zinc-900">
+                                {fmt(emp.totals.workedDays)}
                               </div>
-                            );
-                          })}
-                        </div>
+                            </div>
+                            <div>
+                              <div className="text-zinc-500">P</div>
+                              <div className="font-bold text-green-700">
+                                {fmt(emp.totals.paidLeaveDays)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-zinc-500">L</div>
+                              <div className="font-bold text-sky-800">
+                                {fmt(emp.totals.holidayDays)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-zinc-500">O</div>
+                              <div className="font-bold text-rose-700">
+                                {fmt(emp.totals.unpaidOffDays)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-zinc-500">Thực</div>
+                              <div
+                                className={cn(
+                                  'font-extrabold',
+                                  isMismatch ? 'text-red-700' : 'text-emerald-800'
+                                )}
+                              >
+                                {fmt(emp.totals.actualWorkDays)}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="mt-2 grid grid-cols-7 gap-1 border-t border-zinc-100 pt-2">
+                            {days.map((d, dIdx) => {
+                              const cell = emp.days[d.date];
+                              const sym = cell?.symbol ?? '';
+                              return (
+                                <div key={d.date} className="flex flex-col items-center gap-0.5">
+                                  <span
+                                    className={cn(
+                                      'text-[9px] font-semibold tabular-nums',
+                                      d.isSunday ? 'text-rose-600' : 'text-zinc-500'
+                                    )}
+                                  >
+                                    {pad2(d.dayNumber)}/{pad2(d.monthNumber)}
+                                  </span>
+                                  <div
+                                    className={cn(
+                                      'w-full overflow-hidden rounded border border-zinc-200',
+                                      getTimesheetCellTone(sym, d.isSunday, isMismatch, cell?.sourceCode)
+                                    )}
+                                  >
+                                    <TimesheetCellEditor
+                                      cell={cell}
+                                      isSunday={d.isSunday}
+                                      isMismatchRow={isMismatch}
+                                      canEdit={canEditTimesheet}
+                                      rowIndex={0}
+                                      colIndex={dIdx}
+                                      onSave={(payload) =>
+                                        onSaveCell(emp.employeeId, d.date, payload)
+                                      }
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </>
                       )}
-
-                      <div className="mt-1.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedEmp((prev) => ({
-                              ...prev,
-                              [emp.employeeId]: !prev[emp.employeeId],
-                            }))
-                          }
-                          className="text-[11px] font-semibold text-emerald-700"
-                        >
-                          {isExpanded ? 'Thu gọn chi tiết ngày' : 'Xem / Chấm chi tiết ngày'}
-                        </button>
-                      </div>
                     </div>
                   );
                 })}

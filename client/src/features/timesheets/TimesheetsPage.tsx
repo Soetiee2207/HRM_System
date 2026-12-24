@@ -29,6 +29,7 @@ import {
   evaluateManualTimesheetSymbolClient,
 } from '@/lib/timesheetFormula';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
+import { MobileFilterSheet } from '@/components/ui/MobileFilterSheet';
 import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { TimesheetCellEditor } from '@/components/timesheet/TimesheetCellEditor';
@@ -422,9 +423,136 @@ export function TimesheetsPage() {
   let rowCounter = 0;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white print:h-auto print:overflow-visible">
-      {/* Header & Controls */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0 print:hidden">
+    <div className="flex h-full flex-col overflow-x-hidden overflow-y-hidden bg-white print:h-auto print:overflow-visible">
+      {/* Mobile Compact 1-Row Header */}
+      <header className="flex h-12 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-3 shrink-0 md:hidden print:hidden">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <ClipboardCheck className="h-4 w-4 text-emerald-700 shrink-0" />
+          <span className="truncate text-sm font-bold text-zinc-950">
+            Chấm công T{String(month).padStart(2, '0')}
+          </span>
+          {isLocked && <Lock className="h-3.5 w-3.5 text-rose-600 shrink-0" />}
+        </div>
+        <MobileFilterSheet
+          title="Lọc & Thao tác Chấm công"
+          activeCount={
+            (departmentId ? 1 : 0) +
+            (employmentType ? 1 : 0) +
+            (mismatchFilter !== 'ALL' ? 1 : 0) +
+            (statusFilter !== 'ACTIVE' ? 1 : 0) +
+            (search.trim() ? 1 : 0)
+          }
+          onReset={() => {
+            setDepartmentId('');
+            setEmploymentType('');
+            setMismatchFilter('ALL');
+            setStatusFilter('ACTIVE');
+            setSearch('');
+          }}
+        >
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-zinc-700">Kỳ chấm công</label>
+            <Select
+              value={month}
+              onChange={(e) => setMonth(Number(e.target.value))}
+              className="h-10 w-full text-xs"
+            >
+              {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                <option key={m} value={m}>
+                  {getPeriodOptionLabel(year, m)}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-zinc-700">Tìm nhân sự</label>
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Tên, mã NV..."
+              className="h-10 text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-zinc-700">Bộ phận</label>
+            <Select
+              value={departmentId}
+              onChange={(e) => setDepartmentId(e.target.value)}
+              className="h-10 w-full text-xs"
+            >
+              <option value="">Tất cả bộ phận</option>
+              {departmentsList.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} — {d.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Loại hình</label>
+              <Select
+                value={employmentType}
+                onChange={(e) => setEmploymentType(e.target.value)}
+                className="h-10 w-full text-xs"
+              >
+                <option value="">Tất cả</option>
+                <option value="FULL_TIME">Chính thức</option>
+                <option value="PROBATION">Thử việc</option>
+                <option value="SEASONAL">Thời vụ</option>
+                <option value="PART_TIME">Part-time</option>
+              </Select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Rà soát</label>
+              <Select
+                value={mismatchFilter}
+                onChange={(e) => setMismatchFilter(e.target.value)}
+                className="h-10 w-full text-xs"
+              >
+                <option value="ALL">Tất cả</option>
+                <option value="MISMATCH">Lệch công</option>
+                <option value="UNDER">Thiếu công</option>
+                <option value="OVER">Thừa công</option>
+                <option value="MATCH">Đủ công</option>
+              </Select>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2 border-t border-zinc-100 pt-3">
+            {canEditTimesheetPerm && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isLocked || syncMutation.isPending}
+                onClick={() => syncMutation.mutate(false)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Đồng bộ lịch
+              </Button>
+            )}
+            <Button size="sm" disabled={exporting} onClick={handleExport}>
+              <Download className="h-3.5 w-3.5" /> Xuất Excel
+            </Button>
+          </div>
+        </MobileFilterSheet>
+      </header>
+
+      {/* Mobile 1-Line Summary Strip */}
+      {summary && period && (
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[11px] tabular-nums shrink-0 md:hidden print:hidden">
+          <span>
+            NV <strong>{summary.totalEmployees}</strong> · Chuẩn <strong>{period.standardWorkDays}</strong>
+          </span>
+          <span className="flex items-center gap-2">
+            <span className="font-semibold text-emerald-700">Đủ {summary.matchCount}</span>
+            {summary.mismatchCount > 0 && (
+              <span className="font-bold text-red-700">Lệch {summary.mismatchCount}</span>
+            )}
+          </span>
+        </div>
+      )}
+
+      {/* Desktop Header & Controls */}
+      <header className="hidden md:flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0 print:hidden">
         <div>
           <h1 className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
             <ClipboardCheck className="h-4 w-4 text-emerald-700" />
@@ -491,8 +619,8 @@ export function TimesheetsPage() {
         </div>
       </header>
 
-      {/* Filters Toolbar */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 bg-zinc-50/70 px-4 py-2 sm:px-6 shrink-0 print:hidden">
+      {/* Filters Toolbar (desktop only; mobile uses MobileFilterSheet) */}
+      <div className="hidden md:flex flex-wrap items-center gap-2 border-b border-zinc-200 bg-zinc-50/70 px-4 py-2 sm:px-6 shrink-0 print:hidden">
         <Select
           value={month}
           onChange={(e) => setMonth(Number(e.target.value))}
@@ -567,9 +695,9 @@ export function TimesheetsPage() {
         </div>
       </div>
 
-      {/* KPI Strip */}
+      {/* KPI Strip (desktop only; mobile uses compact 1-line summary above) */}
       {summary && period && (
-        <div className="grid grid-cols-2 gap-2.5 border-b border-emerald-100 bg-gradient-to-r from-emerald-50/60 via-teal-50/40 to-sky-50/60 px-4 py-2.5 sm:grid-cols-6 sm:px-6 shrink-0 print:hidden">
+        <div className="hidden md:grid grid-cols-2 gap-2.5 border-b border-emerald-100 bg-gradient-to-r from-emerald-50/60 via-teal-50/40 to-sky-50/60 px-4 py-2.5 sm:grid-cols-6 sm:px-6 shrink-0 print:hidden">
           <button
             type="button"
             onClick={() => setMismatchFilter('ALL')}

@@ -25,6 +25,14 @@ test('ADMIN always receives all administrative permissions regardless of custom 
 test('Role defaults match separated modules and Sunday past-week lock policies', () => {
   const hrPerms = getDefaultPermissionsForRole('HR_MANAGER');
   assert.equal(hrPerms.includes('notifications.view_hr'), true);
+  assert.equal(hrPerms.includes('notifications.receive_leave'), true);
+  assert.equal(hrPerms.includes('notifications.receive_work_shift'), true);
+  assert.equal(hrPerms.includes('notifications.receive_overtime'), true);
+  assert.equal(hrPerms.includes('notifications.view_all_depts'), true);
+  assert.equal(hrPerms.includes('notifications.mark_read'), true);
+  assert.equal(hrPerms.includes('leave_requests.hr_confirm'), true);
+  assert.equal(hrPerms.includes('overtime.manage_carryover'), true);
+  assert.equal(hrPerms.includes('schedules.edit_past_week'), true);
   assert.equal(hrPerms.includes('leave_ledger.view_all_depts'), true);
   assert.equal(hrPerms.includes('leave_ledger.edit'), true);
   assert.equal(hrPerms.includes('leave_ledger.manage'), true);
@@ -40,6 +48,13 @@ test('Role defaults match separated modules and Sunday past-week lock policies',
   assert.equal(mgrPerms.includes('schedules.view'), true);
   assert.equal(mgrPerms.includes('schedules.edit'), true);
   assert.equal(mgrPerms.includes('leave_requests.approve'), true);
+  assert.equal(mgrPerms.includes('leave_requests.hr_confirm'), false);
+  assert.equal(mgrPerms.includes('overtime.manage_carryover'), false);
+  assert.equal(mgrPerms.includes('notifications.receive_leave'), true);
+  assert.equal(mgrPerms.includes('notifications.receive_work_shift'), true);
+  assert.equal(mgrPerms.includes('notifications.receive_overtime'), true);
+  assert.equal(mgrPerms.includes('notifications.view_all_depts'), false);
+  assert.equal(mgrPerms.includes('notifications.mark_read'), true);
   assert.equal(mgrPerms.includes('overtime.view'), true);
   assert.equal(mgrPerms.includes('overtime.view_calendar'), true);
   assert.equal(mgrPerms.includes('overtime.deduct_comp_off'), true);

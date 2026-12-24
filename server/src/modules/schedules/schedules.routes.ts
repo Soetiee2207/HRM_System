@@ -121,8 +121,8 @@ async function assertDeptWeekEditable(params: {
   if (!resolved.canEdit) {
     const msg =
       resolved.lockMode === 'MANUAL_LOCKED'
-        ? `Tuần ${params.week.weekNumber} của bộ phận đã được Admin chốt sổ.${resolved.lockReason ? ` (${resolved.lockReason})` : ''}`
-        : `Tuần ${params.week.weekNumber} (${params.week.startDate} - ${params.week.endDate}) đã kết thúc sau Chủ Nhật. Tài khoản bộ phận không thể chỉnh sửa tuần cũ.`;
+        ? `Tuần ${params.week.weekNumber} của bộ phận đã được chốt sổ.${resolved.lockReason ? ` (${resolved.lockReason})` : ''}`
+        : `Tuần ${params.week.weekNumber} (${params.week.startDate} - ${params.week.endDate}) đã khóa từ Thứ 3 tuần sau. Chỉ Phòng HCNS / Admin mới có thể chỉnh sửa.`;
     throw Errors.weekLocked(msg);
   }
 }
@@ -788,10 +788,11 @@ router.put(
     );
 
     if (!isNoteOnlySameShift) {
-      // 4. Ngoài Nghỉ tuần (NT), các mã nghỉ còn lại phải đi qua quy trình nhập lý do & gửi Phòng HCNS duyệt
-      if (!isPrivileged && trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
+      // 4. Ngoài Nghỉ tuần (NT), các mã nghỉ còn lại bắt buộc phải gửi đơn chờ Phòng HCNS xác nhận duyệt
+      const canHrConfirmLeave = hasPermission(req.user, 'leave_requests.hr_confirm');
+      if (!canHrConfirmLeave && trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
         throw Errors.validation(
-          `Mã nghỉ "${trimmedCode}" bắt buộc phải nhập lý do và gửi Phòng HCNS duyệt.`
+          `Mã nghỉ "${trimmedCode}" bắt buộc phải gửi đơn chờ Phòng HCNS xác nhận duyệt (trừ NT).`
         );
       }
 
@@ -1233,8 +1234,8 @@ router.post(
               : 'HC';
 
         if (!targetCode) continue;
-        // Không copy tự động các mã nghỉ cần duyệt (chỉ copy ca làm việc & tối đa 1 NT/tuần)
-        if (!isAdminOrHR(req.user!.role) && requiresLeaveApprovalCode(targetCode)) {
+        // Không copy tự động các mã nghỉ cần HCNS xác nhận (chỉ copy ca làm việc & tối đa 1 NT/tuần)
+        if (!hasPermission(req.user, 'leave_requests.hr_confirm') && requiresLeaveApprovalCode(targetCode)) {
           continue;
         }
         if (isWeeklyOffCode(targetCode)) {
@@ -1363,10 +1364,11 @@ router.post(
     });
 
     const isPrivileged = hasPermission(req.user, 'schedules.edit_all_depts');
+    const canHrConfirmLeave = hasPermission(req.user, 'leave_requests.hr_confirm');
     let canonicalWorkCode = body.workShiftCode || 'HC';
 
-    if (!isPrivileged && body.mode === 'FILL_SHIFT_PATTERN' && requiresLeaveApprovalCode(canonicalWorkCode)) {
-      throw Errors.validation('Không thể điền hàng loạt mã nghỉ cần duyệt. Chỉ được điền mã ca đi làm.');
+    if (!canHrConfirmLeave && body.mode === 'FILL_SHIFT_PATTERN' && requiresLeaveApprovalCode(canonicalWorkCode)) {
+      throw Errors.validation('Ngoài NT, các mã nghỉ khác bắt buộc gửi đơn chờ Phòng HCNS xác nhận duyệt.');
     }
 
     if (!isPrivileged && body.mode === 'FILL_SHIFT_PATTERN') {
@@ -1448,7 +1450,7 @@ router.post(
             : canonicalWorkCode;
 
       if (!targetCode) continue;
-      if (!isPrivileged && requiresLeaveApprovalCode(targetCode)) continue;
+      if (!canHrConfirmLeave && requiresLeaveApprovalCode(targetCode)) continue;
       if (isWeeklyOffCode(targetCode)) {
         if (rowWeeklyOffCount >= 1) continue;
         rowWeeklyOffCount += 1;
@@ -1528,6 +1530,357 @@ router.post(
     }
 
     res.json({ success: true, data: { affected: rowsToCreate.length } });
+  })
+);
+
+const batchCellsSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        employeeId: z.string().uuid(),
+        workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không đúng định dạng YYYY-MM-DD'),
+      })
+    )
+    .min(1, 'Vui lòng chọn ít nhất 1 ô.')
+    .max(350, 'Tối đa 350 ô mỗi lần cập nhật hàng loạt.'),
+  shiftCode: z.string().max(40).default(''),
+  cellNote: z.string().max(255).nullable().optional(),
+});
+
+router.post(
+  '/batch-cells',
+  requirePermission('schedules.edit'),
+  asyncHandler(async (req, res) => {
+    const body = batchCellsSchema.parse(req.body);
+    const today = getTodayVN();
+    const canEditAllDepts = hasPermission(req.user, 'schedules.edit_all_depts');
+    const canHrConfirmLeave = hasPermission(req.user, 'leave_requests.hr_confirm');
+    const canEditPastWeek = userCanEditPastWeek(req);
+    const trimmedCode = body.shiftCode.trim();
+    const normalizedNote =
+      body.cellNote !== undefined
+        ? body.cellNote?.trim()
+          ? body.cellNote.trim().slice(0, 255)
+          : null
+        : undefined;
+
+    if (!canHrConfirmLeave && trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
+      throw Errors.validation(
+        `Mã nghỉ "${trimmedCode}" bắt buộc gửi đơn chờ Phòng HCNS xác nhận duyệt (trừ NT).`
+      );
+    }
+
+    // Deduplicate target cells
+    const uniqueMap = new Map<string, { employeeId: string; workDate: string }>();
+    for (const item of body.items) {
+      uniqueMap.set(`${item.employeeId}_${item.workDate}`, item);
+    }
+    const items = Array.from(uniqueMap.values());
+    const employeeIds = Array.from(new Set(items.map((i) => i.employeeId)));
+
+    const employees = await prisma.employee.findMany({
+      where: { id: { in: employeeIds } },
+      include: { department: { include: { shiftRules: true } } },
+    });
+    const empMap = new Map(employees.map((e) => [e.id, e]));
+
+    // Resolve weeks and cache department locks
+    const weekCache = new Map<string, ReturnType<typeof getWeekByDate>>();
+    const getCachedWeek = (ymd: string) => {
+      if (!weekCache.has(ymd)) {
+        const y = Number(ymd.slice(0, 4)) || 2027;
+        weekCache.set(ymd, getWeekByDate(ymd, y));
+      }
+      return weekCache.get(ymd)!;
+    };
+
+    const lockCache = new Map<string, boolean>();
+    const canEditDeptWeek = async (deptId: string, week: NonNullable<ReturnType<typeof getWeekByDate>>) => {
+      if (canEditPastWeek) return true;
+      const cacheKey = `${week.year}_${week.weekNumber}_${deptId}`;
+      if (lockCache.has(cacheKey)) return lockCache.get(cacheKey)!;
+      const lockRecord = await prisma.weekDepartmentLock.findUnique({
+        where: {
+          uq_year_week_dept_lock: {
+            year: week.year,
+            weekNumber: week.weekNumber,
+            departmentId: deptId,
+          },
+        },
+      });
+      const resolved = resolveDepartmentWeekLock({
+        week,
+        todayYMD: today,
+        role: req.user!.role,
+        lockRecord,
+        canEditPastWeek,
+      });
+      lockCache.set(cacheKey, resolved.canEdit);
+      return resolved.canEdit;
+    };
+
+    // Preload existing schedules in the date range for NT guard and note preservation
+    const allDates = items.map((i) => i.workDate).sort();
+    const minDate = parseYMD(allDates[0]);
+    const maxDate = parseYMD(allDates[allDates.length - 1]);
+    // Extend range by +/- 6 days so weekly-off (NT) check covers full weeks
+    const extMin = new Date(minDate.getTime() - 6 * 86400000);
+    const extMax = new Date(maxDate.getTime() + 6 * 86400000);
+
+    const existingRows = await prisma.dailySchedule.findMany({
+      where: {
+        employeeId: { in: employeeIds },
+        workDate: { gte: extMin, lte: extMax },
+      },
+      select: { employeeId: true, workDate: true, shiftCode: true, cellNote: true },
+    });
+
+    const existingByKey = new Map<string, { shiftCode: string; cellNote: string | null }>();
+    const weeklyOffDatesByEmpWeek = new Map<string, Set<string>>();
+    for (const row of existingRows) {
+      const ymd = formatYMD(row.workDate);
+      existingByKey.set(`${row.employeeId}_${ymd}`, {
+        shiftCode: row.shiftCode,
+        cellNote: row.cellNote,
+      });
+      if (isWeeklyOffCode(row.shiftCode)) {
+        const w = getCachedWeek(ymd);
+        if (w) {
+          const wkKey = `${row.employeeId}_${w.year}_${w.weekNumber}`;
+          if (!weeklyOffDatesByEmpWeek.has(wkKey)) weeklyOffDatesByEmpWeek.set(wkKey, new Set());
+          weeklyOffDatesByEmpWeek.get(wkKey)!.add(ymd);
+        }
+      }
+    }
+
+    const toDeletePairs: Array<{ employeeId: string; workDate: Date }> = [];
+    const toInsertRows: Prisma.DailyScheduleCreateManyInput[] = [];
+    const auditLogs: Prisma.ScheduleAuditLogCreateManyInput[] = [];
+    const skippedReasons: string[] = [];
+    let skippedCount = 0;
+    const touchedEmpIds = new Set<string>();
+    const touchedDeptCodes = new Set<string>();
+    const touchedDeptIds = new Set<string>();
+    let sampleWeek: NonNullable<ReturnType<typeof getWeekByDate>> | null = null;
+    const isTargetWeeklyOff = Boolean(trimmedCode && isWeeklyOffCode(trimmedCode));
+
+    for (const item of items) {
+      const emp = empMap.get(item.employeeId);
+      if (!emp) {
+        skippedCount++;
+        if (skippedReasons.length < 10) skippedReasons.push('Không tìm thấy nhân sự.');
+        continue;
+      }
+      if (emp.departmentId !== req.user!.departmentId && !canEditAllDepts) {
+        skippedCount++;
+        if (skippedReasons.length < 10) {
+          skippedReasons.push(`${emp.fullName}: không có quyền sửa bộ phận ${emp.department.code}.`);
+        }
+        continue;
+      }
+      const week = getCachedWeek(item.workDate);
+      if (!week) {
+        skippedCount++;
+        continue;
+      }
+      const editable = await canEditDeptWeek(emp.departmentId, week);
+      if (!editable) {
+        skippedCount++;
+        if (skippedReasons.length < 10) {
+          skippedReasons.push(
+            `${emp.fullName} (${item.workDate}): Tuần ${week.weekNumber} đã khóa từ Thứ 3 tuần sau.`
+          );
+        }
+        continue;
+      }
+
+      const key = `${emp.id}_${item.workDate}`;
+      const existing = existingByKey.get(key);
+      const workDateObj = parseYMD(item.workDate);
+      const pastWeekEdit = isPastWeek(week, today);
+
+      if (!trimmedCode) {
+        if (existing) {
+          toDeletePairs.push({ employeeId: emp.id, workDate: workDateObj });
+          const wkKey = `${emp.id}_${week.year}_${week.weekNumber}`;
+          weeklyOffDatesByEmpWeek.get(wkKey)?.delete(item.workDate);
+          touchedEmpIds.add(emp.id);
+          touchedDeptCodes.add(emp.department.code);
+          touchedDeptIds.add(emp.departmentId);
+          sampleWeek = sampleWeek ?? week;
+          auditLogs.push({
+            employeeId: emp.id,
+            workDate: workDateObj,
+            year: week.year,
+            weekNumber: week.weekNumber,
+            action: 'CELL_DELETE',
+            oldShiftCode: existing.shiftCode,
+            newShiftCode: null,
+            isPastWeekEdit: pastWeekEdit,
+            summary: 'Xóa ca hàng loạt',
+            changedById: req.user!.id,
+          });
+        }
+        continue;
+      }
+
+      // Check shift rule for non-privileged managers
+      let effectiveCode = trimmedCode;
+      if (!canEditAllDepts) {
+        const matched = findMatchingDeptRule(emp.department.shiftRules, trimmedCode);
+        if (!matched) {
+          skippedCount++;
+          if (skippedReasons.length < 10) {
+            skippedReasons.push(
+              `${emp.fullName}: ký hiệu "${trimmedCode}" không thuộc danh mục chuẩn ${emp.department.code}.`
+            );
+          }
+          continue;
+        }
+        effectiveCode = matched.shiftCode;
+      }
+
+      // Enforce max 1 NT per employee per week
+      const wkKey = `${emp.id}_${week.year}_${week.weekNumber}`;
+      const ntSet = weeklyOffDatesByEmpWeek.get(wkKey) ?? new Set<string>();
+      if (isTargetWeeklyOff) {
+        const otherNtDates = Array.from(ntSet).filter((d) => d !== item.workDate);
+        if (otherNtDates.length >= 1) {
+          skippedCount++;
+          if (skippedReasons.length < 10) {
+            skippedReasons.push(
+              `${emp.fullName} (${item.workDate}): đã có 1 ngày NT trong Tuần ${week.weekNumber} (${otherNtDates[0]}).`
+            );
+          }
+          continue;
+        }
+      }
+
+      const deptRules: ShiftRuleInput[] = emp.department.shiftRules.map((r) => ({
+        shiftCode: r.shiftCode,
+        category: r.category,
+        countsAsWork: r.countsAsWork,
+        workDaysWeight: Number(r.workDaysWeight),
+        countsAsLunch: r.countsAsLunch,
+        countsAsDinner: r.countsAsDinner,
+        description: r.description,
+      }));
+      const ev = evaluateShift({
+        departmentCode: emp.department.code,
+        rawShiftCode: effectiveCode,
+        departmentRules: deptRules,
+        includeInLunch: emp.includeInLunch,
+        includeInDinner: emp.includeInDinner,
+      });
+
+      if (existing) {
+        toDeletePairs.push({ employeeId: emp.id, workDate: workDateObj });
+      }
+      if (isTargetWeeklyOff) {
+        ntSet.add(item.workDate);
+        weeklyOffDatesByEmpWeek.set(wkKey, ntSet);
+      } else {
+        ntSet.delete(item.workDate);
+      }
+
+      toInsertRows.push({
+        employeeId: emp.id,
+        workDate: workDateObj,
+        shiftCode: ev.normalizedCode,
+        isWorking: ev.isWorking,
+        workUnits: ev.workUnits,
+        hasLunch: ev.hasLunch,
+        hasDinner: ev.hasDinner,
+        isManualMealOverride: false,
+        cellNote: normalizedNote !== undefined ? normalizedNote : (existing?.cellNote ?? null),
+        updatedById: req.user!.id,
+      });
+
+      touchedEmpIds.add(emp.id);
+      touchedDeptCodes.add(emp.department.code);
+      touchedDeptIds.add(emp.departmentId);
+      sampleWeek = sampleWeek ?? week;
+
+      auditLogs.push({
+        employeeId: emp.id,
+        workDate: workDateObj,
+        year: week.year,
+        weekNumber: week.weekNumber,
+        action: 'CELL_UPDATE',
+        oldShiftCode: existing?.shiftCode ?? null,
+        newShiftCode: ev.normalizedCode,
+        newHasLunch: ev.hasLunch,
+        newHasDinner: ev.hasDinner,
+        isPastWeekEdit: pastWeekEdit,
+        summary: `Sửa hàng loạt → ${ev.normalizedCode}`,
+        changedById: req.user!.id,
+      });
+    }
+
+    const updatedCount = trimmedCode ? toInsertRows.length : toDeletePairs.length;
+
+    if (toDeletePairs.length > 0 || toInsertRows.length > 0) {
+      await prisma.$transaction(async (tx) => {
+        // Delete replaced/cleared cells in chunks
+        for (const chunk of chunkArray(toDeletePairs, 100)) {
+          await tx.dailySchedule.deleteMany({
+            where: { OR: chunk },
+          });
+        }
+        for (const chunk of chunkArray(toInsertRows, 250)) {
+          await tx.dailySchedule.createMany({ data: chunk, skipDuplicates: true });
+        }
+        for (const chunk of chunkArray(auditLogs, 250)) {
+          await tx.scheduleAuditLog.createMany({ data: chunk });
+        }
+      });
+
+      const actorLabel = req.user!.nickname || req.user!.fullName;
+      const singleDeptId = touchedDeptIds.size === 1 ? Array.from(touchedDeptIds)[0] : null;
+      const deptCodeLabel =
+        touchedDeptCodes.size === 1 ? Array.from(touchedDeptCodes)[0] : 'ALL';
+      const isLeaveBatch = Boolean(
+        trimmedCode && (isTargetWeeklyOff || requiresLeaveApprovalCode(trimmedCode))
+      );
+
+      await recordSystemLog({
+        req,
+        module: 'SCHEDULES',
+        action: 'BATCH_CELLS_UPDATE',
+        severity: 'INFO',
+        targetType: 'WeekSchedule',
+        targetId: sampleWeek ? `${sampleWeek.year}-W${sampleWeek.weekNumber}` : 'BATCH',
+        targetLabel: `Sửa hàng loạt ${updatedCount} ô`,
+        summary: `${actorLabel} sửa hàng loạt ${updatedCount} ô (${touchedEmpIds.size} NV) → ${trimmedCode || 'Xóa ca'}`,
+      });
+
+      await createHrNotification({
+        category: isLeaveBatch ? 'LEAVE' : 'WORK_SHIFT',
+        eventType: isLeaveBatch ? 'SCHEDULE_LEAVE_SELECTED' : 'WORK_SHIFT_BATCH_UPDATED',
+        referenceType: singleDeptId ? 'Department' : 'DailySchedule',
+        referenceId: singleDeptId ?? req.user!.id,
+        departmentId: singleDeptId,
+        departmentCode: deptCodeLabel,
+        actorId: req.user!.id,
+        actorName: actorLabel,
+        employeeName: `${touchedEmpIds.size} nhân sự (${updatedCount} ô)`,
+        employeeCode: null,
+        workDate: minDate,
+        shiftCode: trimmedCode || null,
+        oldShiftCode: null,
+        title: `${deptCodeLabel}: ${actorLabel} sửa hàng loạt ${updatedCount} ô → ${trimmedCode || 'Xóa ca'}`,
+        message: `${sampleWeek ? `Tuần ${String(sampleWeek.weekNumber).padStart(2, '0')} · ` : ''}Đã cập nhật ${updatedCount} ô (${touchedEmpIds.size} NV)${skippedCount > 0 ? `, bỏ qua ${skippedCount} ô` : ''}.`,
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        updatedCount,
+        skippedCount,
+        skippedReasons,
+      },
+    });
   })
 );
 

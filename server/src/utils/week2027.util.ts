@@ -157,11 +157,19 @@ export function getActiveWeekNumber(todayYMD: string = getTodayVN(), year = 2027
 }
 
 /**
- * Kiểm tra xem một tuần đã kết thúc (quá khứ) hay chưa.
- * Tài khoản phòng ban KHÔNG được sửa tuần có endDate < todayYMD.
+ * Kiểm tra xem một tuần đã quá hạn khóa hay chưa.
+ * Quy chế mới: Lịch tuần này (kết thúc Chủ Nhật endDate) vẫn mở vào Thứ 2 tuần sau,
+ * và TỰ ĐỘNG KHÓA từ 00:00 Thứ 3 tuần sau (todayYMD >= endDate + 2 ngày).
+ * Sau khi khóa chỉ tài khoản HCNS/Admin (có quyền schedules.edit_past_week) được sửa.
  */
+export function getWeekLockDateYMD(week: Pick<WeekInfo, 'endDate'>): string {
+  const end = parseYMD(week.endDate);
+  const lockDate = addDaysUTC(end, 2); // Thứ 3 tuần sau
+  return formatYMD(lockDate);
+}
+
 export function isPastWeek(week: Pick<WeekInfo, 'endDate'>, todayYMD: string = getTodayVN()): boolean {
-  return week.endDate < todayYMD;
+  return todayYMD >= getWeekLockDateYMD(week);
 }
 
 export function isDateLockedForNonAdmin(

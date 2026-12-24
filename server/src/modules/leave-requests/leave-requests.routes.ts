@@ -108,20 +108,25 @@ function canViewAllNotifications(req: Request): boolean {
   if (!req.user) return false;
   return (
     isAdminOrHR(req.user.role) ||
-    hasPermission(req.user, 'notifications.view_hr') ||
-    hasPermission(req.user, 'leave_requests.approve_all_depts') ||
-    hasPermission(req.user, 'schedules.view_all_depts')
+    hasPermission(req.user, 'notifications.view_all_depts') ||
+    hasPermission(req.user, 'notifications.view_hr')
   );
 }
 
+function getAllowedNotificationCategories(req: Request): Array<'LEAVE' | 'WORK_SHIFT' | 'OVERTIME'> {
+  if (!req.user) return [];
+  if (isAdminOrHR(req.user.role) || hasPermission(req.user, 'notifications.view_hr')) {
+    return ['LEAVE', 'WORK_SHIFT', 'OVERTIME'];
+  }
+  const cats: Array<'LEAVE' | 'WORK_SHIFT' | 'OVERTIME'> = [];
+  if (hasPermission(req.user, 'notifications.receive_leave')) cats.push('LEAVE');
+  if (hasPermission(req.user, 'notifications.receive_work_shift')) cats.push('WORK_SHIFT');
+  if (hasPermission(req.user, 'notifications.receive_overtime')) cats.push('OVERTIME');
+  return cats;
+}
+
 function canReceiveHrNotifications(req: Request): boolean {
-  if (!req.user) return false;
-  return (
-    canViewAllNotifications(req) ||
-    hasPermission(req.user, 'leave_requests.approve') ||
-    hasPermission(req.user, 'leave_requests.submit') ||
-    hasPermission(req.user, 'schedules.view')
-  );
+  return getAllowedNotificationCategories(req).length > 0;
 }
 
 function resolveNotificationDeptScope(req: Request, requestedDeptId?: string | null): string | undefined {
@@ -184,11 +189,33 @@ router.get(
       });
     }
 
+    const allowedCategories = getAllowedNotificationCategories(req);
     const rawCategory = typeof req.query.category === 'string' ? req.query.category.toUpperCase() : 'ALL';
     const category =
       rawCategory === 'LEAVE' || rawCategory === 'WORK_SHIFT' || rawCategory === 'OVERTIME'
         ? rawCategory
         : undefined;
+
+    if (category && !allowedCategories.includes(category)) {
+      return res.json({
+        success: true,
+        data: {
+          items: [],
+          total: 0,
+          hasMore: false,
+          unreadCount: 0,
+          counts: {
+            unreadTotal: 0,
+            unreadLeave: 0,
+            unreadWorkShift: 0,
+            unreadOvertime: 0,
+            totalLeave: 0,
+            totalWorkShift: 0,
+            totalOvertime: 0,
+          },
+        },
+      });
+    }
 
     const requestedDeptId =
       typeof req.query.departmentId === 'string' && req.query.departmentId.trim()
@@ -237,6 +264,7 @@ router.get(
 
     const baseScopeWhere: Prisma.HrNotificationWhereInput = {
       ...(deptScope ? { departmentId: deptScope } : {}),
+      category: { in: allowedCategories },
     };
 
     const andConditions: Prisma.HrNotificationWhereInput[] = [];
@@ -348,9 +376,10 @@ router.get(
 router.patch(
   '/hr-notifications/read-all',
   asyncHandler(async (req, res) => {
-    if (!canReceiveHrNotifications(req)) {
-      throw Errors.forbiddenRole('Bạn không có quyền thao tác thông báo này.');
+    if (!canReceiveHrNotifications(req) || (!hasPermission(req.user, 'notifications.mark_read') && !hasPermission(req.user, 'notifications.view_hr'))) {
+      throw Errors.forbiddenRole('Bạn không có quyền đánh dấu đã đọc thông báo.');
     }
+    const allowedCategories = getAllowedNotificationCategories(req);
     const parsed = readAllNotificationsSchema.parse({
       category:
         typeof req.body?.category === 'string'
@@ -372,7 +401,9 @@ router.patch(
     }
 
     const categoryFilter =
-      parsed.category && parsed.category !== 'ALL' ? { category: parsed.category } : {};
+      parsed.category && parsed.category !== 'ALL'
+        ? { category: allowedCategories.includes(parsed.category) ? parsed.category : '__NONE__' }
+        : { category: { in: allowedCategories } };
 
     const result = await prisma.hrNotification.updateMany({
       where: {
@@ -389,9 +420,10 @@ router.patch(
 router.patch(
   '/hr-notifications/:notifId/read',
   asyncHandler(async (req, res) => {
-    if (!canReceiveHrNotifications(req)) {
-      throw Errors.forbiddenRole('Bạn không có quyền thao tác thông báo này.');
+    if (!canReceiveHrNotifications(req) || (!hasPermission(req.user, 'notifications.mark_read') && !hasPermission(req.user, 'notifications.view_hr'))) {
+      throw Errors.forbiddenRole('Bạn không có quyền đánh dấu đã đọc thông báo.');
     }
+    const allowedCategories = getAllowedNotificationCategories(req);
     const notifId = String(req.params.notifId);
     const existing = await prisma.hrNotification.findUnique({ where: { id: notifId } });
     if (!existing) throw Errors.notFound('Không tìm thấy thông báo.');
@@ -412,9 +444,10 @@ router.patch(
 router.patch(
   '/hr-notifications/:notifId/unread',
   asyncHandler(async (req, res) => {
-    if (!canReceiveHrNotifications(req)) {
-      throw Errors.forbiddenRole('Bạn không có quyền thao tác thông báo này.');
+    if (!canReceiveHrNotifications(req) || (!hasPermission(req.user, 'notifications.mark_read') && !hasPermission(req.user, 'notifications.view_hr'))) {
+      throw Errors.forbiddenRole('Bạn không có quyền đánh dấu đã đọc thông báo.');
     }
+    const allowedCategories = getAllowedNotificationCategories(req);
     const notifId = String(req.params.notifId);
     const existing = await prisma.hrNotification.findUnique({ where: { id: notifId } });
     if (!existing) throw Errors.notFound('Không tìm thấy thông báo.');
@@ -657,8 +690,10 @@ router.post(
       },
     });
 
+    const canHrConfirm = hasPermission(req.user, 'leave_requests.hr_confirm');
     const canImmediateApprove =
       body.applyImmediately &&
+      canHrConfirm &&
       hasPermission(req.user, 'leave_requests.approve') &&
       (hasPermission(req.user, 'leave_requests.approve_all_depts') ||
         req.user!.departmentId === employee.departmentId);
@@ -903,6 +938,51 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
     throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt đơn nghỉ cho bộ phận của mình.');
   }
 
+  // Quy chế mới: Trừ NT, mọi loại nghỉ khác đều bắt buộc tài khoản Phòng HCNS xác nhận mới được APPROVED
+  const canHrConfirm = hasPermission(req.user, 'leave_requests.hr_confirm');
+  const isNtLeave = existing.requestedShiftCode.trim().toUpperCase() === 'NT';
+  if (!canHrConfirm && !isNtLeave) {
+    if (existing.status === 'PENDING_DEPT_MANAGER') {
+      const forwarded = await prisma.leaveRequest.update({
+        where: { id },
+        data: {
+          status: 'PENDING_HR',
+          deptReviewedById: req.user!.id,
+          deptReviewedAt: new Date(),
+          deptReviewNote: body.reviewNote?.trim() || 'Đã duyệt bước bộ phận — chuyển HCNS xác nhận',
+        },
+        include: {
+          employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
+          department: { select: { id: true, code: true, name: true } },
+          requestedBy: { select: { id: true, fullName: true, role: true } },
+          deptReviewedBy: { select: { id: true, fullName: true, role: true } },
+          hrReviewedBy: { select: { id: true, fullName: true, role: true } },
+        },
+      });
+      await createHrNotification({
+        category: 'LEAVE',
+        eventType: 'LEAVE_FORWARDED_TO_HR',
+        referenceType: 'LeaveRequest',
+        referenceId: forwarded.id,
+        departmentId: existing.departmentId,
+        departmentCode: existing.employee.department.code,
+        actorName: req.user!.nickname || req.user!.fullName,
+        actorId: req.user!.id,
+        employeeName: existing.employee.fullName,
+        employeeCode: existing.employee.employeeCode,
+        workDate: existing.workDate,
+        shiftCode: existing.requestedShiftCode,
+        oldShiftCode: existing.previousShiftCode,
+        title: `${existing.employee.department.code}: Chờ HCNS xác nhận nghỉ ${existing.requestedShiftCode} — ${existing.employee.fullName}`,
+        message: `Ngày ${formatYMD(existing.workDate)} · Đã duyệt bước bộ phận, chờ Phòng HCNS xác nhận cuối.`,
+      });
+      return res.json({ success: true, data: serializeLeaveRequest(forwarded) });
+    }
+    throw Errors.forbiddenRole(
+      'Đơn nghỉ này đang chờ tài khoản Phòng HCNS xác nhận duyệt cuối. Chỉ HCNS mới được chốt duyệt.'
+    );
+  }
+
   const workDateYMD = formatYMD(existing.workDate);
   const today = getTodayVN();
   const week = getWeekByDate(workDateYMD, existing.year);
@@ -928,7 +1008,7 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
     });
     if (!resolvedLock.canEdit) {
       throw Errors.weekLocked(
-        `Tuần ${week.weekNumber} đã khóa sau Chủ Nhật. Chỉ Admin mới có thể duyệt ghi nhận vào tuần đã qua.`
+        `Tuần ${week.weekNumber} đã khóa từ Thứ 3 tuần sau. Chỉ Phòng HCNS / Admin mới có thể duyệt ghi nhận vào tuần đã khóa.`
       );
     }
   }
@@ -1107,7 +1187,7 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
 
 router.post(
   '/batch-approve',
-  requirePermission('leave_requests.approve'),
+  requirePermission('leave_requests.hr_confirm'),
   asyncHandler(async (req, res) => {
     const body = batchApproveSchema.parse(req.body ?? {});
     const uniqueIds = Array.from(new Set(body.ids));

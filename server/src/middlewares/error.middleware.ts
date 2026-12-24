@@ -58,6 +58,15 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
         },
       });
     }
+    if (err.code === 'P1017' || err.code === 'P1001' || err.code === 'P1002') {
+      return res.status(503).json({
+        success: false,
+        error: {
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'Kết nối cơ sở dữ liệu tạm gián đoạn. Vui lòng thử lại sau vài giây.',
+        },
+      });
+    }
   }
 
   console.error('[Unhandled Error]', err);

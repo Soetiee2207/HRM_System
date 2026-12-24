@@ -30,6 +30,7 @@ import type {
   OvertimeSummaryResponse,
 } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select } from '@/components/ui/primitives';
+import { MobileFilterSheet } from '@/components/ui/MobileFilterSheet';
 import { cn } from '@/lib/utils';
 
 type OvertimeTab = 'DETAIL' | 'SUMMARY' | 'CALENDAR';
@@ -66,6 +67,76 @@ function fmtHours(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, '');
 }
 
+function CarryOverInlineCell({
+  value,
+  note,
+  editable,
+  onSave,
+}: {
+  value: number;
+  note?: string | null;
+  editable: boolean;
+  onSave: (next: number) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    setEditing(false);
+    const parsed = Number(draft.replace(',', '.'));
+    if (Number.isNaN(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const rounded = Math.round(parsed * 100) / 100;
+    if (rounded !== value) onSave(rounded);
+  };
+
+  if (editing && editable) {
+    return (
+      <input
+        type="number"
+        step="0.5"
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') commit();
+          if (e.key === 'Escape') {
+            setDraft(String(value));
+            setEditing(false);
+          }
+        }}
+        className="w-14 rounded border border-indigo-400 bg-white px-1 py-0.5 text-center text-[11px] font-bold text-indigo-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={!editable}
+      title={
+        editable
+          ? `Bấm để sửa giờ TC tồn năm trước${note ? ` (${note})` : ''}`
+          : note || 'Giờ tăng ca tồn năm trước'
+      }
+      onClick={() => editable && setEditing(true)}
+      className={cn(
+        'inline-flex min-w-[40px] items-center justify-center rounded px-1.5 py-0.5 font-semibold tabular-nums text-indigo-800',
+        editable ? 'cursor-pointer hover:bg-indigo-100 hover:underline' : 'cursor-default'
+      )}
+    >
+      {fmtHours(value)}
+    </button>
+  );
+}
+
 function getPeriodOptionLabel(m: number): string {
   const prevM = m === 1 ? 12 : m - 1;
   const p = (n: number) => String(n).padStart(2, '0');
@@ -77,8 +148,9 @@ export function OvertimePage() {
   const queryClient = useQueryClient();
 
   const canViewAllDepts =
-    hasPermission(user, 'overtime.approve_all_depts') ||
-    hasPermission(user, 'employees.view_all_depts');
+    user?.role === 'ADMIN' ||
+    user?.role === 'HR_MANAGER' ||
+    hasPermission(user, 'overtime.approve_all_depts');
   const canSubmitOt =
     hasPermission(user, 'overtime.submit') || hasPermission(user, 'overtime.approve');
   const canDeductCompOff =
@@ -89,6 +161,7 @@ export function OvertimePage() {
     hasPermission(user, 'overtime.view') ||
     canApproveOt;
   const canLockPeriod = hasPermission(user, 'overtime.lock');
+  const canManageCarryOver = hasPermission(user, 'overtime.manage_carryover');
 
   const [activeTab, setActiveTab] = useState<OvertimeTab>('DETAIL');
   const [year] = useState<number>(2027);
@@ -111,7 +184,7 @@ export function OvertimePage() {
   const { data: departments = [] } = useQuery<Department[]>({
     queryKey: ['departments-list'],
     queryFn: async () => (await http.get('/departments')).data.data,
-    enabled: canViewAllDepts || activeTab === 'CALENDAR',
+    enabled: canViewAllDepts,
   });
 
   const { data, isLoading } = useQuery<{
@@ -254,6 +327,23 @@ export function OvertimePage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
+  const saveCarryOverMutation = useMutation({
+    mutationFn: async ({
+      employeeId,
+      carryOverHours,
+      note,
+    }: {
+      employeeId: string;
+      carryOverHours: number;
+      note?: string | null;
+    }) => http.put('/overtime/carryover', { employeeId, year, carryOverHours, note }),
+    onSuccess: () => {
+      toast.success('Đã cập nhật giờ TC tồn năm trước.');
+      invalidateAll();
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   const lockPeriodMutation = useMutation({
     mutationFn: async (isLocked: boolean) =>
       http.patch('/overtime/period-lock', { year, month: calendarMonth, isLocked }),
@@ -305,8 +395,129 @@ export function OvertimePage() {
   const isCalendarLocked = Boolean(calendarData?.lock?.isLocked);
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0">
+    <div className="flex h-full flex-col overflow-x-hidden overflow-y-hidden bg-white">
+      {/* Mobile Compact 1-Row Header */}
+      <header className="flex h-12 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-3 shrink-0 md:hidden">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Clock className="h-4 w-4 text-emerald-700 shrink-0" />
+          <span className="truncate text-sm font-bold text-zinc-950">
+            Tăng ca {month > 0 ? `T${String(month).padStart(2, '0')}` : year}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {canSubmitOt && (
+            <Button
+              size="sm"
+              className="h-9 px-2.5 text-xs"
+              onClick={() => {
+                setEditingItem(null);
+                setOtFormOpen(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Tạo TC</span>
+            </Button>
+          )}
+          <MobileFilterSheet
+            title="Lọc & Thao tác Tăng ca"
+            activeCount={
+              (departmentId ? 1 : 0) +
+              (statusFilter ? 1 : 0) +
+              (entryTypeFilter ? 1 : 0) +
+              (search.trim() ? 1 : 0)
+            }
+            onReset={() => {
+              setDepartmentId('');
+              setStatusFilter('');
+              setEntryTypeFilter('');
+              setSearch('');
+            }}
+          >
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Kỳ tăng ca</label>
+              <Select
+                className="h-10 w-full text-xs"
+                value={String(month)}
+                onChange={(e) => setMonth(Number(e.target.value))}
+              >
+                {activeTab !== 'CALENDAR' && <option value="0">Cả năm {year}</option>}
+                {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                  <option key={m} value={m}>
+                    {getPeriodOptionLabel(m)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-zinc-700">Tìm nhân sự</label>
+              <Input
+                className="h-10 text-xs"
+                placeholder="Tìm tên, mã NV..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            {canViewAllDepts && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-zinc-700">Bộ phận</label>
+                <Select
+                  className="h-10 w-full text-xs"
+                  value={departmentId}
+                  onChange={(e) => setDepartmentId(e.target.value)}
+                >
+                  <option value="">Tất cả bộ phận</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+            {activeTab === 'DETAIL' && (
+              <div className="grid grid-cols-2 gap-2">
+                <Select
+                  className="h-10 w-full text-xs"
+                  value={entryTypeFilter}
+                  onChange={(e) => setEntryTypeFilter(e.target.value)}
+                >
+                  <option value="">Mọi loại</option>
+                  <option value="OVERTIME">Tăng ca</option>
+                  <option value="COMP_OFF_DEDUCT">Trừ bù</option>
+                </Select>
+                <Select
+                  className="h-10 w-full text-xs"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                >
+                  <option value="">Mọi TT</option>
+                  <option value="PENDING_HR">Chờ duyệt</option>
+                  <option value="APPROVED">Đã duyệt</option>
+                  <option value="REJECTED">Từ chối</option>
+                </Select>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2 border-t border-zinc-100 pt-3">
+              {canDeductCompOff && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-amber-300 text-amber-800"
+                  onClick={() => setDeductFormOpen(true)}
+                >
+                  <MinusCircle className="h-3.5 w-3.5" /> Trừ bù giờ
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={handleExport} disabled={exporting}>
+                <Download className="h-3.5 w-3.5" /> Xuất Excel
+              </Button>
+            </div>
+          </MobileFilterSheet>
+        </div>
+      </header>
+
+      {/* Desktop Header */}
+      <header className="hidden md:flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-6 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
             <Clock className="h-4 w-4 text-emerald-700" />
@@ -421,7 +632,7 @@ export function OvertimePage() {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="hidden md:flex flex-wrap items-center gap-2">
           <Select
             className="h-8 w-[178px] text-xs bg-white"
             value={String(month)}
@@ -435,7 +646,7 @@ export function OvertimePage() {
             ))}
           </Select>
 
-          {(canViewAllDepts || activeTab === 'CALENDAR') && (
+          {canViewAllDepts && (
             <Select
               className="h-8 w-[155px] text-xs bg-white"
               value={departmentId}
@@ -705,22 +916,23 @@ export function OvertimePage() {
                     <th className="px-3 py-2.5">Họ và tên</th>
                     <th className="px-3 py-2.5">Chức vụ</th>
                     <th className="px-3 py-2.5 text-center">Lượt duyệt</th>
+                    <th className="px-3 py-2.5 text-center text-indigo-800 bg-indigo-50/70">TC tồn</th>
                     <th className="px-3 py-2.5 text-center">Tổng giờ TC</th>
                     <th className="px-3 py-2.5 text-center">Tổng giờ bù</th>
-                    <th className="px-3 py-2.5 text-center">Còn lại kỳ</th>
+                    <th className="px-3 py-2.5 text-center">Tổng giờ còn</th>
                     <th className="px-3 py-2.5 text-center">Quỹ bù lũy kế</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-200">
                   {isLoadingSummary ? (
                     <tr>
-                      <td colSpan={9} className="py-10 text-center text-zinc-500">
+                      <td colSpan={10} className="py-10 text-center text-zinc-500">
                         Đang tổng hợp...
                       </td>
                     </tr>
                   ) : !summaryData || summaryData.departments.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-10 text-center text-zinc-500">
+                      <td colSpan={10} className="py-10 text-center text-zinc-500">
                         Chưa có dữ liệu phát sinh trong kỳ này.
                       </td>
                     </tr>
@@ -729,13 +941,14 @@ export function OvertimePage() {
                       {summaryData.departments.map((dept) => (
                         <Fragment key={dept.departmentId}>
                           <tr className="bg-emerald-50/70">
-                            <td colSpan={9} className="px-3 py-1.5 font-semibold text-emerald-900">
+                            <td colSpan={10} className="px-3 py-1.5 font-semibold text-emerald-900">
                               {dept.code} — {dept.name} ({dept.employees.length} NV)
                             </td>
                           </tr>
                           {dept.employees.map((emp, idx) => {
+                            const carry = emp.carryOverHours ?? 0;
                             const remPeriod =
-                              emp.totalApprovedHours - emp.usedCompOffHoursInPeriod;
+                              carry + emp.totalApprovedHours - emp.usedCompOffHoursInPeriod;
                             return (
                               <tr key={emp.employeeId} className="hover:bg-zinc-50">
                                 <td className="px-3 py-2 text-center text-zinc-500">{idx + 1}</td>
@@ -743,6 +956,19 @@ export function OvertimePage() {
                                 <td className="px-3 py-2 font-medium text-zinc-900">{emp.fullName}</td>
                                 <td className="px-3 py-2 text-zinc-600">{emp.position}</td>
                                 <td className="px-3 py-2 text-center tabular-nums">{emp.approvedCount}</td>
+                                <td className="px-2 py-1.5 text-center bg-indigo-50/40">
+                                  <CarryOverInlineCell
+                                    value={carry}
+                                    note={emp.carryOverNote}
+                                    editable={canManageCarryOver}
+                                    onSave={(val) =>
+                                      saveCarryOverMutation.mutate({
+                                        employeeId: emp.employeeId,
+                                        carryOverHours: val,
+                                      })
+                                    }
+                                  />
+                                </td>
                                 <td className="px-3 py-2 text-center font-semibold text-emerald-700 tabular-nums">
                                   {fmtHours(emp.totalApprovedHours)}h
                                 </td>
@@ -771,6 +997,9 @@ export function OvertimePage() {
                             <td colSpan={5} className="px-3 py-1.5 text-right text-emerald-900">
                               Tổng {dept.code}
                             </td>
+                            <td className="px-3 py-1.5 text-center text-indigo-800 bg-indigo-50/40 tabular-nums">
+                              {fmtHours(dept.totals.totalCarryOverHours ?? 0)}h
+                            </td>
                             <td className="px-3 py-1.5 text-center text-emerald-800 tabular-nums">
                               {fmtHours(dept.totals.totalApprovedHours)}h
                             </td>
@@ -780,7 +1009,9 @@ export function OvertimePage() {
                             <td className="px-3 py-1.5 text-center font-bold text-zinc-900 tabular-nums">
                               {fmtHours(
                                 dept.totals.remainingPeriodHours ??
-                                  dept.totals.totalApprovedHours - dept.totals.usedCompOffHoursInPeriod
+                                  (dept.totals.totalCarryOverHours ?? 0) +
+                                    dept.totals.totalApprovedHours -
+                                    dept.totals.usedCompOffHoursInPeriod
                               )}
                               h
                             </td>
@@ -795,6 +1026,9 @@ export function OvertimePage() {
                           TỔNG TOÀN CÔNG TY ({summaryData.companyTotals.employeeCount} NV)
                         </td>
                         <td className="px-3 py-2 text-center tabular-nums">
+                          {fmtHours(summaryData.companyTotals.totalCarryOverHours ?? 0)}h
+                        </td>
+                        <td className="px-3 py-2 text-center tabular-nums">
                           {fmtHours(summaryData.companyTotals.totalApprovedHours)}h
                         </td>
                         <td className="px-3 py-2 text-center tabular-nums">
@@ -803,7 +1037,8 @@ export function OvertimePage() {
                         <td className="px-3 py-2 text-center tabular-nums">
                           {fmtHours(
                             summaryData.companyTotals.remainingPeriodHours ??
-                              summaryData.companyTotals.totalApprovedHours -
+                              (summaryData.companyTotals.totalCarryOverHours ?? 0) +
+                                summaryData.companyTotals.totalApprovedHours -
                                 summaryData.companyTotals.usedCompOffHoursInPeriod
                           )}
                           h
@@ -887,21 +1122,27 @@ export function OvertimePage() {
                               Còn {fmtHours(emp.remainingHours)}h
                             </span>
                           </div>
-                          <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-zinc-50 p-1.5 text-center text-[11px] tabular-nums">
+                          <div className="grid grid-cols-4 gap-1 rounded-lg bg-zinc-50 p-1.5 text-center text-[10px] tabular-nums">
                             <div>
-                              <div className="text-[10px] text-zinc-500">Tổng TC</div>
+                              <div className="text-[9px] text-indigo-600">TC tồn</div>
+                              <div className="font-bold text-indigo-800">
+                                {fmtHours(emp.carryOverHours ?? 0)}h
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[9px] text-zinc-500">TC kỳ</div>
                               <div className="font-bold text-emerald-800">
                                 {fmtHours(emp.totalOvertimeHours)}h
                               </div>
                             </div>
                             <div>
-                              <div className="text-[10px] text-zinc-500">Tổng bù</div>
+                              <div className="text-[9px] text-zinc-500">Bù</div>
                               <div className="font-bold text-amber-800">
                                 {fmtHours(emp.totalCompOffHours)}h
                               </div>
                             </div>
                             <div>
-                              <div className="text-[10px] text-zinc-500">Còn lại</div>
+                              <div className="text-[9px] text-zinc-500">Còn</div>
                               <div className="font-bold text-zinc-900">
                                 {fmtHours(emp.remainingHours)}h
                               </div>
@@ -972,7 +1213,10 @@ export function OvertimePage() {
                           <div className="text-[9px] font-normal text-zinc-500">{d.dayLabel}</div>
                         </th>
                       ))}
-                      <th className="sticky top-0 right-[144px] z-30 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-50 border-b border-l border-r border-zinc-200 px-1.5 py-2 text-center text-emerald-900 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                      <th className="sticky top-0 right-[216px] z-30 box-border w-[72px] min-w-[72px] max-w-[72px] bg-indigo-50 border-b border-l border-r border-zinc-200 px-1.5 py-2 text-center text-indigo-900 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                        TC tồn
+                      </th>
+                      <th className="sticky top-0 right-[144px] z-30 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-50 border-b border-r border-zinc-200 px-1.5 py-2 text-center text-emerald-900">
                         Tổng giờ TC
                       </th>
                       <th className="sticky top-0 right-[72px] z-30 box-border w-[72px] min-w-[72px] max-w-[72px] bg-amber-50 border-b border-r border-zinc-200 px-1.5 py-2 text-center text-amber-900">
@@ -1005,7 +1249,7 @@ export function OvertimePage() {
                             <Fragment key={dept.departmentId}>
                               <tr>
                                 <td
-                                  colSpan={3 + dayCount + 3}
+                                  colSpan={3 + dayCount + 4}
                                   className="bg-emerald-100 border-b border-emerald-200 px-3 py-1.5 font-semibold text-emerald-950"
                                 >
                                   <span className="sticky left-3 inline-block whitespace-nowrap">
@@ -1071,7 +1315,20 @@ export function OvertimePage() {
                                         </td>
                                       );
                                     })}
-                                    <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-50 border-b border-l border-r border-zinc-200 px-1.5 py-1.5 text-center font-semibold text-emerald-800 tabular-nums shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                                    <td className="sticky right-[216px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-indigo-50 border-b border-l border-r border-zinc-200 px-1 py-1 text-center shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                                      <CarryOverInlineCell
+                                        value={emp.carryOverHours ?? 0}
+                                        note={emp.carryOverNote}
+                                        editable={canManageCarryOver}
+                                        onSave={(val) =>
+                                          saveCarryOverMutation.mutate({
+                                            employeeId: emp.employeeId,
+                                            carryOverHours: val,
+                                          })
+                                        }
+                                      />
+                                    </td>
+                                    <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-50 border-b border-r border-zinc-200 px-1.5 py-1.5 text-center font-semibold text-emerald-800 tabular-nums">
                                       {emp.totalOvertimeHours > 0 ? fmtHours(emp.totalOvertimeHours) : '0'}
                                     </td>
                                     <td className="sticky right-[72px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-amber-50 border-b border-r border-zinc-200 px-1.5 py-1.5 text-center font-semibold text-amber-800 tabular-nums">
@@ -1103,7 +1360,10 @@ export function OvertimePage() {
                                   colSpan={dayCount}
                                   className="bg-emerald-50 border-b-2 border-emerald-200"
                                 />
-                                <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-100 border-b-2 border-l border-r border-emerald-200 px-1.5 py-1.5 text-center text-emerald-950 tabular-nums shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                                <td className="sticky right-[216px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-indigo-100 border-b-2 border-l border-r border-emerald-200 px-1.5 py-1.5 text-center text-indigo-950 tabular-nums shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                                  {fmtHours(dept.totals.totalCarryOverHours ?? 0)}
+                                </td>
+                                <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-100 border-b-2 border-r border-emerald-200 px-1.5 py-1.5 text-center text-emerald-950 tabular-nums">
                                   {fmtHours(dept.totals.totalOvertimeHours)}
                                 </td>
                                 <td className="sticky right-[72px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-amber-100 border-b-2 border-r border-emerald-200 px-1.5 py-1.5 text-center text-amber-950 tabular-nums">
@@ -1125,27 +1385,32 @@ export function OvertimePage() {
                             </Fragment>
                           ));
                         })()}
-                        <tr className="text-white font-bold">
-                          <td
-                            colSpan={3}
-                            className="sticky left-0 z-10 box-border w-[292px] min-w-[292px] max-w-[292px] bg-emerald-900 border-r border-emerald-800 px-3 py-2 text-left whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.18)]"
-                          >
-                            TỔNG TOÀN CÔNG TY ({calendarData.companyTotals.employeeCount} NV)
-                          </td>
-                          <td
-                            colSpan={calendarData.period.days.length}
-                            className="bg-emerald-900"
-                          />
-                          <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-900 border-l border-r border-emerald-800 px-1.5 py-2 text-center tabular-nums shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.18)]">
-                            {fmtHours(calendarData.companyTotals.totalOvertimeHours)}
-                          </td>
-                          <td className="sticky right-[72px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-900 border-r border-emerald-800 px-1.5 py-2 text-center tabular-nums">
-                            {fmtHours(calendarData.companyTotals.totalCompOffHours)}
-                          </td>
-                          <td className="sticky right-0 z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-950 px-1.5 py-2 text-center tabular-nums">
-                            {fmtHours(calendarData.companyTotals.remainingHours)}
-                          </td>
-                        </tr>
+                        {calendarData.departments.length > 1 && (
+                          <tr className="text-white font-bold">
+                            <td
+                              colSpan={3}
+                              className="sticky left-0 z-10 box-border w-[292px] min-w-[292px] max-w-[292px] bg-emerald-900 border-r border-emerald-800 px-3 py-2 text-left whitespace-nowrap shadow-[2px_0_4px_-2px_rgba(0,0,0,0.18)]"
+                            >
+                              TỔNG TOÀN CÔNG TY ({calendarData.companyTotals.employeeCount} NV)
+                            </td>
+                            <td
+                              colSpan={calendarData.period.days.length}
+                              className="bg-emerald-900"
+                            />
+                            <td className="sticky right-[216px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-indigo-950 border-l border-r border-emerald-800 px-1.5 py-2 text-center tabular-nums shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.18)]">
+                              {fmtHours(calendarData.companyTotals.totalCarryOverHours ?? 0)}
+                            </td>
+                            <td className="sticky right-[144px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-900 border-r border-emerald-800 px-1.5 py-2 text-center tabular-nums">
+                              {fmtHours(calendarData.companyTotals.totalOvertimeHours)}
+                            </td>
+                            <td className="sticky right-[72px] z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-900 border-r border-emerald-800 px-1.5 py-2 text-center tabular-nums">
+                              {fmtHours(calendarData.companyTotals.totalCompOffHours)}
+                            </td>
+                            <td className="sticky right-0 z-10 box-border w-[72px] min-w-[72px] max-w-[72px] bg-emerald-950 px-1.5 py-2 text-center tabular-nums">
+                              {fmtHours(calendarData.companyTotals.remainingHours)}
+                            </td>
+                          </tr>
+                        )}
                       </>
                     )}
                   </tbody>
@@ -1265,6 +1530,15 @@ export function OvertimePage() {
   );
 }
 
+function normalizeSearchVi(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .trim();
+}
+
 function OvertimeFormModal({
   open,
   editingItem,
@@ -1287,11 +1561,16 @@ function OvertimeFormModal({
   const [approveImmediately, setApproveImmediately] = useState(canApproveOt);
   const [saving, setSaving] = useState(false);
 
-  const { data: empList = [] } = useQuery<Employee[]>({
+  const { data: empList = [], isLoading: loadingEmps } = useQuery<Employee[]>({
     queryKey: ['employees-for-overtime'],
-    queryFn: async () =>
-      (await http.get('/employees', { params: { status: 'ACTIVE', limit: 600 } })).data.data.items,
+    queryFn: async () => {
+      const payload = (await http.get('/employees', { params: { status: 'ACTIVE' } })).data?.data;
+      if (Array.isArray(payload)) return payload as Employee[];
+      if (payload && Array.isArray(payload.items)) return payload.items as Employee[];
+      return [];
+    },
     enabled: open && !editingItem,
+    staleTime: 60 * 1000,
   });
 
   useEffect(() => {
@@ -1313,14 +1592,14 @@ function OvertimeFormModal({
   }, [open, editingItem, canApproveOt]);
 
   const filteredEmps = useMemo(() => {
-    const q = empSearch.trim().toLowerCase();
+    const q = normalizeSearchVi(empSearch);
     if (!q) return empList;
-    return empList.filter(
-      (e) =>
-        e.fullName.toLowerCase().includes(q) ||
-        e.employeeCode.toLowerCase().includes(q) ||
-        (e.department?.code ?? '').toLowerCase().includes(q)
-    );
+    return empList.filter((e) => {
+      const hay = normalizeSearchVi(
+        `${e.fullName} ${e.employeeCode} ${e.caddieNumber ?? ''} ${e.department?.code ?? ''} ${e.position ?? ''}`
+      );
+      return hay.includes(q);
+    });
   }, [empList, empSearch]);
 
   const preview = calcDurationPreview(startTime, endTime);
@@ -1377,16 +1656,47 @@ function OvertimeFormModal({
       <form onSubmit={handleSubmit} className="space-y-4">
         {!editingItem ? (
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <Label className="mb-0">Chọn nhân sự ({selectedEmpIds.length})</Label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Label className="mb-0">Chọn nhân sự ({selectedEmpIds.length})</Label>
+                {filteredEmps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ids = filteredEmps.map((e) => e.id);
+                      const allPicked = ids.every((id) => selectedEmpIds.includes(id));
+                      setSelectedEmpIds((prev) =>
+                        allPicked
+                          ? prev.filter((id) => !ids.includes(id))
+                          : Array.from(new Set([...prev, ...ids]))
+                      );
+                    }}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    {filteredEmps.every((e) => selectedEmpIds.includes(e.id))
+                      ? 'Bỏ chọn'
+                      : `Chọn tất cả (${filteredEmps.length})`}
+                  </button>
+                )}
+              </div>
               <Input
                 className="h-7 w-48 text-xs"
-                placeholder="Tìm tên, mã NV..."
+                placeholder="Tìm tên, mã NV, #caddie..."
                 value={empSearch}
                 onChange={(e) => setEmpSearch(e.target.value)}
               />
             </div>
             <div className="max-h-44 overflow-auto rounded-lg border border-zinc-200 divide-y divide-zinc-100">
+              {loadingEmps && (
+                <div className="px-3 py-4 text-center text-xs text-zinc-500">
+                  Đang tải danh sách nhân sự...
+                </div>
+              )}
+              {!loadingEmps && filteredEmps.length === 0 && (
+                <div className="px-3 py-4 text-center text-xs text-zinc-500">
+                  Không tìm thấy nhân sự phù hợp.
+                </div>
+              )}
               {filteredEmps.map((emp) => {
                 const checked = selectedEmpIds.includes(emp.id);
                 return (
@@ -1511,11 +1821,16 @@ function DeductCompOffModal({
   const [allowNegative, setAllowNegative] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const { data: empList = [] } = useQuery<Employee[]>({
+  const { data: empList = [], isLoading: loadingEmps } = useQuery<Employee[]>({
     queryKey: ['employees-for-overtime'],
-    queryFn: async () =>
-      (await http.get('/employees', { params: { status: 'ACTIVE', limit: 600 } })).data.data.items,
+    queryFn: async () => {
+      const payload = (await http.get('/employees', { params: { status: 'ACTIVE' } })).data?.data;
+      if (Array.isArray(payload)) return payload as Employee[];
+      if (payload && Array.isArray(payload.items)) return payload.items as Employee[];
+      return [];
+    },
     enabled: open && !editingItem,
+    staleTime: 60 * 1000,
   });
 
   useEffect(() => {
@@ -1536,14 +1851,14 @@ function DeductCompOffModal({
   }, [open, editingItem, canApproveOt]);
 
   const filteredEmps = useMemo(() => {
-    const q = empSearch.trim().toLowerCase();
+    const q = normalizeSearchVi(empSearch);
     if (!q) return empList;
-    return empList.filter(
-      (e) =>
-        e.fullName.toLowerCase().includes(q) ||
-        e.employeeCode.toLowerCase().includes(q) ||
-        (e.department?.code ?? '').toLowerCase().includes(q)
-    );
+    return empList.filter((e) => {
+      const hay = normalizeSearchVi(
+        `${e.fullName} ${e.employeeCode} ${e.caddieNumber ?? ''} ${e.department?.code ?? ''} ${e.position ?? ''}`
+      );
+      return hay.includes(q);
+    });
   }, [empList, empSearch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1598,16 +1913,47 @@ function DeductCompOffModal({
       <form onSubmit={handleSubmit} className="space-y-4">
         {!editingItem ? (
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <Label className="mb-0">Chọn nhân sự ({selectedEmpIds.length})</Label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Label className="mb-0">Chọn nhân sự ({selectedEmpIds.length})</Label>
+                {filteredEmps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ids = filteredEmps.map((e) => e.id);
+                      const allPicked = ids.every((id) => selectedEmpIds.includes(id));
+                      setSelectedEmpIds((prev) =>
+                        allPicked
+                          ? prev.filter((id) => !ids.includes(id))
+                          : Array.from(new Set([...prev, ...ids]))
+                      );
+                    }}
+                    className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    {filteredEmps.every((e) => selectedEmpIds.includes(e.id))
+                      ? 'Bỏ chọn'
+                      : `Chọn tất cả (${filteredEmps.length})`}
+                  </button>
+                )}
+              </div>
               <Input
                 className="h-7 w-48 text-xs"
-                placeholder="Tìm tên, mã NV..."
+                placeholder="Tìm tên, mã NV, #caddie..."
                 value={empSearch}
                 onChange={(e) => setEmpSearch(e.target.value)}
               />
             </div>
             <div className="max-h-44 overflow-auto rounded-lg border border-zinc-200 divide-y divide-zinc-100">
+              {loadingEmps && (
+                <div className="px-3 py-4 text-center text-xs text-zinc-500">
+                  Đang tải danh sách nhân sự...
+                </div>
+              )}
+              {!loadingEmps && filteredEmps.length === 0 && (
+                <div className="px-3 py-4 text-center text-xs text-zinc-500">
+                  Không tìm thấy nhân sự phù hợp.
+                </div>
+              )}
               {filteredEmps.map((emp) => {
                 const checked = selectedEmpIds.includes(emp.id);
                 const bal = Number((emp as Employee & { compOffBalance?: number }).compOffBalance ?? 0);

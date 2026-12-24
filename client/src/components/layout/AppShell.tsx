@@ -71,16 +71,25 @@ export function AppShell() {
     hasPermission(user, 'overtime.submit') ||
     hasPermission(user, 'overtime.deduct_comp_off') ||
     canApproveOvertime;
-  const canSeeHrNotifications =
+  const canReceiveLeaveNotif =
     isAdminOrHR ||
     hasPermission(user, 'notifications.view_hr') ||
-    hasPermission(user, 'leave_requests.approve_all_depts') ||
-    hasPermission(user, 'schedules.view_all_depts') ||
-    canApproveLeave ||
-    canViewSchedules ||
-    hasPermission(user, 'leave_requests.submit');
+    hasPermission(user, 'notifications.receive_leave');
+  const canReceiveWorkNotif =
+    isAdminOrHR ||
+    hasPermission(user, 'notifications.view_hr') ||
+    hasPermission(user, 'notifications.receive_work_shift');
+  const canReceiveOvertimeNotif =
+    isAdminOrHR ||
+    hasPermission(user, 'notifications.view_hr') ||
+    hasPermission(user, 'notifications.receive_overtime');
+  const canSeeHrNotifications =
+    canReceiveLeaveNotif || canReceiveWorkNotif || canReceiveOvertimeNotif;
   const canViewLeaveApprovals =
-    hasPermission(user, 'leave_requests.submit') || canApproveLeave || canSeeHrNotifications;
+    hasPermission(user, 'leave_requests.submit') ||
+    canApproveLeave ||
+    hasPermission(user, 'leave_requests.hr_confirm') ||
+    canSeeHrNotifications;
 
   const { status: realtimeStatus, lastSyncedAt, syncNow } = useRealtimeSync(Boolean(user));
 
@@ -122,17 +131,24 @@ export function AppShell() {
   const pendingBadgeCount = canApproveLeave ? (leaveBadgeData?.pendingForMeCount ?? 0) : 0;
   const pendingOvertimeCount = canApproveOvertime ? (overtimeBadgeData?.pendingForMeCount ?? 0) : 0;
   const notifCounts = hrNotifBadgeData?.counts;
+  const allowedUnreadLeave = canReceiveLeaveNotif ? (notifCounts?.unreadLeave ?? 0) : 0;
+  const allowedUnreadWork = canReceiveWorkNotif ? (notifCounts?.unreadWorkShift ?? 0) : 0;
+  const allowedUnreadOt = canReceiveOvertimeNotif ? (notifCounts?.unreadOvertime ?? 0) : 0;
   const unreadHrNotifCount = canSeeHrNotifications
-    ? (notifCounts?.unreadTotal ?? hrNotifBadgeData?.unreadCount ?? 0)
+    ? allowedUnreadLeave + allowedUnreadWork + allowedUnreadOt
     : 0;
   const preferredNotifTab =
-    (notifCounts?.unreadLeave ?? 0) > 0
+    allowedUnreadLeave > 0
       ? 'LEAVE_NOTIFS'
-      : (notifCounts?.unreadWorkShift ?? 0) > 0
+      : allowedUnreadWork > 0
         ? 'WORK_NOTIFS'
-        : (notifCounts?.unreadOvertime ?? 0) > 0
+        : allowedUnreadOt > 0
           ? 'OT_NOTIFS'
-          : 'LEAVE_NOTIFS';
+          : canReceiveLeaveNotif
+            ? 'LEAVE_NOTIFS'
+            : canReceiveWorkNotif
+              ? 'WORK_NOTIFS'
+              : 'OT_NOTIFS';
 
   const navItems = [
     { to: '/dashboard', label: 'Tổng quan', title: 'Tổng quan', icon: LayoutDashboard, visible: true, badge: 0 },

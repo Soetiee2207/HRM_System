@@ -114,6 +114,32 @@ test('shouldDeliverPushToSubscription scopes DEPARTMENT_MANAGER to own dept and 
     }),
     true
   );
+
+  // Custom permissions without notifications.receive_overtime should block OVERTIME push
+  const limitedMgr = makeSub({
+    user: {
+      role: 'DEPARTMENT_MANAGER',
+      departmentId: 'dept-1',
+      useCustomPermissions: true,
+      permissions: ['notifications.receive_leave'],
+    },
+  });
+  assert.equal(
+    shouldDeliverPushToSubscription(limitedMgr, {
+      category: 'LEAVE',
+      departmentId: 'dept-1',
+      actorId: 'other',
+    }),
+    true
+  );
+  assert.equal(
+    shouldDeliverPushToSubscription(limitedMgr, {
+      category: 'OVERTIME',
+      departmentId: 'dept-1',
+      actorId: 'other',
+    }),
+    false
+  );
 });
 
 test('deriveDeviceLabel produces concise OS and browser labels', () => {

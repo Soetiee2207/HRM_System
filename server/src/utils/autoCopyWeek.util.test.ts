@@ -49,7 +49,7 @@ test('buildVerbatimCopiedScheduleRows copies all shift codes and meals onto matc
   assert.equal(rows[1].shiftCode, 'NT');
 });
 
-test('Sunday cutoff lock still blocks DEPARTMENT_MANAGER once endDate passes unless overridden', () => {
+test('Tuesday cutoff lock blocks DEPARTMENT_MANAGER starting Tuesday next week while keeping Monday open', () => {
   const week2 = getWeekByNumber(2, 2027)!; // ends Sunday 2027-01-10
   const sundaySameDay = resolveDepartmentWeekLock({
     week: week2,
@@ -65,14 +65,23 @@ test('Sunday cutoff lock still blocks DEPARTMENT_MANAGER once endDate passes unl
     role: 'DEPARTMENT_MANAGER',
     canEditPastWeek: false,
   });
-  assert.equal(mondayAfterSunday.lockMode, 'AUTO_PAST');
-  assert.equal(mondayAfterSunday.canEdit, false);
+  assert.equal(mondayAfterSunday.lockMode, 'OPEN');
+  assert.equal(mondayAfterSunday.canEdit, true);
 
-  const adminOverride = resolveDepartmentWeekLock({
+  const tuesdayNextWeek = resolveDepartmentWeekLock({
     week: week2,
-    todayYMD: '2027-01-11',
+    todayYMD: '2027-01-12',
+    role: 'DEPARTMENT_MANAGER',
+    canEditPastWeek: false,
+  });
+  assert.equal(tuesdayNextWeek.lockMode, 'AUTO_PAST');
+  assert.equal(tuesdayNextWeek.canEdit, false);
+
+  const hrOrAdminOverride = resolveDepartmentWeekLock({
+    week: week2,
+    todayYMD: '2027-01-12',
     role: 'DEPARTMENT_MANAGER',
     canEditPastWeek: true,
   });
-  assert.equal(adminOverride.canEdit, true);
+  assert.equal(hrOrAdminOverride.canEdit, true);
 });

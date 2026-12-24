@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Request, Router } from 'express';
 import ExcelJS from 'exceljs';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -85,6 +85,13 @@ const periodLockSchema = z.object({
   year: z.coerce.number().int().min(2025).max(2035),
   month: z.coerce.number().int().min(1).max(12),
   isLocked: z.boolean(),
+  note: z.string().trim().max(255).optional().nullable(),
+});
+
+const carryoverUpsertSchema = z.object({
+  employeeId: z.string().uuid('Nhân sự không hợp lệ.'),
+  year: z.coerce.number().int().min(2025).max(2035),
+  carryOverHours: z.coerce.number().min(-500, 'Giá trị không hợp lệ.').max(2000, 'Tối đa 2000 giờ.'),
   note: z.string().trim().max(255).optional().nullable(),
 });
 
@@ -309,7 +316,7 @@ async function buildOvertimeSummaryData(params: {
   const search = params.search?.trim() ?? '';
   const range = getDateRangeForOvertimeFilter(params.year, params.month);
 
-  const [departments, otRecords, nbgLeaves] = await Promise.all([
+  const [departments, otRecords, nbgLeaves, carryOvers] = await Promise.all([
     prisma.department.findMany({
       where: {
         isActive: true,
@@ -371,7 +378,22 @@ async function buildOvertimeSummaryData(params: {
         compOffHours: true,
       },
     }),
+    prisma.employeeOvertimeCarryOver.findMany({
+      where: {
+        year: params.year,
+        ...(params.scopedDeptId ? { employee: { departmentId: params.scopedDeptId } } : {}),
+      },
+      select: { employeeId: true, carryOverHours: true, note: true },
+    }),
   ]);
+
+  const carryOverByEmp = new Map<string, { hours: number; note: string | null }>();
+  for (const co of carryOvers) {
+    carryOverByEmp.set(co.employeeId, {
+      hours: round2(Number(co.carryOverHours)),
+      note: co.note ?? null,
+    });
+  }
 
   const aggMap = aggregateOvertimeByEmployee(
     otRecords.map((r) => ({
@@ -402,6 +424,7 @@ async function buildOvertimeSummaryData(params: {
     compOffHours: 0,
     paidOtHours: 0,
     deductedHours: 0,
+    totalCarryOverHours: 0,
     remainingPeriodHours: 0,
     totalApprovedHours: 0,
     pendingHours: 0,
@@ -425,10 +448,14 @@ async function buildOvertimeSummaryData(params: {
             totalApprovedHours: 0,
             pendingHours: 0,
           };
+          const co = carryOverByEmp.get(emp.id);
+          const carryOverHours = co?.hours ?? 0;
           const usedCompOffHoursInPeriod = round2(
             (usedNbgByEmp.get(emp.id) ?? 0) + agg.deductedHours
           );
-          const remainingPeriodHours = round2(agg.totalApprovedHours - usedCompOffHoursInPeriod);
+          const remainingPeriodHours = round2(
+            carryOverHours + agg.totalApprovedHours - usedCompOffHoursInPeriod
+          );
           const remainingCompOffBalance = round2(Number(emp.compOffBalance));
 
           return {
@@ -438,6 +465,8 @@ async function buildOvertimeSummaryData(params: {
             position: emp.position,
             departmentCode: dept.code,
             ...agg,
+            carryOverHours,
+            carryOverNote: co?.note ?? null,
             usedCompOffHoursInPeriod,
             remainingPeriodHours,
             remainingCompOffBalance,
@@ -448,6 +477,7 @@ async function buildOvertimeSummaryData(params: {
           return (
             row.approvedCount > 0 ||
             row.pendingCount > 0 ||
+            row.carryOverHours !== 0 ||
             row.usedCompOffHoursInPeriod > 0 ||
             row.remainingCompOffBalance > 0
           );
@@ -463,6 +493,7 @@ async function buildOvertimeSummaryData(params: {
           compOffHours: round2(acc.compOffHours + r.compOffHours),
           paidOtHours: 0,
           deductedHours: round2(acc.deductedHours + r.deductedHours),
+          totalCarryOverHours: round2(acc.totalCarryOverHours + r.carryOverHours),
           remainingPeriodHours: round2(acc.remainingPeriodHours + r.remainingPeriodHours),
           totalApprovedHours: round2(acc.totalApprovedHours + r.totalApprovedHours),
           pendingHours: round2(acc.pendingHours + r.pendingHours),
@@ -480,6 +511,7 @@ async function buildOvertimeSummaryData(params: {
           compOffHours: 0,
           paidOtHours: 0,
           deductedHours: 0,
+          totalCarryOverHours: 0,
           remainingPeriodHours: 0,
           totalApprovedHours: 0,
           pendingHours: 0,
@@ -494,6 +526,9 @@ async function buildOvertimeSummaryData(params: {
       companyTotals.hours15x = round2(companyTotals.hours15x + deptTotals.hours15x);
       companyTotals.compOffHours = round2(companyTotals.compOffHours + deptTotals.compOffHours);
       companyTotals.deductedHours = round2(companyTotals.deductedHours + deptTotals.deductedHours);
+      companyTotals.totalCarryOverHours = round2(
+        companyTotals.totalCarryOverHours + deptTotals.totalCarryOverHours
+      );
       companyTotals.remainingPeriodHours = round2(
         companyTotals.remainingPeriodHours + deptTotals.remainingPeriodHours
       );
@@ -563,7 +598,7 @@ async function buildOvertimeCalendarData(params: {
   const endDt = parseYMD(period.endDate);
   const search = params.search?.trim() ?? '';
 
-  const [lock, departments, otRecords, nbgLeaves, nbgSchedules] = await Promise.all([
+  const [lock, departments, otRecords, nbgLeaves, nbgSchedules, carryOvers] = await Promise.all([
     prisma.overtimePeriodLock.findUnique({
       where: { uq_overtime_period_lock: { year: params.year, month: params.month } },
       include: { updatedBy: { select: { fullName: true } } },
@@ -644,7 +679,22 @@ async function buildOvertimeCalendarData(params: {
         workDate: true,
       },
     }),
+    prisma.employeeOvertimeCarryOver.findMany({
+      where: {
+        year: params.year,
+        ...(params.departmentId ? { employee: { departmentId: params.departmentId } } : {}),
+      },
+      select: { employeeId: true, carryOverHours: true, note: true },
+    }),
   ]);
+
+  const carryOverByEmp = new Map<string, { hours: number; note: string | null }>();
+  for (const co of carryOvers) {
+    carryOverByEmp.set(co.employeeId, {
+      hours: round2(Number(co.carryOverHours)),
+      note: co.note ?? null,
+    });
+  }
 
   type CellData = {
     overtimeHours: number;
@@ -707,6 +757,7 @@ async function buildOvertimeCalendarData(params: {
 
   const companyTotals = {
     employeeCount: 0,
+    totalCarryOverHours: 0,
     totalOvertimeHours: 0,
     totalCompOffHours: 0,
     remainingHours: 0,
@@ -715,18 +766,22 @@ async function buildOvertimeCalendarData(params: {
   const deptResults = departments
     .map((dept) => {
       const sortedEmps = sortEmployeesByPosition(dept.employees);
+      let deptCarry = 0;
       let deptOt = 0;
       let deptComp = 0;
 
       const empRows = sortedEmps.map((emp) => {
         const cells = cellMap.get(emp.id) ?? {};
+        const co = carryOverByEmp.get(emp.id);
+        const carryOverHours = co?.hours ?? 0;
         let empOt = 0;
         let empComp = 0;
         for (const c of Object.values(cells)) {
           empOt = round2(empOt + c.overtimeHours);
           empComp = round2(empComp + c.compOffHours);
         }
-        const rem = round2(empOt - empComp);
+        const rem = round2(carryOverHours + empOt - empComp);
+        deptCarry = round2(deptCarry + carryOverHours);
         deptOt = round2(deptOt + empOt);
         deptComp = round2(deptComp + empComp);
 
@@ -738,6 +793,8 @@ async function buildOvertimeCalendarData(params: {
           position: emp.position,
           departmentCode: dept.code,
           compOffBalance: round2(Number(emp.compOffBalance)),
+          carryOverHours,
+          carryOverNote: co?.note ?? null,
           cells,
           totalOvertimeHours: empOt,
           totalCompOffHours: empComp,
@@ -745,12 +802,15 @@ async function buildOvertimeCalendarData(params: {
         };
       });
 
-      const deptRem = round2(deptOt - deptComp);
+      const deptRem = round2(deptCarry + deptOt - deptComp);
       companyTotals.employeeCount += empRows.length;
+      companyTotals.totalCarryOverHours = round2(companyTotals.totalCarryOverHours + deptCarry);
       companyTotals.totalOvertimeHours = round2(companyTotals.totalOvertimeHours + deptOt);
       companyTotals.totalCompOffHours = round2(companyTotals.totalCompOffHours + deptComp);
       companyTotals.remainingHours = round2(
-        companyTotals.totalOvertimeHours - companyTotals.totalCompOffHours
+        companyTotals.totalCarryOverHours +
+          companyTotals.totalOvertimeHours -
+          companyTotals.totalCompOffHours
       );
 
       return {
@@ -759,6 +819,7 @@ async function buildOvertimeCalendarData(params: {
         name: dept.name,
         employeeCount: empRows.length,
         totals: {
+          totalCarryOverHours: deptCarry,
           totalOvertimeHours: deptOt,
           totalCompOffHours: deptComp,
           remainingHours: deptRem,
@@ -788,21 +849,97 @@ async function buildOvertimeCalendarData(params: {
   };
 }
 
+function resolveOvertimeDeptScope(
+  req: Request,
+  requestedDepartmentId?: string | null
+): string | undefined {
+  if (!req.user) throw Errors.unauthorized();
+  if (req.user.role === 'CADDIE') {
+    throw Errors.forbiddenRole('Tài khoản Caddie không có quyền truy cập dữ liệu tăng ca.');
+  }
+  if (isAdminOrHR(req.user.role) || hasPermission(req.user, 'overtime.approve_all_depts')) {
+    return requestedDepartmentId || undefined;
+  }
+  if (!req.user.departmentId) {
+    throw Errors.forbiddenDepartment('Tài khoản của bạn chưa được gán bộ phận quản lý.');
+  }
+  if (requestedDepartmentId && requestedDepartmentId !== req.user.departmentId) {
+    throw Errors.forbiddenDepartment('Bạn chỉ được xem dữ liệu tăng ca & nghỉ bù của bộ phận mình.');
+  }
+  return req.user.departmentId;
+}
+
 router.get(
   '/calendar',
   requirePermission('overtime.view_calendar', 'overtime.view', 'overtime.approve'),
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const month = Math.min(12, Math.max(1, Number(req.query.month) || 1));
-    const departmentId =
+    const requestedDeptId =
       typeof req.query.departmentId === 'string' && req.query.departmentId
         ? req.query.departmentId
         : undefined;
+    const departmentId = resolveOvertimeDeptScope(req, requestedDeptId);
     const search = typeof req.query.search === 'string' ? req.query.search : '';
 
-    // Company-wide calendar shows all employees by design for those with view_calendar
     const data = await buildOvertimeCalendarData({ year, month, departmentId, search });
     res.json({ success: true, data });
+  })
+);
+
+router.put(
+  '/carryover',
+  requirePermission('overtime.manage_carryover'),
+  asyncHandler(async (req, res) => {
+    const body = carryoverUpsertSchema.parse(req.body);
+    const employee = await prisma.employee.findUnique({
+      where: { id: body.employeeId },
+      select: { id: true, fullName: true, employeeCode: true, departmentId: true },
+    });
+    if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
+    resolveOvertimeDeptScope(req, employee.departmentId);
+
+    const roundedHours = round2(body.carryOverHours);
+    const upserted = await prisma.employeeOvertimeCarryOver.upsert({
+      where: {
+        uq_emp_ot_carryover_year: {
+          employeeId: body.employeeId,
+          year: body.year,
+        },
+      },
+      create: {
+        employeeId: body.employeeId,
+        year: body.year,
+        carryOverHours: roundedHours,
+        note: body.note?.trim() || null,
+        updatedById: req.user!.id,
+      },
+      update: {
+        carryOverHours: roundedHours,
+        note: body.note !== undefined ? body.note?.trim() || null : undefined,
+        updatedById: req.user!.id,
+      },
+    });
+
+    await recordSystemLog({
+      req,
+      module: 'OVERTIME',
+      action: 'UPSERT_OVERTIME_CARRYOVER',
+      targetType: 'EmployeeOvertimeCarryOver',
+      targetId: upserted.id,
+      targetLabel: `${employee.fullName} (${body.year})`,
+      summary: `Cập nhật TC tồn năm trước cho ${employee.fullName} (${employee.employeeCode}) năm ${body.year}: ${roundedHours}h`,
+    });
+
+    res.json({
+      success: true,
+      data: {
+        employeeId: upserted.employeeId,
+        year: upserted.year,
+        carryOverHours: Number(upserted.carryOverHours),
+        note: upserted.note,
+      },
+    });
   })
 );
 
@@ -855,15 +992,16 @@ router.get(
   asyncHandler(async (req, res) => {
     const year = Number(req.query.year) || 2027;
     const month = Math.min(12, Math.max(1, Number(req.query.month) || 1));
-    const departmentId =
+    const requestedDeptId =
       typeof req.query.departmentId === 'string' && req.query.departmentId
         ? req.query.departmentId
         : undefined;
+    const departmentId = resolveOvertimeDeptScope(req, requestedDeptId);
     const search = typeof req.query.search === 'string' ? req.query.search : '';
 
     const data = await buildOvertimeCalendarData({ year, month, departmentId, search });
     const days = data.period.days;
-    const totalCols = 3 + days.length + 3;
+    const totalCols = 3 + days.length + 4;
 
     const wb = new ExcelJS.Workbook();
     wb.creator = 'HRM System Đầm Vạc';
@@ -877,7 +1015,7 @@ router.get(
 
     const headerRow = ws.getRow(3);
     const leftHeaders = ['TT', 'Họ và tên', 'Mã NV'];
-    const rightHeaders = ['Tổng giờ TC', 'Tổng giờ bù', 'Tổng giờ còn'];
+    const rightHeaders = ['TC tồn', 'Tổng giờ TC', 'Tổng giờ bù', 'Tổng giờ còn'];
     leftHeaders.forEach((h, i) => {
       headerRow.getCell(i + 1).value = h;
     });
@@ -904,7 +1042,8 @@ router.get(
 
     let rIdx = 4;
     let stt = 1;
-    const sumOtCol = 4 + days.length;
+    const sumCarryCol = 4 + days.length;
+    const sumOtCol = sumCarryCol + 1;
     const sumCompCol = sumOtCol + 1;
     const sumRemCol = sumOtCol + 2;
 
@@ -954,6 +1093,7 @@ router.get(
           };
         });
 
+        row.getCell(sumCarryCol).value = emp.carryOverHours;
         row.getCell(sumOtCol).value = emp.totalOvertimeHours;
         row.getCell(sumCompCol).value = emp.totalCompOffHours;
         row.getCell(sumRemCol).value = emp.remainingHours;
@@ -962,6 +1102,18 @@ router.get(
           const cell = row.getCell(c);
           if (c < 4) {
             cell.font = { name: 'Times New Roman', size: 9, bold: false };
+          } else if (c === sumCarryCol) {
+            cell.font = {
+              name: 'Times New Roman',
+              size: 9,
+              bold: true,
+              color: { argb: 'FF3730A3' },
+            };
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: 'FFEEF2FF' },
+            };
           } else if (c === sumOtCol) {
             cell.font = {
               name: 'Times New Roman',
@@ -1023,6 +1175,7 @@ router.get(
       ws.mergeCells(rIdx, 1, rIdx, 3 + days.length);
       const dtRow = ws.getRow(rIdx);
       dtRow.getCell(1).value = `Tổng ${dept.code} (${dept.employeeCount} người)`;
+      dtRow.getCell(sumCarryCol).value = dept.totals.totalCarryOverHours;
       dtRow.getCell(sumOtCol).value = dept.totals.totalOvertimeHours;
       dtRow.getCell(sumCompCol).value = dept.totals.totalCompOffHours;
       dtRow.getCell(sumRemCol).value = dept.totals.remainingHours;
@@ -1041,30 +1194,34 @@ router.get(
       rIdx += 1;
     }
 
-    // Company grand total row
-    ws.mergeCells(rIdx, 1, rIdx, 3 + days.length);
-    const ctRow = ws.getRow(rIdx);
-    ctRow.getCell(1).value = `TỔNG TOÀN CÔNG TY (${data.companyTotals.employeeCount} nhân sự)`;
-    ctRow.getCell(sumOtCol).value = data.companyTotals.totalOvertimeHours;
-    ctRow.getCell(sumCompCol).value = data.companyTotals.totalCompOffHours;
-    ctRow.getCell(sumRemCol).value = data.companyTotals.remainingHours;
-    for (let c = 1; c <= totalCols; c++) {
-      const cell = ctRow.getCell(c);
-      cell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF064E3B' } };
-      cell.alignment = { horizontal: c === 1 ? 'right' : 'center', vertical: 'middle' };
-      cell.border = {
-        top: { style: 'thin' },
-        left: { style: 'thin' },
-        bottom: { style: 'thin' },
-        right: { style: 'thin' },
-      };
+    // Company grand total row (chỉ hiển thị khi xem nhiều bộ phận)
+    if (data.departments.length > 1) {
+      ws.mergeCells(rIdx, 1, rIdx, 3 + days.length);
+      const ctRow = ws.getRow(rIdx);
+      ctRow.getCell(1).value = `TỔNG TOÀN CÔNG TY (${data.companyTotals.employeeCount} nhân sự)`;
+      ctRow.getCell(sumCarryCol).value = data.companyTotals.totalCarryOverHours;
+      ctRow.getCell(sumOtCol).value = data.companyTotals.totalOvertimeHours;
+      ctRow.getCell(sumCompCol).value = data.companyTotals.totalCompOffHours;
+      ctRow.getCell(sumRemCol).value = data.companyTotals.remainingHours;
+      for (let c = 1; c <= totalCols; c++) {
+        const cell = ctRow.getCell(c);
+        cell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF064E3B' } };
+        cell.alignment = { horizontal: c === 1 ? 'right' : 'center', vertical: 'middle' };
+        cell.border = {
+          top: { style: 'thin' },
+          left: { style: 'thin' },
+          bottom: { style: 'thin' },
+          right: { style: 'thin' },
+        };
+      }
     }
 
     ws.getColumn(1).width = 5;
     ws.getColumn(2).width = 24;
     ws.getColumn(3).width = 10;
     for (let i = 0; i < days.length; i++) ws.getColumn(4 + i).width = 6;
+    ws.getColumn(sumCarryCol).width = 10;
     ws.getColumn(sumOtCol).width = 12;
     ws.getColumn(sumCompCol).width = 12;
     ws.getColumn(sumRemCol).width = 12;

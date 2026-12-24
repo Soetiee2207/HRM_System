@@ -527,6 +527,8 @@ export interface OvertimeSummaryRow {
   hours30x: number;
   compOffHours: number;
   paidOtHours: number;
+  carryOverHours?: number;
+  carryOverNote?: string | null;
   totalApprovedHours: number;
   pendingHours: number;
   usedCompOffHoursInPeriod: number;
@@ -552,6 +554,7 @@ export interface OvertimeSummaryResponse {
       compOffHours: number;
       paidOtHours: number;
       deductedHours?: number;
+      totalCarryOverHours?: number;
       remainingPeriodHours?: number;
       totalApprovedHours: number;
       pendingHours: number;
@@ -570,6 +573,7 @@ export interface OvertimeSummaryResponse {
     compOffHours: number;
     paidOtHours: number;
     deductedHours?: number;
+    totalCarryOverHours?: number;
     remainingPeriodHours?: number;
     totalApprovedHours: number;
     pendingHours: number;
@@ -593,6 +597,8 @@ export interface OvertimeCalendarEmployeeRow {
   position: string;
   departmentCode: string;
   compOffBalance: number;
+  carryOverHours?: number;
+  carryOverNote?: string | null;
   cells: Record<string, OvertimeCalendarCell>;
   totalOvertimeHours: number;
   totalCompOffHours: number;
@@ -620,6 +626,7 @@ export interface OvertimeCalendarResponse {
     name: string;
     employeeCount: number;
     totals: {
+      totalCarryOverHours?: number;
       totalOvertimeHours: number;
       totalCompOffHours: number;
       remainingHours: number;
@@ -628,6 +635,7 @@ export interface OvertimeCalendarResponse {
   }>;
   companyTotals: {
     employeeCount: number;
+    totalCarryOverHours?: number;
     totalOvertimeHours: number;
     totalCompOffHours: number;
     remainingHours: number;

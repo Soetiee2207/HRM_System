@@ -40,14 +40,17 @@ test('getActiveWeekNumber auto-selects current week or Week 1 before 2027', () =
   assert.equal(getActiveWeekNumber('2028-01-05', 2027), 53);
 });
 
-test('isDateLockedForNonAdmin locks past weeks and allows current/future weeks', () => {
-  // On Mon 2027-01-04 (Week 2), Week 1 (ends 2027-01-03) is locked
-  assert.equal(isDateLockedForNonAdmin('2027-01-02', '2027-01-04', 2027), true);
+test('isDateLockedForNonAdmin locks starting Tuesday of next week (Monday stays open)', () => {
+  // Week 1 ends Sunday 2027-01-03 -> Monday 2027-01-04 is STILL OPEN, Tuesday 2027-01-05 is LOCKED
+  assert.equal(isDateLockedForNonAdmin('2027-01-02', '2027-01-03', 2027), false); // Sunday
+  assert.equal(isDateLockedForNonAdmin('2027-01-02', '2027-01-04', 2027), false); // Monday next week
+  assert.equal(isDateLockedForNonAdmin('2027-01-02', '2027-01-05', 2027), true);  // Tuesday next week -> LOCKED!
+  assert.equal(isDateLockedForNonAdmin('2027-01-02', '2027-01-10', 2027), true);
   // Week 2 itself is editable
-  assert.equal(isDateLockedForNonAdmin('2027-01-04', '2027-01-04', 2027), false);
-  assert.equal(isDateLockedForNonAdmin('2027-01-10', '2027-01-04', 2027), false);
+  assert.equal(isDateLockedForNonAdmin('2027-01-04', '2027-01-05', 2027), false);
+  assert.equal(isDateLockedForNonAdmin('2027-01-10', '2027-01-05', 2027), false);
   // Future week 3 is editable
-  assert.equal(isDateLockedForNonAdmin('2027-01-12', '2027-01-04', 2027), false);
+  assert.equal(isDateLockedForNonAdmin('2027-01-12', '2027-01-05', 2027), false);
   // On 2026-12-03, Week 1 is not locked
   assert.equal(isDateLockedForNonAdmin('2027-01-01', '2026-12-03', 2027), false);
 

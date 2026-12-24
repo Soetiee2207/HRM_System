@@ -45,6 +45,7 @@ import {
   type WebPushState,
 } from '@/lib/webPush';
 import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives';
+import { MobileFilterSheet } from '@/components/ui/MobileFilterSheet';
 import { cn } from '@/lib/utils';
 
 type MainTabKey = 'APPROVALS' | 'LEAVE_NOTIFS' | 'WORK_NOTIFS' | 'OT_NOTIFS';
@@ -69,6 +70,7 @@ const EVENT_LABEL_MAP: Record<string, string> = {
   LEAVE_REQUESTED: 'Caddie xin nghỉ',
   LEAVE_AUTO_APPROVED: 'Zalo ghi nhận nghỉ',
   LEAVE_APPROVED_BY_MANAGER: 'Đã duyệt nghỉ',
+  LEAVE_FORWARDED_TO_HR: 'Chuyển HCNS duyệt',
   LEAVE_REJECTED: 'Từ chối nghỉ',
   LEAVE_CANCELLED: 'Đã hủy đơn nghỉ',
   SCHEDULE_LEAVE_SELECTED: 'Chọn nghỉ trên lịch',
@@ -81,6 +83,7 @@ const EVENT_LABEL_MAP: Record<string, string> = {
   WORK_SHIFT_CLEARED: 'Xóa ca làm việc',
   WORK_SHIFT_ROW_FILLED: 'Điền nhanh 1 nhân sự',
   WORK_SHIFT_BULK_FILLED: 'Điền / Copy cả tuần',
+  WORK_SHIFT_BATCH_UPDATED: 'Sửa hàng loạt',
   OVERTIME_APPROVED_BY_MANAGER: 'Duyệt tăng ca / trừ bù',
   OVERTIME_SUBMITTED: 'Phiếu tăng ca mới',
 };
@@ -181,20 +184,63 @@ export function LeaveApprovalsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
 
+  const isAdminOrHR = user?.role === 'ADMIN' || user?.role === 'HR_MANAGER';
   const canApproveLeave = hasPermission(user, 'leave_requests.approve');
+  const canHrConfirmLeave = hasPermission(user, 'leave_requests.hr_confirm');
+  const canReceiveLeaveNotif =
+    isAdminOrHR ||
+    hasPermission(user, 'notifications.view_hr') ||
+    hasPermission(user, 'notifications.receive_leave');
+  const canReceiveWorkNotif =
+    isAdminOrHR ||
+    hasPermission(user, 'notifications.view_hr') ||
+    hasPermission(user, 'notifications.receive_work_shift');
+  const canReceiveOvertimeNotif =
+    isAdminOrHR ||
+    hasPermission(user, 'notifications.view_hr') ||
+    hasPermission(user, 'notifications.receive_overtime');
+  const canMarkNotifRead =
+    isAdminOrHR ||
+    hasPermission(user, 'notifications.view_hr') ||
+    hasPermission(user, 'notifications.mark_read');
+  const canSeeAnyNotif =
+    canReceiveLeaveNotif || canReceiveWorkNotif || canReceiveOvertimeNotif;
   const canViewAllDepts =
-    user?.role === 'ADMIN' ||
-    user?.role === 'HR_MANAGER' ||
+    isAdminOrHR ||
+    hasPermission(user, 'notifications.view_all_depts') ||
     hasPermission(user, 'notifications.view_hr') ||
     hasPermission(user, 'leave_requests.approve_all_depts') ||
     hasPermission(user, 'schedules.view_all_depts') ||
     hasPermission(user, 'employees.view_all_depts');
+  const canViewLeaveTab =
+    hasPermission(user, 'leave_requests.submit') || canApproveLeave || canHrConfirmLeave;
   const canViewOvertime =
     hasPermission(user, 'overtime.view') ||
     hasPermission(user, 'overtime.approve') ||
     canViewAllDepts;
 
-  const [mainTab, setMainTab] = useState<MainTabKey>(() => parseMainTab(searchParams.get('tab')));
+  const isMainTabAllowed = (tab: MainTabKey) => {
+    if (tab === 'APPROVALS') return canViewLeaveTab;
+    if (tab === 'LEAVE_NOTIFS') return canReceiveLeaveNotif;
+    if (tab === 'WORK_NOTIFS') return canReceiveWorkNotif;
+    if (tab === 'OT_NOTIFS') return canReceiveOvertimeNotif;
+    return false;
+  };
+
+  const firstAllowedTab: MainTabKey = canViewLeaveTab
+    ? 'APPROVALS'
+    : canReceiveLeaveNotif
+      ? 'LEAVE_NOTIFS'
+      : canReceiveWorkNotif
+        ? 'WORK_NOTIFS'
+        : canReceiveOvertimeNotif
+          ? 'OT_NOTIFS'
+          : 'APPROVALS';
+
+  const [mainTab, setMainTab] = useState<MainTabKey>(() => {
+    const parsed = parseMainTab(searchParams.get('tab'));
+    return isMainTabAllowed(parsed) ? parsed : firstAllowedTab;
+  });
   const [approvalSubTab, setApprovalSubTab] = useState<ApprovalSubTab>('PENDING');
 
   // Filters for Approvals tab
@@ -304,11 +350,12 @@ export function LeaveApprovalsPage() {
 
   useEffect(() => {
     const parsed = parseMainTab(searchParams.get('tab'));
-    if (parsed !== mainTab) {
-      setMainTab(parsed);
+    const next = isMainTabAllowed(parsed) ? parsed : firstAllowedTab;
+    if (next !== mainTab) {
+      setMainTab(next);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams]);
+  }, [searchParams, canViewLeaveTab, canReceiveLeaveNotif, canReceiveWorkNotif, canReceiveOvertimeNotif]);
 
   const selectMainTab = (next: MainTabKey) => {
     setMainTab(next);
@@ -360,6 +407,7 @@ export function LeaveApprovalsPage() {
       const res = await http.get('/leave-requests/hr-notifications', { params: { limit: 1 } });
       return res.data.data;
     },
+    enabled: canSeeAnyNotif,
     staleTime: 20 * 1000,
     refetchInterval: 5 * 60 * 1000,
   });
@@ -460,10 +508,19 @@ export function LeaveApprovalsPage() {
     setSelectedIds([]);
   }, [approvalSubTab, approvalDeptId, approvalFromDate, approvalToDate, debouncedApprovalSearch]);
 
-  const canApproveItem = (item: LeaveRequestItem) =>
-    canApproveLeave &&
-    (item.status === 'PENDING_HR' || item.status === 'PENDING_DEPT_MANAGER') &&
-    (canViewAllDepts || (user?.departmentId !== null && user?.departmentId === item.departmentId));
+  const canApproveItem = (item: LeaveRequestItem) => {
+    if (item.status === 'PENDING_HR') {
+      return canHrConfirmLeave;
+    }
+    if (item.status === 'PENDING_DEPT_MANAGER') {
+      return (
+        canHrConfirmLeave ||
+        (canApproveLeave &&
+          (canViewAllDepts || (user?.departmentId !== null && user?.departmentId === item.departmentId)))
+      );
+    }
+    return false;
+  };
 
   const canCancelItem = (item: LeaveRequestItem) =>
     (item.status === 'PENDING_DEPT_MANAGER' || item.status === 'PENDING_HR') &&
@@ -507,10 +564,15 @@ export function LeaveApprovalsPage() {
   const approveMutation = useMutation({
     mutationFn: async (id: string) => {
       setBusyLeaveId(id);
-      await http.patch(`/leave-requests/${id}/approve`, {});
+      const res = await http.patch(`/leave-requests/${id}/approve`, {});
+      return res.data?.data as { forwardedToHr?: boolean } | undefined;
     },
-    onSuccess: () => {
-      toast.success('Đã duyệt & ghi nhận lịch nghỉ.');
+    onSuccess: (data) => {
+      if (data?.forwardedToHr) {
+        toast.success('Đã chuyển đơn lên Phòng HCNS xác nhận duyệt.');
+      } else {
+        toast.success('Đã xác nhận duyệt & ghi nhận lịch nghỉ chính thức.');
+      }
       invalidateAll();
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
@@ -520,12 +582,20 @@ export function LeaveApprovalsPage() {
   const batchApproveMutation = useMutation({
     mutationFn: async (ids: string[]) => {
       const res = await http.post('/leave-requests/batch-approve', { ids });
-      return res.data.data as { approvedCount: number; skipped: Array<{ id: string; reason: string }> };
+      return res.data.data as {
+        approvedCount: number;
+        forwardedCount?: number;
+        skipped: Array<{ id: string; reason: string }>;
+      };
     },
     onSuccess: (res) => {
+      const parts: string[] = [];
+      if (res.approvedCount > 0) parts.push(`duyệt chính thức ${res.approvedCount} đơn`);
+      if (res.forwardedCount && res.forwardedCount > 0)
+        parts.push(`chuyển HCNS ${res.forwardedCount} đơn`);
       const skippedMsg =
         res.skipped.length > 0 ? ` (bỏ qua ${res.skipped.length} đơn)` : '';
-      toast.success(`Đã duyệt hàng loạt ${res.approvedCount} đơn nghỉ${skippedMsg}.`);
+      toast.success(`Đã xử lý: ${parts.join(', ') || '0 đơn'}${skippedMsg}.`);
       setSelectedIds([]);
       invalidateAll();
     },
@@ -715,7 +785,8 @@ export function LeaveApprovalsPage() {
   };
 
   const pendingTotal = (leaveData?.counts.pendingHr ?? 0) + (leaveData?.counts.pendingDept ?? 0);
-  const showOtTab = canViewOvertime || counts.totalOvertime > 0 || counts.unreadOvertime > 0;
+  const showOtTab =
+    canReceiveOvertimeNotif && (canViewOvertime || counts.totalOvertime > 0 || counts.unreadOvertime > 0);
   const isFetchingAny = fetchingLeaves || fetchingNotifs || fetchingNotifBadge;
 
   const activeCategoryUnread =
@@ -755,9 +826,142 @@ export function LeaveApprovalsPage() {
   );
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-zinc-50/40">
-      {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-3 sm:px-6 shrink-0">
+    <div className="flex h-full flex-col overflow-x-hidden overflow-y-hidden bg-zinc-50/40">
+      {/* Mobile Compact 1-Row Header */}
+      <header className="flex h-12 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-3 shrink-0 md:hidden">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <FileCheck2 className="h-4 w-4 text-emerald-700 shrink-0" />
+          <span className="truncate text-sm font-bold text-zinc-950">Duyệt &amp; TB</span>
+          {counts.unreadTotal > 0 && (
+            <Badge tone="warning" className="tabular-nums text-[10px] px-1.5 py-0.5">
+              {counts.unreadTotal}
+            </Badge>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={invalidateAll}
+            className="h-9 w-9 p-0"
+            title="Làm mới"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', isFetchingAny && 'animate-spin')} />
+          </Button>
+          <MobileFilterSheet
+            title="Bộ lọc Duyệt & Thông báo"
+            activeCount={
+              mainTab === 'APPROVALS'
+                ? (approvalDeptId ? 1 : 0) +
+                  (approvalFromDate || approvalToDate ? 1 : 0) +
+                  (approvalSearch.trim() ? 1 : 0)
+                : currentFilter
+                  ? (currentFilter.departmentId ? 1 : 0) +
+                    (currentFilter.isRead !== 'all' ? 1 : 0) +
+                    (currentFilter.fromDate || currentFilter.toDate ? 1 : 0) +
+                    (currentFilter.search.trim() ? 1 : 0)
+                  : 0
+            }
+            onReset={() => {
+              if (mainTab === 'APPROVALS') {
+                setApprovalDeptId('');
+                setApprovalFromDate('');
+                setApprovalToDate('');
+                setApprovalSearch('');
+              } else if (activeNotifCategory) {
+                resetNotifFilter(activeNotifCategory);
+              }
+            }}
+          >
+            {mainTab === 'APPROVALS' ? (
+              <>
+                <Input
+                  value={approvalSearch}
+                  onChange={(e) => setApprovalSearch(e.target.value)}
+                  placeholder="Tìm tên, mã NV, lý do..."
+                  className="h-10 text-xs"
+                />
+                {canViewAllDepts && (
+                  <Select
+                    value={approvalDeptId}
+                    onChange={(e) => setApprovalDeptId(e.target.value)}
+                    className="h-10 w-full text-xs"
+                  >
+                    <option value="">Tất cả bộ phận</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    type="date"
+                    value={approvalFromDate}
+                    onChange={(e) => setApprovalFromDate(e.target.value)}
+                    className="h-10 text-xs"
+                  />
+                  <Input
+                    type="date"
+                    value={approvalToDate}
+                    onChange={(e) => setApprovalToDate(e.target.value)}
+                    className="h-10 text-xs"
+                  />
+                </div>
+              </>
+            ) : activeNotifCategory && currentFilter ? (
+              <>
+                <Input
+                  value={currentFilter.search}
+                  onChange={(e) =>
+                    updateNotifFilter(activeNotifCategory, { search: e.target.value, limit: 50 })
+                  }
+                  placeholder="Tìm NV, người thao tác..."
+                  className="h-10 text-xs"
+                />
+                {canViewAllDepts && (
+                  <Select
+                    value={currentFilter.departmentId}
+                    onChange={(e) =>
+                      updateNotifFilter(activeNotifCategory, { departmentId: e.target.value, limit: 50 })
+                    }
+                    className="h-10 w-full text-xs"
+                  >
+                    <option value="">Tất cả bộ phận</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    type="date"
+                    value={currentFilter.fromDate}
+                    onChange={(e) =>
+                      updateNotifFilter(activeNotifCategory, { fromDate: e.target.value, limit: 50 })
+                    }
+                    className="h-10 text-xs"
+                  />
+                  <Input
+                    type="date"
+                    value={currentFilter.toDate}
+                    onChange={(e) =>
+                      updateNotifFilter(activeNotifCategory, { toDate: e.target.value, limit: 50 })
+                    }
+                    className="h-10 text-xs"
+                  />
+                </div>
+              </>
+            ) : null}
+          </MobileFilterSheet>
+        </div>
+      </header>
+
+      {/* Desktop Header */}
+      <header className="hidden md:flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-3 sm:px-6 shrink-0">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <h1 className="text-base font-semibold tracking-tight text-zinc-950 flex items-center gap-2">
             <FileCheck2 className="h-4 w-4 text-emerald-700 shrink-0" />
@@ -817,33 +1021,39 @@ export function LeaveApprovalsPage() {
 
       {/* Main Separated Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto border-b border-zinc-200 bg-white px-4 py-2 sm:px-6 shrink-0">
-        <MainTabButton
-          active={mainTab === 'APPROVALS'}
-          onClick={() => selectMainTab('APPROVALS')}
-          icon={FileCheck2}
-          label="Duyệt đơn nghỉ"
-          count={pendingTotal}
-          activeClass="bg-emerald-600 text-white shadow-2xs"
-          badgeAlertClass="bg-red-600 text-white"
-        />
-        <MainTabButton
-          active={mainTab === 'LEAVE_NOTIFS'}
-          onClick={() => selectMainTab('LEAVE_NOTIFS')}
-          icon={CalendarOff}
-          label="Thông báo lịch nghỉ"
-          count={counts.unreadLeave}
-          activeClass="bg-amber-600 text-white shadow-2xs"
-          badgeAlertClass="bg-amber-500 text-white"
-        />
-        <MainTabButton
-          active={mainTab === 'WORK_NOTIFS'}
-          onClick={() => selectMainTab('WORK_NOTIFS')}
-          icon={CalendarCheck2}
-          label="Thông báo ca đi làm"
-          count={counts.unreadWorkShift}
-          activeClass="bg-sky-600 text-white shadow-2xs"
-          badgeAlertClass="bg-sky-600 text-white"
-        />
+        {canViewLeaveTab && (
+          <MainTabButton
+            active={mainTab === 'APPROVALS'}
+            onClick={() => selectMainTab('APPROVALS')}
+            icon={FileCheck2}
+            label="Duyệt đơn nghỉ"
+            count={pendingTotal}
+            activeClass="bg-emerald-600 text-white shadow-2xs"
+            badgeAlertClass="bg-red-600 text-white"
+          />
+        )}
+        {canReceiveLeaveNotif && (
+          <MainTabButton
+            active={mainTab === 'LEAVE_NOTIFS'}
+            onClick={() => selectMainTab('LEAVE_NOTIFS')}
+            icon={CalendarOff}
+            label="Thông báo lịch nghỉ"
+            count={counts.unreadLeave}
+            activeClass="bg-amber-600 text-white shadow-2xs"
+            badgeAlertClass="bg-amber-500 text-white"
+          />
+        )}
+        {canReceiveWorkNotif && (
+          <MainTabButton
+            active={mainTab === 'WORK_NOTIFS'}
+            onClick={() => selectMainTab('WORK_NOTIFS')}
+            icon={CalendarCheck2}
+            label="Thông báo ca đi làm"
+            count={counts.unreadWorkShift}
+            activeClass="bg-sky-600 text-white shadow-2xs"
+            badgeAlertClass="bg-sky-600 text-white"
+          />
+        )}
         {showOtTab && (
           <MainTabButton
             active={mainTab === 'OT_NOTIFS'}
@@ -885,7 +1095,7 @@ export function LeaveApprovalsPage() {
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="hidden md:flex flex-wrap items-center gap-1.5">
             {canViewAllDepts && (
               <Select
                 value={approvalDeptId}
@@ -985,7 +1195,7 @@ export function LeaveApprovalsPage() {
               </button>
             ))}
 
-            {activeCategoryUnread > 0 && (
+            {activeCategoryUnread > 0 && canMarkNotifRead && (
               <Button
                 size="sm"
                 variant="outline"
@@ -999,7 +1209,7 @@ export function LeaveApprovalsPage() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="hidden md:flex flex-wrap items-center gap-1.5">
             {canViewAllDepts && (
               <Select
                 value={currentFilter.departmentId}
@@ -1224,7 +1434,11 @@ export function LeaveApprovalsPage() {
                           {isRowApprovable && (
                             <Button
                               size="sm"
-                              className="bg-emerald-700 hover:bg-emerald-800"
+                              className={cn(
+                                canHrConfirmLeave
+                                  ? 'bg-emerald-700 hover:bg-emerald-800'
+                                  : 'bg-sky-700 hover:bg-sky-800'
+                              )}
                               disabled={isRowBusy || batchApproveMutation.isPending}
                               onClick={() => approveMutation.mutate(item.id)}
                             >
@@ -1233,9 +1447,20 @@ export function LeaveApprovalsPage() {
                               ) : (
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                               )}
-                              <span>Duyệt</span>
+                              <span>
+                                {canHrConfirmLeave
+                                  ? 'Xác nhận duyệt (HCNS)'
+                                  : 'Chuyển HCNS duyệt'}
+                              </span>
                             </Button>
                           )}
+                          {!isRowApprovable &&
+                            item.status === 'PENDING_HR' &&
+                            !canHrConfirmLeave && (
+                              <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800">
+                                Chờ HCNS xác nhận
+                              </span>
+                            )}
                           {isRowApprovable && (
                             <Button
                               variant="outline"
@@ -1348,6 +1573,7 @@ export function LeaveApprovalsPage() {
                     <NotificationCard
                       key={notif.id}
                       notif={notif}
+                      canMarkRead={canMarkNotifRead}
                       onToggleRead={(markRead) =>
                         toggleReadMutation.mutate({ id: notif.id, markRead })
                       }
@@ -1476,10 +1702,12 @@ function MainTabButton({
 
 function NotificationCard({
   notif,
+  canMarkRead,
   onToggleRead,
   onOpenTarget,
 }: {
   notif: HrNotificationItem;
+  canMarkRead: boolean;
   onToggleRead: (markRead: boolean) => void;
   onOpenTarget: () => void;
 }) {
@@ -1568,27 +1796,28 @@ function NotificationCard({
           <ExternalLink className="h-3 w-3" />
           <span>{notif.category === 'OVERTIME' ? 'Tăng ca' : 'Mở lịch'}</span>
         </Button>
-        {notif.isRead ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 px-2 text-[11px] text-zinc-500 hover:text-zinc-800"
-            onClick={() => onToggleRead(false)}
-            title="Đánh dấu chưa đọc"
-          >
-            <Undo2 className="h-3 w-3" />
-            <span>Chưa xem</span>
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 bg-white px-2.5 text-[11px]"
-            onClick={() => onToggleRead(true)}
-          >
-            Đã xem
-          </Button>
-        )}
+        {canMarkRead &&
+          (notif.isRead ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-[11px] text-zinc-500 hover:text-zinc-800"
+              onClick={() => onToggleRead(false)}
+              title="Đánh dấu chưa đọc"
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>Chưa xem</span>
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 bg-white px-2.5 text-[11px]"
+              onClick={() => onToggleRead(true)}
+            >
+              Đã xem
+            </Button>
+          ))}
       </div>
     </div>
   );
