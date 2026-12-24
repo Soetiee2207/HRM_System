@@ -32,6 +32,7 @@ import { Badge, Button, Input, Modal, Select } from '@/components/ui/primitives'
 import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 import { TimesheetCellEditor } from '@/components/timesheet/TimesheetCellEditor';
+import { MobileTimesheetList } from '@/components/mobile/MobileCards';
 import { cn } from '@/lib/utils';
 
 const EMP_TYPE_SHORT: Record<EmploymentType, string> = {
@@ -664,7 +665,13 @@ export function TimesheetsPage() {
           </div>
         ) : (
           <>
-          <table className="w-max min-w-full border-collapse text-xs">
+          <MobileTimesheetList
+            departments={visibleDepartments}
+            days={days}
+            canEditTimesheet={canEditTimesheet}
+            onSaveCell={handleSaveCell}
+          />
+          <table className="hidden w-max min-w-full border-collapse text-xs md:table print:table">
             <thead className="sticky top-0 z-20 bg-emerald-50 text-[11px] font-semibold text-slate-800 shadow-2xs">
               <tr>
                 <th

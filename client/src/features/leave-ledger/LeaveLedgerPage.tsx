@@ -26,6 +26,7 @@ import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/compone
 import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { LeaveLedgerCellEditor } from '@/components/leave-ledger/LeaveLedgerCellEditor';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
+import { MobileLeaveLedgerList } from '@/components/mobile/MobileCards';
 import { cn } from '@/lib/utils';
 import {
   buildDailyLeaveTooltip,
@@ -493,7 +494,17 @@ export function LeaveLedgerPage() {
             Không có nhân sự phù hợp bộ lọc.
           </div>
         ) : (
-          <table className="w-full border-collapse text-[12px]">
+          <>
+          <MobileLeaveLedgerList
+            deptGroups={deptGroups}
+            year={year}
+            month={month}
+            daysArray={daysArray}
+            summaryMode={summaryMode}
+            canEdit={canEditLeaveLedger}
+            onOpenDetail={handleOpenDetail}
+          />
+          <table className="hidden w-full border-collapse text-[12px] md:table">
             <thead className="sticky top-0 z-20 border-b border-emerald-200 bg-emerald-50 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
               <tr>
                 <th className="sticky left-0 z-30 w-9 border-r border-zinc-200 bg-emerald-50 px-1.5 py-2 text-center">
@@ -654,6 +665,7 @@ export function LeaveLedgerPage() {
               </tfoot>
             )}
           </table>
+          </>
         )}
       </div>
 

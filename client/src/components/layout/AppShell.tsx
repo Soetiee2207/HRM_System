@@ -546,6 +546,7 @@ export function AppShell() {
             </div>
             <div className="grid grid-cols-2 gap-2">
               {[
+                { to: '/calendar', label: 'Lịch sự kiện', icon: CalendarHeart, show: canViewCalendar },
                 { to: '/leave-ledger', label: 'Bảng phép năm', icon: CalendarRange, show: canViewLeaveLedger },
                 { to: '/timesheets', label: 'Bảng chấm công', icon: ClipboardCheck, show: canViewTimesheets },
                 { to: '/overtime', label: 'Tăng ca', icon: Clock, show: canViewOvertime },
@@ -572,13 +573,34 @@ export function AppShell() {
                         setMoreOpen(false);
                         navigate(item.to);
                       }}
-                      className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs font-medium text-zinc-800 hover:border-emerald-400 hover:bg-emerald-50 text-left cursor-pointer"
+                      className="flex items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-3 text-xs font-semibold text-zinc-800 hover:border-emerald-400 hover:bg-emerald-50 text-left cursor-pointer active:scale-[0.98]"
                     >
                       <Icon className="h-4 w-4 text-emerald-700 shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </button>
                   );
                 })}
+            </div>
+            <div className="flex items-center gap-2 border-t border-zinc-100 pt-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setPwdOpen(true);
+                }}
+                className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white text-xs font-semibold text-zinc-700 active:bg-zinc-50"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                Đổi mật khẩu
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 active:bg-rose-100"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Đăng xuất
+              </button>
             </div>
           </div>
         </div>

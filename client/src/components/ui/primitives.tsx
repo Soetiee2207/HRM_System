@@ -118,27 +118,30 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 p-4">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/45 p-0 sm:items-center sm:p-4">
       <div
         className={cn(
-          'w-full rounded-lg border border-zinc-200 bg-white shadow-sm flex flex-col max-h-[90vh]',
+          'flex max-h-[92dvh] w-full flex-col rounded-t-2xl border border-zinc-200 bg-white shadow-xl sm:max-h-[90vh] sm:rounded-lg sm:shadow-sm',
           maxWidth
         )}
       >
-        <div className="flex items-start justify-between border-b border-zinc-200 px-5 py-3.5">
-          <div>
+        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-300 sm:hidden" />
+        <div className="flex items-start justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="min-w-0">
             <h3 className="text-sm font-semibold text-zinc-950">{title}</h3>
             {description && <p className="mt-0.5 text-xs text-zinc-500">{description}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer sm:h-7 sm:w-7 sm:rounded"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        <div className="overflow-y-auto px-4 py-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-4 sm:pb-4">
+          {children}
+        </div>
       </div>
     </div>
   );

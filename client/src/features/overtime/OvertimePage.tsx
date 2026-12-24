@@ -839,7 +839,114 @@ export function OvertimePage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
+            {/* Mobile Card View for Overtime & Comp-Off Calendar */}
+            <div className="space-y-3 md:hidden">
+              {(calendarData?.departments ?? []).map((dept) => (
+                <div
+                  key={`mot-dept-${dept.departmentId}`}
+                  className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xs"
+                >
+                  <div className="flex items-center justify-between border-l-4 border-l-emerald-600 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-950">
+                    <span>
+                      {dept.code} — {dept.name}
+                    </span>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px]">
+                      {dept.employeeCount} NV
+                    </span>
+                  </div>
+                  <div className="divide-y divide-zinc-100">
+                    {dept.employees.map((emp) => {
+                      const activeDays = (calendarData?.period.days ?? [])
+                        .map((d) => ({ day: d, cell: emp.cells[d.date] }))
+                        .filter(
+                          (x) =>
+                            x.cell &&
+                            (x.cell.overtimeHours > 0 ||
+                              x.cell.compOffHours > 0 ||
+                              x.cell.nbgFromSchedule)
+                        );
+                      return (
+                        <div key={`mot-emp-${emp.employeeId}`} className="space-y-2 p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-bold text-zinc-950">
+                                {emp.fullName}
+                              </div>
+                              <div className="font-mono text-[11px] text-zinc-500">
+                                #{emp.employeeCode}
+                              </div>
+                            </div>
+                            <span
+                              className={cn(
+                                'shrink-0 rounded-full px-2 py-0.5 text-xs font-extrabold tabular-nums',
+                                emp.remainingHours < 0
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-emerald-100 text-emerald-900'
+                              )}
+                            >
+                              Còn {fmtHours(emp.remainingHours)}h
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-zinc-50 p-1.5 text-center text-[11px] tabular-nums">
+                            <div>
+                              <div className="text-[10px] text-zinc-500">Tổng TC</div>
+                              <div className="font-bold text-emerald-800">
+                                {fmtHours(emp.totalOvertimeHours)}h
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-zinc-500">Tổng bù</div>
+                              <div className="font-bold text-amber-800">
+                                {fmtHours(emp.totalCompOffHours)}h
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-zinc-500">Còn lại</div>
+                              <div className="font-bold text-zinc-900">
+                                {fmtHours(emp.remainingHours)}h
+                              </div>
+                            </div>
+                          </div>
+                          {activeDays.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {activeDays.map(({ day, cell }) => (
+                                <span
+                                  key={day.date}
+                                  className={cn(
+                                    'rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums',
+                                    cell!.overtimeHours > 0
+                                      ? 'bg-emerald-100 text-emerald-900'
+                                      : 'bg-amber-100 text-amber-900'
+                                  )}
+                                >
+                                  {String(day.dayNumber).padStart(2, '0')}/
+                                  {String(day.monthNumber).padStart(2, '0')}:
+                                  {cell!.overtimeHours > 0 ? ` +${fmtHours(cell!.overtimeHours)}h` : ''}
+                                  {cell!.compOffHours > 0
+                                    ? ` -${fmtHours(cell!.compOffHours)}h`
+                                    : cell!.nbgFromSchedule
+                                      ? ' NBG'
+                                      : ''}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="grid grid-cols-3 border-t border-emerald-200 bg-emerald-50/80 px-3 py-2 text-center text-[11px] font-bold tabular-nums">
+                    <span className="text-emerald-900">TC: {fmtHours(dept.totals.totalOvertimeHours)}h</span>
+                    <span className="text-amber-900">Bù: {fmtHours(dept.totals.totalCompOffHours)}h</span>
+                    <span className={dept.totals.remainingHours < 0 ? 'text-red-700' : 'text-zinc-900'}>
+                      Còn: {fmtHours(dept.totals.remainingHours)}h
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden rounded-xl border border-zinc-200 bg-white overflow-hidden md:block">
               <div className="overflow-auto max-h-[calc(100vh-235px)]">
                 <table className="w-full border-separate border-spacing-0 text-[11px]">
                   <thead className="text-zinc-700">

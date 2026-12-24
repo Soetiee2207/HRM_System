@@ -55,6 +55,77 @@ export function MonthSpanningGrid({
 
   return (
     <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm">
+      {/* Compact Mobile Dot-Calendar (md:hidden — Apple/Google Calendar style) */}
+      <div className="md:hidden">
+        <div className="grid grid-cols-7 border-b border-zinc-200 bg-gradient-to-r from-zinc-50 via-white to-rose-50/60">
+          {WEEKDAY_SHORT_VN.map((dayLabel, idx) => (
+            <div
+              key={`m-${dayLabel}`}
+              className={cn(
+                'py-2 text-center text-[11px] font-extrabold uppercase',
+                idx === 6 ? 'text-rose-600' : idx === 5 ? 'text-sky-700' : 'text-zinc-500'
+              )}
+            >
+              {dayLabel}
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-7 gap-0.5 p-1.5">
+          {gridCells.map((cell) => {
+            const dayEvents = events.filter(
+              (ev) => cell.ymd >= ev.startDate && cell.ymd <= ev.endDate
+            );
+            const hasHoliday = dayEvents.some((ev) => ev.eventType === 'HOLIDAY');
+            const isSelected = selectedDate === cell.ymd;
+            return (
+              <button
+                key={`mc-${cell.ymd}`}
+                type="button"
+                onClick={() => onSelectDate(cell.ymd)}
+                className={cn(
+                  'relative flex h-12 flex-col items-center justify-center rounded-xl text-xs font-bold transition-all active:scale-95',
+                  !cell.inCurrentMonth && 'text-zinc-300',
+                  cell.inCurrentMonth &&
+                    !isSelected &&
+                    !cell.isToday &&
+                    !hasHoliday &&
+                    !cell.isSunday &&
+                    'text-zinc-800',
+                  cell.inCurrentMonth &&
+                    (hasHoliday || cell.isSunday) &&
+                    !isSelected &&
+                    !cell.isToday &&
+                    'text-rose-600',
+                  hasHoliday && cell.inCurrentMonth && !isSelected && !cell.isToday && 'bg-rose-50',
+                  cell.isToday &&
+                    !isSelected &&
+                    'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300',
+                  isSelected &&
+                    'bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-sm'
+                )}
+              >
+                <span className="leading-none">{cell.day}</span>
+                {dayEvents.length > 0 && (
+                  <span className="mt-1 flex items-center justify-center gap-0.5">
+                    {dayEvents.slice(0, 3).map((ev) => (
+                      <span
+                        key={ev.id}
+                        className={cn(
+                          'h-1.5 w-1.5 rounded-full',
+                          isSelected ? 'bg-white' : COLOR_STYLES[getEventColor(ev)].dot
+                        )}
+                      />
+                    ))}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Desktop Full Month Spanning Grid (hidden md:block) */}
+      <div className="hidden md:block">
       {/* Colorful Weekday Header */}
       <div className="grid grid-cols-7 border-b border-zinc-200 bg-gradient-to-r from-zinc-50 via-white to-rose-50/60">
         {WEEKDAY_SHORT_VN.map((dayLabel, idx) => (
@@ -244,6 +315,7 @@ export function MonthSpanningGrid({
             </div>
           );
         })}
+      </div>
       </div>
     </div>
   );

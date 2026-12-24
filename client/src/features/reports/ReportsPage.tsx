@@ -180,7 +180,55 @@ export function ReportsPage() {
             Không có dữ liệu phù hợp trong tháng này.
           </div>
         ) : (
-          <div className="rounded-lg border border-zinc-200 bg-white overflow-x-auto">
+          <>
+          {/* Mobile Department Summary Cards */}
+          <div className="space-y-3 md:hidden">
+            {filteredDepartments.map((dept) => (
+              <div
+                key={`mr-${dept.departmentId}`}
+                className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xs"
+              >
+                <div className="flex items-center justify-between border-l-4 border-l-emerald-600 bg-emerald-50 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-emerald-950">
+                      {dept.code} — {dept.name}
+                    </div>
+                  </div>
+                  <Badge tone="neutral" className="shrink-0 tabular-nums">
+                    {dept.employees.length} NV
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 bg-zinc-50 p-2.5 text-center text-[11px] tabular-nums">
+                  <div className="rounded-lg bg-white p-1.5">
+                    <div className="text-[10px] text-zinc-500">Công</div>
+                    <div className="font-bold text-emerald-800">{dept.totals.workUnits}</div>
+                  </div>
+                  <div className="rounded-lg bg-white p-1.5">
+                    <div className="text-[10px] text-zinc-500">Phép (NP)</div>
+                    <div className="font-bold text-green-700">{dept.totals.annualLeaveDays}</div>
+                  </div>
+                  <div className="rounded-lg bg-white p-1.5">
+                    <div className="text-[10px] text-zinc-500">Tổng nghỉ</div>
+                    <div className="font-bold text-zinc-900">{dept.totals.totalOffDays}</div>
+                  </div>
+                  <div className="rounded-lg bg-white p-1.5">
+                    <div className="text-[10px] text-zinc-500">Trưa</div>
+                    <div className="font-bold text-emerald-700">{dept.totals.lunches}</div>
+                  </div>
+                  <div className="rounded-lg bg-white p-1.5">
+                    <div className="text-[10px] text-zinc-500">Tối</div>
+                    <div className="font-bold text-blue-700">{dept.totals.dinners}</div>
+                  </div>
+                  <div className="rounded-lg bg-white p-1.5">
+                    <div className="text-[10px] text-zinc-500">Tăng ca</div>
+                    <div className="font-bold text-violet-700">{dept.totals.overtimeHours}h</div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden rounded-lg border border-zinc-200 bg-white overflow-x-auto md:block">
             <table className="w-full border-collapse text-[13px]">
               <thead className="sticky top-0 z-10 border-b border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50/60 to-sky-50 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
                 <tr>
@@ -336,6 +384,7 @@ export function ReportsPage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 

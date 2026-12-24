@@ -343,8 +343,92 @@ export function EmployeesPage() {
         </div>
       </header>
 
-      <div className="flex-1 overflow-auto p-6">
-        <div className="rounded-lg border border-zinc-200 bg-white overflow-x-auto">
+      <div className="flex-1 overflow-auto p-3 pb-24 md:p-6 md:pb-6">
+        {/* Mobile Employee Cards */}
+        <div className="space-y-2.5 md:hidden">
+          {isLoading ? (
+            <div className="rounded-xl border border-zinc-200 bg-white py-10 text-center text-xs text-zinc-500">
+              Đang tải danh sách nhân sự...
+            </div>
+          ) : employees.length === 0 ? (
+            <div className="rounded-xl border border-zinc-200 bg-white py-10 text-center text-xs text-zinc-500">
+              Không tìm thấy nhân sự phù hợp.
+            </div>
+          ) : (
+            employees.map((emp) => {
+              const st = STATUS_LABELS[emp.status];
+              return (
+                <div
+                  key={`memp-${emp.id}`}
+                  className="space-y-2 rounded-xl border border-zinc-200 bg-white p-3.5 shadow-2xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-bold text-zinc-950">{emp.fullName}</span>
+                        <CaddieNumberTag caddieNumber={emp.caddieNumber} compact />
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
+                        <span className="font-mono">#{emp.employeeCode}</span>
+                        <span>·</span>
+                        <span>{emp.department.code}</span>
+                        <span>·</span>
+                        <EmploymentTypeBadge type={emp.employmentType} compact />
+                      </div>
+                    </div>
+                    <Badge tone={st.tone} className="shrink-0">
+                      {st.label}
+                    </Badge>
+                  </div>
+                  <div className="text-xs text-zinc-700">
+                    {emp.position}
+                    {emp.teamName ? ` · ${emp.teamName}` : ''}
+                    {emp.phone ? ` · ${emp.phone}` : ''}
+                  </div>
+                  <div className="flex items-center gap-2 border-t border-zinc-100 pt-2">
+                    {emp.caddieNumber && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-9 text-xs"
+                        onClick={() => {
+                          setPinTarget(emp);
+                          setNewPin('');
+                        }}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        PIN
+                      </Button>
+                    )}
+                    {isAdminOrHR && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-9 flex-1 text-xs"
+                        onClick={() => openEdit(emp)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Sửa hồ sơ
+                      </Button>
+                    )}
+                    {isAdminOrHR && canDeleteEmployee && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-9 px-3 text-rose-600"
+                        onClick={() => setDeleteTarget(emp)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden rounded-lg border border-zinc-200 bg-white overflow-x-auto md:block">
           <table className="w-full border-collapse text-[13px]">
             <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-600">
               <tr>

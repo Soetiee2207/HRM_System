@@ -138,7 +138,7 @@ export function ZaloBotPage() {
   const [newGroupName, setNewGroupName] = useState('');
 
   // Simulator state
-  const [simText, setSimText] = useState('xnp 03 25/12 việc gia đình');
+  const [simText, setSimText] = useState('03 xnp 24/12');
   const [simReply, setSimReply] = useState<{ outcome: string; replyText: string | null } | null>(null);
   const simBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -378,7 +378,7 @@ export function ZaloBotPage() {
         <Input
           value={simText}
           onChange={(e) => setSimText(e.target.value)}
-          placeholder="VD: xnp 03 25/12 việc gia đình | huy xnp 03 25/12 | tracuu 03"
+          placeholder="VD: 03 xnp 24/12 | 03 xnt 25/12 | 03 huy 24/12 | 03 tracuu"
           className="flex-1 min-w-[240px] bg-white"
         />
         <Button
@@ -1106,8 +1106,10 @@ function FragmentGroup({
             .split(',')
             .map((s) => s.trim().toLowerCase())
             .filter(Boolean)[0] || item.code;
-        const dynamicSyntax = item.syntax.replace(/^\S+/, primaryKw);
-        const dynamicExample = item.example.replace(/^\S+/, primaryKw);
+        const escapedCode = item.code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const kwRe = new RegExp(`(^|\\s)${escapedCode}(?=\\s|$)`, 'i');
+        const dynamicSyntax = item.syntax.replace(kwRe, `$1${primaryKw}`);
+        const dynamicExample = item.example.replace(kwRe, `$1${primaryKw}`);
 
         return (
           <tr key={`${groupName}-${item.key}`} className="hover:bg-zinc-50/70 align-top">

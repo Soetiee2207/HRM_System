@@ -242,13 +242,158 @@ export function parseCaddieCommandLine(
   const { merged, aliasToKey } = buildAliasLookup(opts?.commandAliases);
   const cmd = tokens[0].toLowerCase().replace(/^[/!]/, '');
 
+  // Leave commands — check if Caddie-first syntax: "<caddieNumber> <cmd> ..."
+  if (tokens.length >= 2 && isCaddieNumberToken(tokens[0]) && !isDateLikeToken(tokens[0])) {
+    const secondCmd = tokens[1].toLowerCase().replace(/^[/!]/, '');
+    const secondKey = aliasToKey.get(secondCmd);
+    if (secondKey) {
+      const caddieNumber = cleanCaddieNumber(tokens[0]);
+
+      if (secondKey === 'LOOKUP') {
+        return { kind: 'LOOKUP', command: secondCmd, caddieNumber };
+      }
+
+      if (secondKey === 'CANCEL') {
+        const ex = `${caddieNumber} ${secondCmd} ${merged.NP[0]} 24/12`;
+        if (tokens.length < 3) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: `Thiếu ngày cần hủy. Ví dụ đúng: ${ex} (hoặc ${caddieNumber} ${secondCmd} 24/12)`,
+          };
+        }
+        // Shorthand: "03 huy 24/12" (without leave code)
+        if (isDateLikeToken(tokens[2])) {
+          const dates = parseDateExpression(tokens.slice(2).join(' '), refYMD);
+          if (!dates || dates.length === 0) {
+            return {
+              kind: 'INVALID_SYNTAX',
+              command: secondCmd,
+              message: `Ngày cần hủy không hợp lệ. Ví dụ đúng: ${caddieNumber} ${secondCmd} 24/12`,
+            };
+          }
+          return { kind: 'CANCEL', command: secondCmd, shiftCode: 'ANY', caddieNumber, dates };
+        }
+        const shiftCode = resolveLeaveCodeToken(tokens[2], aliasToKey);
+        if (!shiftCode) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: `Không nhận diện được loại nghỉ cần hủy. Ví dụ đúng: ${ex}`,
+          };
+        }
+        if (tokens.length < 4) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: `Thiếu ngày cần hủy. Ví dụ đúng: ${ex}`,
+          };
+        }
+        const dates = parseDateExpression(tokens.slice(3).join(' '), refYMD);
+        if (!dates || dates.length === 0) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: `Ngày cần hủy không hợp lệ. Ví dụ đúng: ${ex}`,
+          };
+        }
+        return { kind: 'CANCEL', command: secondCmd, shiftCode, caddieNumber, dates };
+      }
+
+      if (secondKey === 'AMEND') {
+        const ex = `${caddieNumber} ${secondCmd} ${merged.NP[0]} 24/12 sang 27/12`;
+        if (tokens.length < 6) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: `Sai cú pháp đổi ngày. Ví dụ đúng: ${ex}`,
+          };
+        }
+        const shiftCode = resolveLeaveCodeToken(tokens[2], aliasToKey);
+        if (!shiftCode) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: `Không nhận diện được loại nghỉ cần đổi. Ví dụ đúng: ${ex}`,
+          };
+        }
+        const rest = tokens.slice(3).join(' ');
+        const m = rest.match(
+          /^(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)\s+(?:sang|->|=>)\s+(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)$/i
+        );
+        if (!m) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: `Sai cú pháp đổi ngày. Ví dụ đúng: ${ex}`,
+          };
+        }
+        const oldDate = parseSingleDateToken(m[1], refYMD);
+        const newDate = parseSingleDateToken(m[2], refYMD);
+        if (!oldDate || !newDate) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: 'Ngày cũ hoặc ngày mới không hợp lệ.',
+          };
+        }
+        return { kind: 'AMEND', command: secondCmd, shiftCode, caddieNumber, oldDate, newDate };
+      }
+
+      const baseShiftFirst = COMMAND_KEY_TO_SHIFT[secondKey];
+      if (baseShiftFirst) {
+        let idx = 2;
+        const dateTokens: string[] = [];
+        while (idx < tokens.length) {
+          const tok = tokens[idx];
+          if (isDateLikeToken(tok)) {
+            dateTokens.push(tok.replace(/,+$/, ''));
+            idx += 1;
+            if (!tok.endsWith(',') && tokens[idx] !== ',') break;
+            if (tokens[idx] === ',') idx += 1;
+          } else {
+            break;
+          }
+        }
+        const dates = parseDateExpression(dateTokens.join(', '), refYMD);
+        if (!dates || dates.length === 0) {
+          return {
+            kind: 'INVALID_SYNTAX',
+            command: secondCmd,
+            message: `Thiếu hoặc sai ngày nghỉ. Ví dụ đúng: ${caddieNumber} ${secondCmd} 24/12`,
+          };
+        }
+        let isHalfDay = false;
+        const remainingTokens = tokens.slice(idx);
+        if (remainingTokens.length > 0) {
+          const firstRem = remainingTokens[0].toLowerCase().replace(',', '.');
+          if (firstRem === '0.5' || firstRem === '1/2' || firstRem === 'nua' || firstRem === 'nửa') {
+            isHalfDay = true;
+            remainingTokens.shift();
+          }
+        }
+        const reasonText = remainingTokens.join(' ').trim();
+        const shiftCode = isHalfDay && baseShiftFirst === 'NP' ? '1/2P' : baseShiftFirst;
+        return {
+          kind: 'LEAVE',
+          command: secondCmd,
+          shiftCode,
+          isHalfDay,
+          caddieNumber,
+          dates,
+          reason: reasonText.length > 0 ? reasonText : null,
+        };
+      }
+    }
+  }
+
   // dk is no longer needed in manager group chat
   if (cmd === 'dk') {
     const npCmd = merged.NP[0];
     return {
       kind: 'INVALID_SYNTAX',
       command: 'dk',
-      message: `Nhóm quản lý không cần dùng lệnh "dk". Vui lòng nhắn trực tiếp kèm Mã Caddie (VD: ${npCmd} 03 25/12 việc gia đình).`,
+      message: `Nhóm quản lý không cần dùng lệnh "dk". Vui lòng nhắn trực tiếp theo cú pháp: 03 ${npCmd} 24/12`,
     };
   }
 
@@ -268,12 +413,12 @@ export function parseCaddieCommandLine(
     return {
       kind: 'INVALID_SYNTAX',
       command: cmd,
-      message: `Thiếu hoặc sai Mã Caddie. Ví dụ đúng: ${merged.LOOKUP[0]} 03`,
+      message: `Thiếu hoặc sai Mã Caddie. Ví dụ đúng: 03 ${merged.LOOKUP[0]}`,
     };
   }
 
   if (matchedKey === 'CANCEL') {
-    const ex = `${merged.CANCEL[0]} ${merged.NP[0]} 03 25/12`;
+    const ex = `03 ${merged.CANCEL[0]} ${merged.NP[0]} 24/12`;
     if (tokens.length < 3) {
       return {
         kind: 'INVALID_SYNTAX',
@@ -317,7 +462,7 @@ export function parseCaddieCommandLine(
   }
 
   if (matchedKey === 'AMEND') {
-    const ex = `${merged.AMEND[0]} ${merged.NP[0]} 03 25/12 sang 27/12`;
+    const ex = `03 ${merged.AMEND[0]} ${merged.NP[0]} 24/12 sang 27/12`;
     if (tokens.length < 3) {
       return {
         kind: 'INVALID_SYNTAX',
@@ -371,16 +516,14 @@ export function parseCaddieCommandLine(
     return { kind: 'AMEND', command: cmd, shiftCode, caddieNumber, oldDate, newDate };
   }
 
-  // Leave commands
+  // Leave commands (backward compatibility: "<cmd> <caddieNumber> <date> [reason]")
   const baseShift = COMMAND_KEY_TO_SHIFT[matchedKey];
   if (baseShift) {
-    const reasonHint = ['NT', 'NL', 'NBL', 'NBT'].includes(matchedKey) ? '' : ' lý do';
-
     if (tokens.length < 2 || !isCaddieNumberToken(tokens[1]) || isDateLikeToken(tokens[1])) {
       return {
         kind: 'INVALID_SYNTAX',
         command: cmd,
-        message: `Thiếu Mã Caddie. Ví dụ đúng: ${cmd} 03 25/12${reasonHint}`,
+        message: `Thiếu Mã Caddie. Ví dụ đúng: 03 ${cmd} 24/12`,
       };
     }
 
@@ -405,7 +548,7 @@ export function parseCaddieCommandLine(
       return {
         kind: 'INVALID_SYNTAX',
         command: cmd,
-        message: `Thiếu hoặc sai ngày nghỉ. Ví dụ đúng: ${cmd} 03 25/12${reasonHint}`,
+        message: `Thiếu hoặc sai ngày nghỉ. Ví dụ đúng: 03 ${cmd} 24/12`,
       };
     }
 

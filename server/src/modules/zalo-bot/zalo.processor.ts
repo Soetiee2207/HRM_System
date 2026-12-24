@@ -117,7 +117,7 @@ export function buildEmployeeCodeMistakeMessage(
   inputCode: string,
   caddieNumber: string
 ): string {
-  return `⚠️ "${inputCode}" là Mã nhân viên, không phải Mã Caddie.\nVui lòng dùng Mã Caddie (dùng số #${caddieNumber}, VD: xnp ${caddieNumber} 25/12 lý do).`;
+  return `⚠️ "${inputCode}" là Mã nhân viên, không phải Mã Caddie.\nVui lòng dùng Mã Caddie (số #${caddieNumber}, VD: ${caddieNumber} xnp 24/12).`;
 }
 
 async function resolveTargetCaddie(explicitCaddieNumber: string) {
@@ -298,7 +298,25 @@ export async function processZaloIncomingMessage(
     }
   }
 
-  const replyText = replies.length > 0 ? replies.join('\n\n') : null;
+  // Group consecutive replies sharing the same short header (e.g. "BP.HCNS xác nhận:")
+  const groupedReplies: string[] = [];
+  for (const r of replies) {
+    const firstNl = r.indexOf('\n');
+    if (firstNl > 0 && groupedReplies.length > 0) {
+      const hdr = r.slice(0, firstNl).trim();
+      const body = r.slice(firstNl + 1).trim();
+      const prevIdx = groupedReplies.length - 1;
+      const prevFirstNl = groupedReplies[prevIdx].indexOf('\n');
+      const prevHdr =
+        prevFirstNl > 0 ? groupedReplies[prevIdx].slice(0, prevFirstNl).trim() : '';
+      if (hdr.endsWith(':') && hdr === prevHdr && body) {
+        groupedReplies[prevIdx] = `${groupedReplies[prevIdx]}\n${body}`;
+        continue;
+      }
+    }
+    groupedReplies.push(r);
+  }
+  const replyText = groupedReplies.length > 0 ? groupedReplies.join('\n\n') : null;
 
   if (!params.dryRun) {
     await prisma.zaloInboxEvent.create({
@@ -431,7 +449,7 @@ async function handleSingleCommand(
 
     const fallbackUserId = emp.user?.id ?? (await getSystemFallbackUserId());
     const dateLabels = cmd.dates.map(formatDMY).join(', ');
-    const noteText = `[Zalo] ${cmd.reason ?? label}`.slice(0, 255);
+    const noteText = cmd.reason ? `[Zalo] ${cmd.reason}`.slice(0, 255) : `[Zalo] ${label}`;
     const needsApproval =
       params.approvalMode === 'REQUIRE_APPROVAL' && requiresLeaveApprovalCode(cmd.shiftCode);
 
@@ -503,7 +521,7 @@ async function handleSingleCommand(
                 weekNumber: week?.weekNumber ?? 1,
                 requestedShiftCode: cmd.shiftCode,
                 previousShiftCode: existing?.shiftCode ?? null,
-                reason: cmd.reason ?? `[Zalo Bot] ${label}`,
+                reason: cmd.reason ?? 'Báo nghỉ qua nhóm Zalo',
                 status: needsApproval ? 'PENDING_HR' : 'APPROVED',
                 requestedById: fallbackUserId,
                 ...(needsApproval
@@ -596,9 +614,18 @@ async function handleSingleCommand(
     if (!emp) {
       return { outcome: nonCaddie ? 'REJECTED_NON_CADDIE' : 'ERROR', reply: error };
     }
+    const cancelledLabels = new Set<string>();
     if (!params.dryRun) {
       for (const ymd of cmd.dates) {
         const dt = parseYMD(ymd);
+        const existingSched = await prisma.dailySchedule.findUnique({
+          where: { uq_employee_work_date: { employeeId: emp.id, workDate: dt } },
+          select: { shiftCode: true },
+        });
+        const actualCode =
+          cmd.shiftCode === 'ANY' ? existingSched?.shiftCode ?? 'nghỉ' : cmd.shiftCode;
+        cancelledLabels.add(SHIFT_TO_LABEL[actualCode] ?? actualCode);
+
         await prisma.dailySchedule.deleteMany({
           where: { employeeId: emp.id, workDate: dt },
         });
@@ -622,13 +649,18 @@ async function handleSingleCommand(
           employeeCode: emp.employeeCode,
           workDate: dt,
           shiftCode: null,
-          oldShiftCode: cmd.shiftCode,
-          title: `[Zalo Caddie] Hủy nghỉ ${cmd.shiftCode} của #${emp.caddieNumber} ${emp.fullName}`,
+          oldShiftCode: actualCode,
+          title: `[Zalo Caddie] Hủy nghỉ ${actualCode} của #${emp.caddieNumber} ${emp.fullName}`,
           message: `Ngày ${formatDMY(ymd)} đã được hủy qua nhóm Zalo.`,
         });
       }
     }
-    const label = SHIFT_TO_LABEL[cmd.shiftCode] ?? cmd.shiftCode;
+    const label =
+      cancelledLabels.size > 0
+        ? Array.from(cancelledLabels).join(', ')
+        : cmd.shiftCode === 'ANY'
+          ? 'Lịch nghỉ'
+          : (SHIFT_TO_LABEL[cmd.shiftCode] ?? cmd.shiftCode);
     return {
       outcome: 'LEAVE_CANCELLED',
       reply: renderReplyTemplate(templates.CANCEL, {

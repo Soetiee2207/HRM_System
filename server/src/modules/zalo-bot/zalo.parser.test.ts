@@ -172,3 +172,81 @@ test('parseCaddieCommandLine handles trailing/leading multi-word bot mentions, z
     }
   );
 });
+
+test('parseCaddieCommandLine supports new caddie-first syntax without reason', () => {
+  assert.deepEqual(parseCaddieCommandLine('03 xnp 24/12', { refYMD: REF }), {
+    kind: 'LEAVE',
+    command: 'xnp',
+    shiftCode: 'NP',
+    isHalfDay: false,
+    caddieNumber: '03',
+    dates: ['2026-12-24'],
+    reason: null,
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('3 xnt 24/12', { refYMD: REF }), {
+    kind: 'LEAVE',
+    command: 'xnt',
+    shiftCode: 'NT',
+    isHalfDay: false,
+    caddieNumber: '03',
+    dates: ['2026-12-24'],
+    reason: null,
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('03 xnp 24/12 0,5', { refYMD: REF }), {
+    kind: 'LEAVE',
+    command: 'xnp',
+    shiftCode: '1/2P',
+    isHalfDay: true,
+    caddieNumber: '03',
+    dates: ['2026-12-24'],
+    reason: null,
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('03 xnp 24/12-26/12', { refYMD: REF }), {
+    kind: 'LEAVE',
+    command: 'xnp',
+    shiftCode: 'NP',
+    isHalfDay: false,
+    caddieNumber: '03',
+    dates: ['2026-12-24', '2026-12-25', '2026-12-26'],
+    reason: null,
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('03 huy xnp 24/12', { refYMD: REF }), {
+    kind: 'CANCEL',
+    command: 'huy',
+    shiftCode: 'NP',
+    caddieNumber: '03',
+    dates: ['2026-12-24'],
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('03 huy 24/12', { refYMD: REF }), {
+    kind: 'CANCEL',
+    command: 'huy',
+    shiftCode: 'ANY',
+    caddieNumber: '03',
+    dates: ['2026-12-24'],
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('03 dc xnp 24/12 sang 27/12', { refYMD: REF }), {
+    kind: 'AMEND',
+    command: 'dc',
+    shiftCode: 'NP',
+    caddieNumber: '03',
+    oldDate: '2026-12-24',
+    newDate: '2026-12-27',
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('03 tracuu', { refYMD: REF }), {
+    kind: 'LOOKUP',
+    command: 'tracuu',
+    caddieNumber: '03',
+  });
+
+  const multiNew = parseCaddieMessage('03 xnp 24/12\n12 xnt 24/12\n45 xnbt 25/12', {
+    refYMD: REF,
+  });
+  assert.equal(multiNew.length, 3);
+});

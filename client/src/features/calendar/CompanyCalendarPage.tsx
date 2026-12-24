@@ -744,8 +744,8 @@ export function CompanyCalendarPage() {
 
               {/* RIGHT PANEL: Mini Calendar + Selected Day Detail + Upcoming */}
               <div className="space-y-4">
-                {/* Mini Calendar (DayFlow / macOS inspired) */}
-                <Card className="p-3.5">
+                {/* Mini Calendar (Desktop sidebar only — mobile already shows dot calendar above) */}
+                <Card className="hidden p-3.5 md:block">
                   <div className="mb-2 flex items-center justify-between">
                     <span className="text-xs font-extrabold text-zinc-800">
                       Tháng {currentMonth}/{currentYear}
@@ -1133,7 +1133,97 @@ export function CompanyCalendarPage() {
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+              <div className="divide-y divide-zinc-100 md:hidden">
+                {holidays.map((h) => {
+                  const sticker = getEventSticker(h);
+                  const style = COLOR_STYLES[getEventColor(h)];
+                  return (
+                    <div key={`mh-${h.id}`} className="space-y-2 p-3.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            className={cn(
+                              'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-lg shadow-xs',
+                              style.badge
+                            )}
+                          >
+                            {sticker}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-bold text-zinc-900">
+                              {h.title}
+                            </div>
+                            <div className="text-xs font-semibold text-zinc-600">
+                              {formatEventDateRange(h.startDate, h.endDate)}
+                            </div>
+                          </div>
+                        </div>
+                        <Badge className="shrink-0 bg-rose-100 text-rose-700">
+                          {h.dayCount} ngày
+                        </Badge>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1">
+                        {h.isCompanyWide ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                            <Globe2 className="h-3 w-3" />
+                            Toàn công ty
+                          </span>
+                        ) : (
+                          h.departments.map((d) => (
+                            <span
+                              key={d.id}
+                              className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700"
+                            >
+                              {d.code}
+                            </span>
+                          ))
+                        )}
+                      </div>
+
+                      {h.description && (
+                        <p className="text-xs text-zinc-600">{h.description}</p>
+                      )}
+
+                      {canManage && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setApplyOverwrite(false);
+                              setApplyModalHoliday(h);
+                            }}
+                            className="h-9 flex-1 text-xs"
+                          >
+                            <CalendarCheck2 className="h-3.5 w-3.5 text-emerald-600" />
+                            Điền NL
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openEditModal(h)}
+                            className="h-9 px-3 text-xs"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Sửa
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => confirmDelete(h)}
+                            className="h-9 px-3 text-xs text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-zinc-200 bg-zinc-50 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
@@ -1237,6 +1327,7 @@ export function CompanyCalendarPage() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </Card>
         </div>
