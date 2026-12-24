@@ -743,20 +743,34 @@ router.put(
       throw Errors.validation('Ngày làm việc nằm ngoài phạm vi 53 tuần của lịch năm 2027.');
     }
 
-    const employee = await prisma.employee.findUnique({
-      where: { id: body.employeeId },
-      include: {
-        department: {
-          include: { shiftRules: true },
+    const workDateObj = parseYMD(body.workDate);
+    const trimmedCode = body.shiftCode.trim();
+    const isPrivileged = hasPermission(req.user, 'schedules.edit_all_depts');
+
+    const [employee, existing] = await Promise.all([
+      prisma.employee.findUnique({
+        where: { id: body.employeeId },
+        include: {
+          department: {
+            include: { shiftRules: true },
+          },
         },
-      },
-    });
+      }),
+      prisma.dailySchedule.findUnique({
+        where: {
+          uq_employee_work_date: {
+            employeeId: body.employeeId,
+            workDate: workDateObj,
+          },
+        },
+      }),
+    ]);
     if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
 
     // 1. Kiểm tra phân quyền bộ phận
     if (
       employee.departmentId !== req.user!.departmentId &&
-      !hasPermission(req.user, 'schedules.edit_all_depts')
+      !isPrivileged
     ) {
       throw Errors.forbiddenDepartment('Bạn không có quyền sửa lịch của bộ phận khác.');
     }
@@ -770,23 +784,10 @@ router.put(
       todayYMD: today,
     });
 
-    const workDateObj = parseYMD(body.workDate);
-    const trimmedCode = body.shiftCode.trim();
-    const isPrivileged = hasPermission(req.user, 'schedules.edit_all_depts');
-
     // 3. Nếu không phải Admin/HCNS: cấm ghi đè suất ăn ngoại lệ & cấm nhập ký hiệu ngoài danh mục chuẩn của bộ phận
     if (!isPrivileged && body.manualMealOverride) {
       throw Errors.forbiddenRole('Chỉ Admin hoặc Phòng HCNS mới có quyền tùy chỉnh suất ăn ngoại lệ.');
     }
-
-    const existing = await prisma.dailySchedule.findUnique({
-      where: {
-        uq_employee_work_date: {
-          employeeId: employee.id,
-          workDate: workDateObj,
-        },
-      },
-    });
 
     const isNoteOnlySameShift = Boolean(
       existing &&

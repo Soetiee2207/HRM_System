@@ -23,8 +23,8 @@ interface RealtimePulseResponse {
 
 export type RealtimeStatus = 'live' | 'syncing' | 'offline';
 
-const PULSE_INTERVAL_MS = 3500;
-const TOAST_THROTTLE_MS = 3500;
+const PULSE_INTERVAL_MS = 8000;
+const TOAST_THROTTLE_MS = 4000;
 
 export function useRealtimeSync(enabled = true) {
   const { user } = useAuth();

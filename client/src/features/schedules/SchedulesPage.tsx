@@ -1588,12 +1588,74 @@ export function SchedulesPage() {
         </div>
       )}
 
-      {/* Popup nhập lý do nghỉ bắt buộc */}
+      {/* Popup nhập lý do nghỉ bắt buộc (Optimistic UI 0ms!) */}
       <LeaveReasonModal
         target={leaveTarget}
         isPrivileged={canHrConfirmLeave}
         onClose={() => setLeaveTarget(null)}
         onSubmitted={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
+        onOptimisticPending={(snap, pending) => {
+          queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              departments: prev.departments.map((dept) => ({
+                ...dept,
+                employees: dept.employees.map((emp) => {
+                  if (emp.id !== snap.employeeId) return emp;
+                  return {
+                    ...emp,
+                    pendingLeaves: {
+                      ...(emp.pendingLeaves ?? {}),
+                      [snap.workDate]: pending,
+                    },
+                  };
+                }),
+              })),
+            };
+          });
+        }}
+        onOptimisticConfirm={(snap, createdId) => {
+          queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              departments: prev.departments.map((dept) => ({
+                ...dept,
+                employees: dept.employees.map((emp) => {
+                  if (emp.id !== snap.employeeId) return emp;
+                  const cur = emp.pendingLeaves?.[snap.workDate];
+                  if (!cur) return emp;
+                  return {
+                    ...emp,
+                    pendingLeaves: {
+                      ...(emp.pendingLeaves ?? {}),
+                      [snap.workDate]: { ...cur, id: createdId },
+                    },
+                  };
+                }),
+              })),
+            };
+          });
+        }}
+        onOptimisticRollback={(snap) => {
+          queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              departments: prev.departments.map((dept) => ({
+                ...dept,
+                employees: dept.employees.map((emp) => {
+                  if (emp.id !== snap.employeeId) return emp;
+                  if (!emp.pendingLeaves?.[snap.workDate]) return emp;
+                  const nextPending = { ...emp.pendingLeaves };
+                  delete nextPending[snap.workDate];
+                  return { ...emp, pendingLeaves: nextPending };
+                }),
+              })),
+            };
+          });
+        }}
       />
     </div>
   );

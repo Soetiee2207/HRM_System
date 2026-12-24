@@ -2,6 +2,7 @@ import webpush from 'web-push';
 import type { Role } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { env } from '../../config/env';
+import { runInBackground } from '../../utils/background.util';
 import { hasEffectivePermission, resolveEffectivePermissions } from '../../utils/permissions.util';
 import type { HrNotificationCategory } from '../../utils/hrNotification.util';
 
@@ -221,7 +222,7 @@ async function sendToSubscriptions(
   };
 }
 
-export async function dispatchPushForNotification(params: {
+export function dispatchPushForNotification(params: {
   notificationId?: string;
   category: HrNotificationCategory;
   departmentId?: string | null;
@@ -229,9 +230,9 @@ export async function dispatchPushForNotification(params: {
   title: string;
   message: string;
 }): Promise<void> {
-  if (!ensureVapidConfigured()) return;
+  if (!ensureVapidConfigured()) return Promise.resolve();
 
-  try {
+  runInBackground('WebPush', async () => {
     const candidates = await prisma.pushSubscription.findMany({
       where: {
         isActive: true,
@@ -279,9 +280,9 @@ export async function dispatchPushForNotification(params: {
     };
 
     await sendToSubscriptions(targets, payload);
-  } catch (err) {
-    console.error('[WebPush] Failed to dispatch push notification:', err);
-  }
+  });
+
+  return Promise.resolve();
 }
 
 export async function sendTestPushToUser(

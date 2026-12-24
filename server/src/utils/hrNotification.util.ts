@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma } from '../config/db';
+import { runInBackground } from './background.util';
 import { parseYMD } from './week2027.util';
 import { dispatchPushForNotification } from '../modules/push/push.service';
 
@@ -75,11 +76,10 @@ function normalizeWorkDate(value: Date | string | null | undefined): Date | null
 }
 
 export async function createHrNotification(input: CreateHrNotificationInput): Promise<void> {
-  const client = input.db ?? prisma;
   const category = inferNotificationCategory(input);
   const workDateObj = normalizeWorkDate(input.workDate);
 
-  try {
+  const persistAndPush = async (client: DbLike, allowPush: boolean) => {
     const created = await client.hrNotification.create({
       data: {
         category,
@@ -99,7 +99,7 @@ export async function createHrNotification(input: CreateHrNotificationInput): Pr
       },
     });
 
-    if (!input.skipPush && !input.db) {
+    if (allowPush) {
       await dispatchPushForNotification({
         notificationId: created.id,
         category,
@@ -109,6 +109,16 @@ export async function createHrNotification(input: CreateHrNotificationInput): Pr
         message: input.message,
       });
     }
+  };
+
+  // Non-transactional notifications + Web Push run in background so HTTP responds immediately
+  if (!input.db) {
+    runInBackground('HrNotification', () => persistAndPush(prisma, !input.skipPush));
+    return;
+  }
+
+  try {
+    await persistAndPush(input.db, false);
   } catch (err) {
     console.error('[HrNotification] Failed to create notification:', err);
   }

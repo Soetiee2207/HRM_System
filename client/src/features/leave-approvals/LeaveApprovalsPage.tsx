@@ -548,6 +548,19 @@ export function LeaveApprovalsPage() {
     }
   };
 
+  const invalidateAfterApproval = () => {
+    void queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
+    void queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
+    void queryClient.invalidateQueries({ queryKey: ['hr-notifications-badge'] });
+    // Background pages refresh automatically when revisited without hammering DB now
+    void queryClient.invalidateQueries({ queryKey: ['hr-notifications'], refetchType: 'inactive' });
+    void queryClient.invalidateQueries({ queryKey: ['weekly-schedule'], refetchType: 'inactive' });
+    void queryClient.invalidateQueries({ queryKey: ['dashboard-today'], refetchType: 'inactive' });
+    void queryClient.invalidateQueries({ queryKey: ['leave-ledger'], refetchType: 'inactive' });
+    void queryClient.invalidateQueries({ queryKey: ['comp-off-balance'], refetchType: 'inactive' });
+    void queryClient.invalidateQueries({ queryKey: ['overtime-summary'], refetchType: 'inactive' });
+  };
+
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
     void queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
@@ -561,11 +574,48 @@ export function LeaveApprovalsPage() {
     void queryClient.invalidateQueries({ queryKey: ['employees'] });
   };
 
+  const optimisticallyRemovePendingIds = (ids: string[]) => {
+    const idSet = new Set(ids);
+    const listKey = [
+      'leave-requests',
+      approvalSubTab,
+      approvalDeptId,
+      approvalFromDate,
+      approvalToDate,
+      debouncedApprovalSearch,
+    ];
+    const prev = queryClient.getQueryData<{
+      items: LeaveRequestItem[];
+      pendingForMeCount: number;
+      counts: { pendingDept: number; pendingHr: number; approved: number; rejected: number };
+    }>(listKey);
+    if (prev && approvalSubTab === 'PENDING') {
+      const removedItems = prev.items.filter((i) => idSet.has(i.id));
+      const removedHr = removedItems.filter((i) => i.status === 'PENDING_HR').length;
+      const removedDept = removedItems.filter((i) => i.status === 'PENDING_DEPT_MANAGER').length;
+      queryClient.setQueryData(listKey, {
+        ...prev,
+        items: prev.items.filter((i) => !idSet.has(i.id)),
+        pendingForMeCount: Math.max(0, prev.pendingForMeCount - removedItems.length),
+        counts: {
+          ...prev.counts,
+          pendingHr: Math.max(0, prev.counts.pendingHr - removedHr),
+          pendingDept: Math.max(0, prev.counts.pendingDept - removedDept),
+        },
+      });
+    }
+    return { listKey, prev };
+  };
+
   const approveMutation = useMutation({
     mutationFn: async (id: string) => {
       setBusyLeaveId(id);
       const res = await http.patch(`/leave-requests/${id}/approve`, {});
       return res.data?.data as { forwardedToHr?: boolean } | undefined;
+    },
+    onMutate: async (id) => {
+      await queryClient.cancelQueries({ queryKey: ['leave-requests'] });
+      return optimisticallyRemovePendingIds([id]);
     },
     onSuccess: (data) => {
       if (data?.forwardedToHr) {
@@ -573,9 +623,12 @@ export function LeaveApprovalsPage() {
       } else {
         toast.success('Đã xác nhận duyệt & ghi nhận lịch nghỉ chính thức.');
       }
-      invalidateAll();
+      invalidateAfterApproval();
     },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
+    onError: (err, _id, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(ctx.listKey, ctx.prev);
+      toast.error(getApiErrorMessage(err));
+    },
     onSettled: () => setBusyLeaveId(null),
   });
 
@@ -588,6 +641,10 @@ export function LeaveApprovalsPage() {
         skipped: Array<{ id: string; reason: string }>;
       };
     },
+    onMutate: async (ids) => {
+      await queryClient.cancelQueries({ queryKey: ['leave-requests'] });
+      return optimisticallyRemovePendingIds(ids);
+    },
     onSuccess: (res) => {
       const parts: string[] = [];
       if (res.approvedCount > 0) parts.push(`duyệt chính thức ${res.approvedCount} đơn`);
@@ -597,9 +654,12 @@ export function LeaveApprovalsPage() {
         res.skipped.length > 0 ? ` (bỏ qua ${res.skipped.length} đơn)` : '';
       toast.success(`Đã xử lý: ${parts.join(', ') || '0 đơn'}${skippedMsg}.`);
       setSelectedIds([]);
-      invalidateAll();
+      invalidateAfterApproval();
     },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
+    onError: (err, _ids, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(ctx.listKey, ctx.prev);
+      toast.error(getApiErrorMessage(err));
+    },
   });
 
   const rejectMutation = useMutation({
@@ -610,13 +670,21 @@ export function LeaveApprovalsPage() {
         reviewNote: rejectReason.trim(),
       });
     },
+    onMutate: async () => {
+      if (!rejectTarget) return undefined;
+      await queryClient.cancelQueries({ queryKey: ['leave-requests'] });
+      return optimisticallyRemovePendingIds([rejectTarget.id]);
+    },
     onSuccess: () => {
       toast.success('Đã từ chối đơn xin nghỉ.');
       setRejectTarget(null);
       setRejectReason('');
-      invalidateAll();
+      invalidateAfterApproval();
     },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
+    onError: (err, _vars, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(ctx.listKey, ctx.prev);
+      toast.error(getApiErrorMessage(err));
+    },
     onSettled: () => setBusyLeaveId(null),
   });
 
@@ -625,11 +693,18 @@ export function LeaveApprovalsPage() {
       setBusyLeaveId(id);
       await http.patch(`/leave-requests/${id}/cancel`);
     },
+    onMutate: async (id) => {
+      await queryClient.cancelQueries({ queryKey: ['leave-requests'] });
+      return optimisticallyRemovePendingIds([id]);
+    },
     onSuccess: () => {
       toast.success('Đã hủy đơn xin nghỉ.');
-      invalidateAll();
+      invalidateAfterApproval();
     },
-    onError: (err) => toast.error(getApiErrorMessage(err)),
+    onError: (err, _id, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(ctx.listKey, ctx.prev);
+      toast.error(getApiErrorMessage(err));
+    },
     onSettled: () => setBusyLeaveId(null),
   });
 

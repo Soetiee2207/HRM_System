@@ -29,11 +29,27 @@ export function LeaveReasonModal({
   target,
   onClose,
   onSubmitted,
+  onOptimisticPending,
+  onOptimisticConfirm,
+  onOptimisticRollback,
 }: {
   target: LeaveReasonTarget | null;
   isPrivileged?: boolean;
   onClose: () => void;
   onSubmitted: () => void;
+  onOptimisticPending?: (
+    target: LeaveReasonTarget,
+    pending: {
+      id: string;
+      requestedShiftCode: string;
+      compOffHours: number | null;
+      compOffSession: CompOffSession | null;
+      reason: string;
+      status: 'PENDING_HR';
+    }
+  ) => void;
+  onOptimisticConfirm?: (target: LeaveReasonTarget, createdId: string) => void;
+  onOptimisticRollback?: (target: LeaveReasonTarget) => void;
 }) {
   const queryClient = useQueryClient();
   const [reason, setReason] = useState('');
@@ -65,47 +81,42 @@ export function LeaveReasonModal({
   const isNbgInvalidHours = isNbg && (parsedHours < 0.5 || parsedHours > 12);
 
   const submitMutation = useMutation({
-    mutationFn: async () => {
-      if (!target) return;
-      const trimmed = reason.trim();
-      if (trimmed.length < 3) {
-        throw new Error('Vui lòng nhập lý do nghỉ (tối thiểu 3 ký tự).');
-      }
-      if (isNbg) {
-        if (parsedHours < 0.5 || parsedHours > 12) {
-          throw new Error('Số giờ nghỉ bù phải từ 0.5 đến 12 giờ.');
-        }
-        if (balanceData && parsedHours > balanceData.availableHours) {
-          throw new Error(
-            `Nhân sự chỉ còn ${balanceData.availableHours}h nghỉ bù khả dụng (không đủ để nghỉ ${parsedHours}h).`
-          );
-        }
-      }
-
+    mutationFn: async (vars: {
+      snapTarget: LeaveReasonTarget;
+      trimmedReason: string;
+      hours: number | null;
+      session: CompOffSession | null;
+    }) => {
       const res = await http.post('/leave-requests', {
-        employeeId: target.employeeId,
-        workDate: target.workDate,
-        requestedShiftCode: target.shiftCode,
-        ...(isNbg ? { compOffHours: parsedHours, compOffSession } : {}),
-        reason: trimmed,
+        employeeId: vars.snapTarget.employeeId,
+        workDate: vars.snapTarget.workDate,
+        requestedShiftCode: vars.snapTarget.shiftCode,
+        ...(vars.hours !== null && vars.session
+          ? { compOffHours: vars.hours, compOffSession: vars.session }
+          : {}),
+        reason: vars.trimmedReason,
         applyImmediately: false,
       });
-      return res.data.data;
+      return res.data.data as { id?: string } | undefined;
     },
-    onSuccess: () => {
+    onSuccess: (created, vars) => {
+      if (onOptimisticConfirm && created?.id) {
+        onOptimisticConfirm(vars.snapTarget, created.id);
+      } else {
+        onSubmitted();
+      }
+      // Lightweight badge updates only (avoid refetching the entire weekly grid!)
+      void queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
+      void queryClient.invalidateQueries({ queryKey: ['hr-notifications-badge'] });
+      void queryClient.invalidateQueries({ queryKey: ['leave-requests'], refetchType: 'inactive' });
+      void queryClient.invalidateQueries({ queryKey: ['hr-notifications'], refetchType: 'inactive' });
+      if (vars.hours !== null) {
+        void queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
+      }
       toast.success('Đã gửi đơn nghỉ chờ HCNS / Admin duyệt.');
-      queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
-      queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
-      queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
-      queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-today'] });
-      queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
-      queryClient.invalidateQueries({ queryKey: ['overtime-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
-      onSubmitted();
-      onClose();
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      onOptimisticRollback?.(vars.snapTarget);
       if (err instanceof Error && !('response' in err)) {
         toast.error(err.message);
       } else {
@@ -113,6 +124,47 @@ export function LeaveReasonModal({
       }
     },
   });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!target) return;
+    const trimmed = reason.trim();
+    if (trimmed.length < 3) {
+      toast.error('Vui lòng nhập lý do nghỉ (tối thiểu 3 ký tự).');
+      return;
+    }
+    if (isNbg) {
+      if (parsedHours < 0.5 || parsedHours > 12) {
+        toast.error('Số giờ nghỉ bù phải từ 0.5 đến 12 giờ.');
+        return;
+      }
+      if (balanceData && parsedHours > balanceData.availableHours) {
+        toast.error(
+          `Nhân sự chỉ còn ${balanceData.availableHours}h nghỉ bù khả dụng (không đủ để nghỉ ${parsedHours}h).`
+        );
+        return;
+      }
+    }
+
+    const snapTarget = { ...target };
+    const hours = isNbg ? parsedHours : null;
+    const session = isNbg ? compOffSession : null;
+
+    // 0ms optimistic feedback: paint glowing yellow border & close modal immediately!
+    if (onOptimisticPending) {
+      onOptimisticPending(snapTarget, {
+        id: `temp-${Date.now()}`,
+        requestedShiftCode: snapTarget.shiftCode,
+        compOffHours: hours,
+        compOffSession: session,
+        reason: trimmed,
+        status: 'PENDING_HR',
+      });
+      onClose();
+    }
+
+    submitMutation.mutate({ snapTarget, trimmedReason: trimmed, hours, session });
+  };
 
   const codeUpper = target?.shiftCode.toUpperCase() ?? '';
   const codeLabel = OFF_CODE_LABELS[codeUpper] ?? target?.shiftCode ?? '';
@@ -126,13 +178,7 @@ export function LeaveReasonModal({
       maxWidth="max-w-md"
     >
       {target && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitMutation.mutate();
-          }}
-          className="space-y-3"
-        >
+        <form onSubmit={handleSubmit} className="space-y-3">
           <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3 text-xs space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-zinc-950">

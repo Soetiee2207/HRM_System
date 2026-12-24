@@ -578,36 +578,60 @@ router.post(
       throw Errors.validation(`Ngày nghỉ nằm ngoài phạm vi lịch tuần năm ${targetYear}.`);
     }
 
-    const employee = await prisma.employee.findUnique({
-      where: { id: body.employeeId },
-      include: { department: { include: { shiftRules: true } } },
-    });
+    const workDateObj = parseYMD(body.workDate);
+
+    // Run independent lookup queries in parallel to cut Neon round-trip latency
+    const [employee, existingPending, existingSchedule] = await Promise.all([
+      prisma.employee.findUnique({
+        where: { id: body.employeeId },
+        include: { department: { include: { shiftRules: true } } },
+      }),
+      prisma.leaveRequest.findFirst({
+        where: {
+          employeeId: body.employeeId,
+          workDate: workDateObj,
+          status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
+        },
+        select: { id: true, requestedShiftCode: true },
+      }),
+      prisma.dailySchedule.findUnique({
+        where: {
+          uq_employee_work_date: {
+            employeeId: body.employeeId,
+            workDate: workDateObj,
+          },
+        },
+        select: { shiftCode: true },
+      }),
+    ]);
     if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
 
     resolveScopedDepartmentId(req, employee.departmentId);
 
     const canOverrideLock =
       hasPermission(req.user, 'schedules.edit_past_week') || isAdminOrHR(req.user!.role);
-    const lockRecord = await prisma.weekDepartmentLock.findUnique({
-      where: {
-        uq_year_week_dept_lock: {
-          year: week.year,
-          weekNumber: week.weekNumber,
-          departmentId: employee.departmentId,
+    if (!canOverrideLock) {
+      const lockRecord = await prisma.weekDepartmentLock.findUnique({
+        where: {
+          uq_year_week_dept_lock: {
+            year: week.year,
+            weekNumber: week.weekNumber,
+            departmentId: employee.departmentId,
+          },
         },
-      },
-    });
-    const resolvedLock = resolveDepartmentWeekLock({
-      week,
-      todayYMD: today,
-      role: req.user!.role,
-      lockRecord,
-      canEditPastWeek: hasPermission(req.user, 'schedules.edit_past_week') || req.user!.role === 'HR_MANAGER',
-    });
-    if (!resolvedLock.canEdit && !canOverrideLock) {
-      throw Errors.weekLocked(
-        `Tuần ${week.weekNumber} của bộ phận đã khóa từ Thứ 3 tuần sau. Bạn không thể tạo đơn nghỉ cho tuần cũ.`
-      );
+      });
+      const resolvedLock = resolveDepartmentWeekLock({
+        week,
+        todayYMD: today,
+        role: req.user!.role,
+        lockRecord,
+        canEditPastWeek: false,
+      });
+      if (!resolvedLock.canEdit) {
+        throw Errors.weekLocked(
+          `Tuần ${week.weekNumber} của bộ phận đã khóa từ Thứ 3 tuần sau. Bạn không thể tạo đơn nghỉ cho tuần cũ.`
+        );
+      }
     }
 
     const normalizedCode = normalizeShiftCode(body.requestedShiftCode);
@@ -666,29 +690,11 @@ router.post(
       }
     }
 
-    const workDateObj = parseYMD(body.workDate);
-
-    const existingPending = await prisma.leaveRequest.findFirst({
-      where: {
-        employeeId: employee.id,
-        workDate: workDateObj,
-        status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
-      },
-    });
     if (existingPending) {
       throw Errors.conflict(
         `Nhân sự đã có đơn nghỉ "${existingPending.requestedShiftCode}" đang chờ duyệt ngày ${body.workDate}. Vui lòng duyệt hoặc hủy đơn cũ trước.`
       );
     }
-
-    const existingSchedule = await prisma.dailySchedule.findUnique({
-      where: {
-        uq_employee_work_date: {
-          employeeId: employee.id,
-          workDate: workDateObj,
-        },
-      },
-    });
 
     const pastWeekEdit = isPastWeek(week, today);
 
@@ -821,7 +827,9 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
   const week = getWeekByDate(workDateYMD, existing.year);
   const pastWeekEdit = week ? isPastWeek(week, today) : false;
 
-  if (week) {
+  const canOverrideApproveLock =
+    hasPermission(req.user, 'schedules.edit_past_week') || isAdminOrHR(req.user!.role);
+  if (week && !canOverrideApproveLock) {
     const lockRecord = await prisma.weekDepartmentLock.findUnique({
       where: {
         uq_year_week_dept_lock: {
@@ -836,8 +844,7 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
       todayYMD: today,
       role: req.user!.role,
       lockRecord,
-      canEditPastWeek:
-        hasPermission(req.user, 'schedules.edit_past_week') || isAdminOrHR(req.user!.role),
+      canEditPastWeek: false,
     });
     if (!resolvedLock.canEdit) {
       throw Errors.weekLocked(
