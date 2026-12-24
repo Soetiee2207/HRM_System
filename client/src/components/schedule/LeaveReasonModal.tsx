@@ -27,18 +27,16 @@ const SESSION_OPTIONS: Array<{ value: CompOffSession; label: string }> = [
 
 export function LeaveReasonModal({
   target,
-  isPrivileged,
   onClose,
   onSubmitted,
 }: {
   target: LeaveReasonTarget | null;
-  isPrivileged: boolean;
+  isPrivileged?: boolean;
   onClose: () => void;
   onSubmitted: () => void;
 }) {
   const queryClient = useQueryClient();
   const [reason, setReason] = useState('');
-  const [applyImmediately, setApplyImmediately] = useState(false);
   const [compOffHours, setCompOffHours] = useState<string>('4');
   const [compOffSession, setCompOffSession] = useState<CompOffSession>('MORNING');
 
@@ -47,11 +45,10 @@ export function LeaveReasonModal({
   useEffect(() => {
     if (target) {
       setReason('');
-      setApplyImmediately(isPrivileged);
       setCompOffHours('4');
       setCompOffSession('MORNING');
     }
-  }, [target, isPrivileged]);
+  }, [target]);
 
   const { data: balanceData, isLoading: loadingBalance } = useQuery<EmployeeCompOffBalance>({
     queryKey: ['comp-off-balance', target?.employeeId],
@@ -91,16 +88,12 @@ export function LeaveReasonModal({
         requestedShiftCode: target.shiftCode,
         ...(isNbg ? { compOffHours: parsedHours, compOffSession } : {}),
         reason: trimmed,
-        applyImmediately: isPrivileged ? applyImmediately : false,
+        applyImmediately: false,
       });
       return res.data.data;
     },
     onSuccess: () => {
-      if (isPrivileged && applyImmediately) {
-        toast.success('Đã phê duyệt & ghi nhận lịch nghỉ ngay (HCNS tự động nhận thông báo).');
-      } else {
-        toast.success('Đã gửi đơn xin nghỉ chờ Trưởng bộ phận duyệt.');
-      }
+      toast.success('Đã gửi đơn nghỉ chờ HCNS / Admin duyệt.');
       queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
       queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
       queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
@@ -279,26 +272,9 @@ export function LeaveReasonModal({
             />
           </div>
 
-          {!applyImmediately ? (
-            <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-900">
-              Quy trình 1 cấp: Đơn sẽ vào danh sách <strong>Chờ duyệt</strong> → Khi <strong>Trưởng bộ phận</strong> bấm duyệt, lịch nghỉ ghi nhận ngay và tự động thông báo sang Phòng HCNS.
-            </div>
-          ) : (
-            <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900">
-              Quy trình 1 cấp: Lịch nghỉ sẽ được <strong>ghi nhận chính thức ngay lập tức</strong> trên bảng ca và gửi thông báo tự động tới Phòng HCNS (không cần HCNS duyệt lại).
-            </div>
-          )}
-
-          {isPrivileged && (
-            <label className="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={applyImmediately}
-                onChange={(e) => setApplyImmediately(e.target.checked)}
-              />
-              <span>Duyệt &amp; ghi nhận chính thức ngay lập tức</span>
-            </label>
-          )}
+          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+            Mọi lịch nghỉ (trừ <strong>NT</strong>) đều vào danh sách <strong>Chờ duyệt</strong> của <strong>HCNS / Admin</strong> (kể cả khi HCNS / Admin tự tạo). Sau khi duyệt mới ghi nhận chính thức và hiện dấu tích ✓.
+          </div>
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={onClose}>
@@ -314,11 +290,7 @@ export function LeaveReasonModal({
                 (isNbg && loadingBalance)
               }
             >
-              {submitMutation.isPending
-                ? 'Đang gửi...'
-                : isPrivileged && applyImmediately
-                  ? 'Duyệt & Ghi nhận ngay'
-                  : 'Gửi đơn chờ duyệt'}
+              {submitMutation.isPending ? 'Đang gửi...' : 'Gửi đơn chờ duyệt'}
             </Button>
           </div>
         </form>

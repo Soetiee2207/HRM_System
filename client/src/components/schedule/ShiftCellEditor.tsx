@@ -256,6 +256,14 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
     }
   };
 
+  const effectiveApprovedLeave =
+    approvedLeave &&
+    entry &&
+    !entry.isWorking &&
+    entry.shiftCode.trim().toUpperCase() === approvedLeave.requestedShiftCode.trim().toUpperCase()
+      ? approvedLeave
+      : undefined;
+
   return (
     <div className="relative h-full w-full">
       <button
@@ -266,9 +274,9 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
         onKeyDown={handleTriggerKeyDown}
         title={
           pendingLeave
-            ? `Chờ HCNS duyệt nghỉ: ${entry?.shiftCode || 'Trống'} → ${pendingLeave.requestedShiftCode}${pendingLeave.compOffHours ? ` (${pendingLeave.compOffHours}h · ${pendingLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : pendingLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${pendingLeave.reason}`
-            : approvedLeave
-              ? `Đã được HCNS duyệt (${approvedLeave.hrReviewedByName || 'HCNS'}): ${approvedLeave.requestedShiftCode}${approvedLeave.compOffHours ? ` (${approvedLeave.compOffHours}h · ${approvedLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : approvedLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${approvedLeave.reason}`
+            ? `Chờ HCNS/Admin duyệt nghỉ: ${entry?.shiftCode || 'Trống'} → ${pendingLeave.requestedShiftCode}${pendingLeave.compOffHours ? ` (${pendingLeave.compOffHours}h · ${pendingLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : pendingLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${pendingLeave.reason}`
+            : effectiveApprovedLeave
+              ? `Đã được HCNS duyệt (${effectiveApprovedLeave.hrReviewedByName || 'HCNS'}): ${effectiveApprovedLeave.requestedShiftCode}${effectiveApprovedLeave.compOffHours ? ` (${effectiveApprovedLeave.compOffHours}h · ${effectiveApprovedLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : effectiveApprovedLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${effectiveApprovedLeave.reason}`
               : entry?.shiftCode
                 ? `${entry.shiftCode} · ${entry.isWorking ? 'Đi làm' : 'Nghỉ'}${entry.hasLunch ? ' · Ăn trưa' : ''}${entry.hasDinner ? ' · Ăn tối' : ''}${entry.cellNote ? ` · Lý do: ${entry.cellNote}` : ''}`
                 : canEdit
@@ -280,8 +288,8 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
         className={cn(
           'relative flex h-full min-h-[34px] w-full items-center justify-center px-1 text-[12px] leading-tight transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-600',
           pendingLeave
-            ? 'bg-red-600 text-white font-bold ring-2 ring-inset ring-red-800 hover:bg-red-700'
-            : approvedLeave
+            ? 'pending-leave-glow bg-amber-50 text-amber-950 font-bold hover:bg-amber-100'
+            : effectiveApprovedLeave
               ? 'bg-emerald-600 text-white font-bold ring-2 ring-inset ring-emerald-800 hover:bg-emerald-700'
               : getShiftCellTone(entry?.shiftCode ?? ''),
           canEdit
@@ -299,10 +307,10 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
           />
         )}
         {pendingLeave ? (
-          <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-red-900/80 px-1 text-[9px] font-semibold leading-tight text-white">
-            Chờ HCNS
+          <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-amber-600 px-1 text-[8px] font-bold leading-tight text-white shadow-2xs">
+            Chờ duyệt
           </span>
-        ) : approvedLeave ? (
+        ) : effectiveApprovedLeave ? (
           <span className="pointer-events-none absolute top-0.5 left-0.5 rounded bg-emerald-900/75 px-1 text-[9px] font-semibold leading-tight text-white">
             ✓
           </span>

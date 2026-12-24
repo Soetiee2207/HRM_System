@@ -229,8 +229,16 @@ export function SchedulesPage() {
               employees: dept.employees.map((emp) => {
                 if (emp.id !== vars.employeeId) return emp;
                 const nextDays = { ...emp.days };
+                const prevCode = emp.days[vars.workDate]?.shiftCode?.trim().toUpperCase() ?? '';
+                const nextCode = vars.shiftCode.trim().toUpperCase();
+                const shiftChanged = prevCode !== nextCode;
+                const nextPendingLeaves = emp.pendingLeaves ? { ...emp.pendingLeaves } : undefined;
+                const nextApprovedLeaves = emp.approvedLeaves ? { ...emp.approvedLeaves } : undefined;
+
                 if (!vars.shiftCode.trim()) {
                   delete nextDays[vars.workDate];
+                  if (nextPendingLeaves) delete nextPendingLeaves[vars.workDate];
+                  if (nextApprovedLeaves) delete nextApprovedLeaves[vars.workDate];
                 } else {
                   const prevNote = emp.days[vars.workDate]?.cellNote ?? null;
                   nextDays[vars.workDate] = evaluateShiftClient({
@@ -242,8 +250,17 @@ export function SchedulesPage() {
                     manualMealOverride: vars.manualMealOverride,
                     cellNote: vars.cellNote !== undefined ? vars.cellNote : prevNote,
                   });
+                  if (shiftChanged) {
+                    if (nextPendingLeaves) delete nextPendingLeaves[vars.workDate];
+                    if (nextApprovedLeaves) delete nextApprovedLeaves[vars.workDate];
+                  }
                 }
-                return { ...emp, days: nextDays };
+                return {
+                  ...emp,
+                  days: nextDays,
+                  pendingLeaves: nextPendingLeaves,
+                  approvedLeaves: nextApprovedLeaves,
+                };
               }),
             };
           }),
@@ -252,6 +269,17 @@ export function SchedulesPage() {
       }
 
       return { previous };
+    },
+    onSuccess: (res: { cancelledLeaveCount?: number } | undefined) => {
+      if (res && res.cancelledLeaveCount && res.cancelledLeaveCount > 0) {
+        toast.info('Đã tự động hủy đơn nghỉ trước đó do thay đổi lịch làm việc.');
+        void queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
+        void queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
+        void queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
+        void queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
+        void queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
+        void queryClient.invalidateQueries({ queryKey: ['hr-notifications-badge'] });
+      }
     },
     onError: (err, _vars, ctx) => {
       if (ctx?.previous) {
@@ -344,7 +372,7 @@ export function SchedulesPage() {
               employees: dept.employees.map((emp) => {
                 if (emp.id !== vars.employeeId) return emp;
                 if (vars.mode === 'CLEAR_ROW') {
-                  return { ...emp, days: {} };
+                  return { ...emp, days: {}, pendingLeaves: {}, approvedLeaves: {} };
                 }
                 const nextDays = { ...emp.days };
                 for (const d of weekDays) {
@@ -358,7 +386,7 @@ export function SchedulesPage() {
                     includeInDinner: emp.includeInDinner,
                   });
                 }
-                return { ...emp, days: nextDays };
+                return { ...emp, days: nextDays, pendingLeaves: {}, approvedLeaves: {} };
               }),
             };
           }),
@@ -375,6 +403,10 @@ export function SchedulesPage() {
       } else {
         toast.success(`Đã điền nhanh ca ${vars.workShiftCode || 'HC'} cả tuần.`);
       }
+      void queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
+      void queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
+      void queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
+      void queryClient.invalidateQueries({ queryKey: ['hr-notifications-badge'] });
     },
     onError: (err, _vars, ctx) => {
       if (ctx?.previous) {
@@ -398,6 +430,10 @@ export function SchedulesPage() {
     onSuccess: (data, mode) => {
       if (mode === 'CLEAR_WEEK') {
         toast.success(`Đã xóa trắng ${data.affected} ô lịch trong tuần.`);
+        void queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
+        void queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
+        void queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
+        void queryClient.invalidateQueries({ queryKey: ['hr-notifications-badge'] });
       } else {
         toast.success(`Đã cập nhật ${data.affected} ô lịch làm việc.`);
       }
@@ -423,14 +459,19 @@ export function SchedulesPage() {
         updatedCount: number;
         skippedCount: number;
         skippedReasons: string[];
+        cancelledLeaveCount?: number;
       };
     },
     onSuccess: (res, vars) => {
       const actionLabel = vars.shiftCode.trim()
         ? `áp dụng "${vars.shiftCode.trim()}"`
         : 'xóa ca';
+      const cancelMsg =
+        res.cancelledLeaveCount && res.cancelledLeaveCount > 0
+          ? `, tự hủy ${res.cancelledLeaveCount} đơn nghỉ`
+          : '';
       toast.success(
-        `Đã ${actionLabel} cho ${res.updatedCount} ô${res.skippedCount > 0 ? ` (bỏ qua ${res.skippedCount} ô)` : ''}.`
+        `Đã ${actionLabel} cho ${res.updatedCount} ô${cancelMsg}${res.skippedCount > 0 ? ` (bỏ qua ${res.skippedCount} ô)` : ''}.`
       );
       if (res.skippedReasons?.length) {
         toast.info(res.skippedReasons.slice(0, 2).join(' · '));
@@ -439,6 +480,14 @@ export function SchedulesPage() {
       setBatchNote('');
       batchAnchorRef.current = null;
       queryClient.invalidateQueries({ queryKey: weeklyQueryKey });
+      if (res.cancelledLeaveCount && res.cancelledLeaveCount > 0) {
+        void queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
+        void queryClient.invalidateQueries({ queryKey: ['leave-requests-badge'] });
+        void queryClient.invalidateQueries({ queryKey: ['leave-ledger'] });
+        void queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
+        void queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
+        void queryClient.invalidateQueries({ queryKey: ['hr-notifications-badge'] });
+      }
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
@@ -1064,8 +1113,8 @@ export function SchedulesPage() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1 font-medium text-red-700">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs bg-red-600" /> Chờ duyệt nghỉ
+          <span className="inline-flex items-center gap-1 font-medium text-amber-800">
+            <span className="inline-block h-2.5 w-2.5 rounded-xs border-2 border-amber-500 bg-amber-100 shadow-[0_0_6px_rgba(245,158,11,0.85)]" /> Chờ duyệt nghỉ
           </span>
           <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
             <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-600" /> Đã duyệt ✓

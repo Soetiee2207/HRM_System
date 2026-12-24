@@ -606,7 +606,7 @@ router.post(
     });
     if (!resolvedLock.canEdit && !canOverrideLock) {
       throw Errors.weekLocked(
-        `Tuần ${week.weekNumber} của bộ phận đã khóa sau Chủ Nhật. Bạn không thể tạo đơn nghỉ cho tuần cũ.`
+        `Tuần ${week.weekNumber} của bộ phận đã khóa từ Thứ 3 tuần sau. Bạn không thể tạo đơn nghỉ cho tuần cũ.`
       );
     }
 
@@ -690,177 +690,10 @@ router.post(
       },
     });
 
-    const canHrConfirm = hasPermission(req.user, 'leave_requests.hr_confirm');
-    const canImmediateApprove =
-      body.applyImmediately &&
-      canHrConfirm &&
-      hasPermission(req.user, 'leave_requests.approve') &&
-      (hasPermission(req.user, 'leave_requests.approve_all_depts') ||
-        req.user!.departmentId === employee.departmentId);
-
     const pastWeekEdit = isPastWeek(week, today);
 
-    if (canImmediateApprove) {
-      const deptRules: ShiftRuleInput[] = employee.department.shiftRules.map((r) => ({
-        shiftCode: r.shiftCode,
-        category: r.category,
-        countsAsWork: r.countsAsWork,
-        workDaysWeight: Number(r.workDaysWeight),
-        countsAsLunch: r.countsAsLunch,
-        countsAsDinner: r.countsAsDinner,
-        description: r.description,
-      }));
-      const evaluated = evaluateShift({
-        departmentCode: employee.department.code,
-        rawShiftCode: canonicalCode,
-        departmentRules: deptRules,
-        includeInLunch: employee.includeInLunch,
-        includeInDinner: employee.includeInDinner,
-      });
-
-      const nbgNotePrefix =
-        isNbg && compOffHoursVal
-          ? `NBG ${compOffHoursVal}h (${formatCompOffSessionLabel(compOffSessionVal)}) — `
-          : '';
-      const finalCellNote = `${nbgNotePrefix}${body.reason.trim()}`.slice(0, 255);
-      const isDeptMgr = !isAdminOrHR(req.user!.role);
-
-      const created = await prisma.$transaction(async (tx) => {
-        if (isNbg && compOffHoursVal) {
-          await tx.employee.update({
-            where: { id: employee.id },
-            data: { compOffBalance: { decrement: new Prisma.Decimal(compOffHoursVal) } },
-          });
-        }
-
-        const leave = await tx.leaveRequest.create({
-          data: {
-            employeeId: employee.id,
-            departmentId: employee.departmentId,
-            workDate: workDateObj,
-            year: week.year,
-            weekNumber: week.weekNumber,
-            requestedShiftCode: evaluated.normalizedCode,
-            previousShiftCode: existingSchedule?.shiftCode ?? null,
-            compOffHours: compOffHoursVal != null ? new Prisma.Decimal(compOffHoursVal) : null,
-            compOffSession: compOffSessionVal,
-            reason: body.reason.trim(),
-            status: 'APPROVED',
-            requestedById: req.user!.id,
-            deptReviewedById: req.user!.id,
-            deptReviewedAt: new Date(),
-            deptReviewNote: isDeptMgr
-              ? 'Trưởng bộ phận phê duyệt & ghi nhận ngay'
-              : 'Áp dụng trực tiếp bởi HCNS/Admin',
-            ...(isDeptMgr
-              ? {}
-              : {
-                  hrReviewedById: req.user!.id,
-                  hrReviewedAt: new Date(),
-                  hrReviewNote: 'Duyệt áp dụng ngay',
-                }),
-          },
-          include: LEAVE_INCLUDE,
-        });
-
-        await tx.dailySchedule.upsert({
-          where: {
-            uq_employee_work_date: {
-              employeeId: employee.id,
-              workDate: workDateObj,
-            },
-          },
-          update: {
-            shiftCode: evaluated.normalizedCode,
-            isWorking: evaluated.isWorking,
-            workUnits: evaluated.workUnits,
-            hasLunch: evaluated.hasLunch,
-            hasDinner: evaluated.hasDinner,
-            isManualMealOverride: false,
-            cellNote: finalCellNote,
-            updatedById: req.user!.id,
-          },
-          create: {
-            employeeId: employee.id,
-            workDate: workDateObj,
-            shiftCode: evaluated.normalizedCode,
-            isWorking: evaluated.isWorking,
-            workUnits: evaluated.workUnits,
-            hasLunch: evaluated.hasLunch,
-            hasDinner: evaluated.hasDinner,
-            isManualMealOverride: false,
-            cellNote: finalCellNote,
-            updatedById: req.user!.id,
-          },
-        });
-
-        await tx.scheduleAuditLog.create({
-          data: {
-            employeeId: employee.id,
-            workDate: workDateObj,
-            year: week.year,
-            weekNumber: week.weekNumber,
-            action: 'LEAVE_APPROVED',
-            oldShiftCode: existingSchedule?.shiftCode ?? null,
-            newShiftCode: evaluated.normalizedCode,
-            oldHasLunch: existingSchedule?.hasLunch ?? null,
-            newHasLunch: evaluated.hasLunch,
-            oldHasDinner: existingSchedule?.hasDinner ?? null,
-            newHasDinner: evaluated.hasDinner,
-            isPastWeekEdit: pastWeekEdit,
-            summary: `Duyệt nghỉ ${evaluated.normalizedCode}: ${finalCellNote}`.slice(0, 255),
-            changedById: req.user!.id,
-          },
-        });
-
-        await createHrNotification({
-          db: tx,
-          skipPush: true,
-          category: 'LEAVE',
-          eventType: 'LEAVE_APPROVED_BY_MANAGER',
-          referenceType: 'LeaveRequest',
-          referenceId: leave.id,
-          departmentId: employee.departmentId,
-          departmentCode: employee.department.code,
-          actorId: req.user!.id,
-          actorName: req.user!.nickname || req.user!.fullName,
-          employeeName: employee.fullName,
-          employeeCode: employee.employeeCode,
-          workDate: workDateObj,
-          shiftCode: evaluated.normalizedCode,
-          oldShiftCode: existingSchedule?.shiftCode ?? null,
-          title: `${employee.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt nghỉ ${evaluated.normalizedCode} cho ${employee.fullName}`,
-          message: `Ngày ${body.workDate} · Mã ${evaluated.normalizedCode} · Lý do: ${finalCellNote}. Lịch làm việc đã được tự động cập nhật.`,
-        });
-
-        return leave;
-      });
-
-      await dispatchPushForNotification({
-        notificationId: created.id,
-        category: 'LEAVE',
-        departmentId: employee.departmentId,
-        actorId: req.user!.id,
-        title: `${employee.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt nghỉ ${created.requestedShiftCode} cho ${employee.fullName}`,
-        message: `Ngày ${body.workDate} · Mã ${created.requestedShiftCode} · Lý do: ${finalCellNote}.`,
-      });
-
-      await recordSystemLog({
-        req,
-        module: 'LEAVE_REQUESTS',
-        action: 'APPROVE_LEAVE_IMMEDIATE',
-        severity: pastWeekEdit ? 'WARNING' : 'INFO',
-        targetType: 'LeaveRequest',
-        targetId: created.id,
-        targetLabel: `${employee.fullName} (${employee.employeeCode}) — ${body.workDate}`,
-        summary: `Ghi nhận duyệt nghỉ ${created.requestedShiftCode} cho ${employee.fullName} ngày ${body.workDate}`,
-        isPastWeekEdit: pastWeekEdit,
-        metadata: { shiftCode: created.requestedShiftCode, compOffHours: compOffHoursVal, reason: body.reason },
-      });
-
-      return res.status(201).json({ success: true, data: serializeLeaveRequest(created) });
-    }
-
+    // Quy chế bắt buộc: Tất cả lịch nghỉ (trừ NT) đều phải vào trạng thái chờ duyệt
+    // của Phòng HCNS hoặc Admin — kể cả khi chính HCNS / Admin tạo đơn.
     const created = await prisma.leaveRequest.create({
       data: {
         employeeId: employee.id,
@@ -873,7 +706,7 @@ router.post(
         compOffHours: compOffHoursVal != null ? new Prisma.Decimal(compOffHoursVal) : null,
         compOffSession: compOffSessionVal,
         reason: body.reason.trim(),
-        status: 'PENDING_DEPT_MANAGER',
+        status: 'PENDING_HR',
         requestedById: req.user!.id,
       },
       include: LEAVE_INCLUDE,
@@ -895,7 +728,7 @@ router.post(
       shiftCode: canonicalCode,
       oldShiftCode: existingSchedule?.shiftCode ?? null,
       title: `${employee.department.code}: ${actorLabel} đã gửi đơn nghỉ ${canonicalCode} cho ${employee.fullName}`,
-      message: `Ngày ${body.workDate} · Lý do: ${body.reason.trim()}. Đang chờ phê duyệt.`,
+      message: `Ngày ${body.workDate} · Lý do: ${body.reason.trim()}. Đang chờ HCNS/Admin duyệt.`,
     });
 
     await recordSystemLog({
