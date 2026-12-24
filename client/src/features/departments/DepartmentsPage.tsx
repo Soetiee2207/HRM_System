@@ -122,14 +122,9 @@ export function DepartmentsPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
       <header className="flex items-center justify-between border-b border-zinc-200 px-6 py-3.5 shrink-0">
-        <div>
-          <h1 className="text-base font-semibold tracking-tight text-zinc-950">
-            Quản lý Bộ phận &amp; Quy tắc Công thức Ca
-          </h1>
-          <p className="text-xs text-zinc-500">
-            Quản lý danh mục bộ phận theo đúng thứ tự bảng tổng và cấu hình công thức tính Đi làm, Bữa trưa, Bữa tối.
-          </p>
-        </div>
+        <h1 className="text-base font-semibold tracking-tight text-zinc-950">
+          Quản lý Bộ phận &amp; Quy tắc Công thức Ca
+        </h1>
         {isAdmin && (
           <Button size="sm" onClick={openCreate}>
             <Plus className="h-3.5 w-3.5" />

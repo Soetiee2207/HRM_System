@@ -91,14 +91,9 @@ export function ReportsPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-6 py-3 shrink-0">
-        <div>
-          <h1 className="text-base font-semibold tracking-tight text-zinc-950">
-            Báo cáo Tổng hợp Công &amp; Suất ăn Tháng
-          </h1>
-          <p className="text-xs text-zinc-500">
-            Số liệu tổng hợp trực tiếp từ dữ liệu chấm công hàng ngày năm 2027 phục vụ TCKT &amp; Bếp ăn.
-          </p>
-        </div>
+        <h1 className="text-base font-semibold tracking-tight text-zinc-950">
+          Báo cáo Tổng hợp Công &amp; Suất ăn Tháng
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <Select

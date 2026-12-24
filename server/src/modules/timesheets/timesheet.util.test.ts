@@ -84,3 +84,35 @@ test('computeEmployeeTimesheetTotals detects MATCH, UNDER, and OVER against stan
   assert.equal(over.variance, 1);
   assert.equal(over.mismatchStatus, 'OVER');
 });
+
+test('Caddie XNT, NT, NBT, and XNBT always map to O while non-caddie NBT stays BT', () => {
+  for (const code of ['XNT', 'NT', 'NBT', 'XNBT']) {
+    const caddieCell = mapScheduleToTimesheetCell({
+      shiftCode: code,
+      isWorking: false,
+      workUnits: 0,
+      isCaddie: true,
+    });
+    assert.equal(caddieCell.symbol, 'O');
+    assert.equal(caddieCell.workValue, 0);
+    assert.equal(caddieCell.leaveValue, 0);
+    assert.equal(caddieCell.holidayValue, 0);
+    assert.equal(caddieCell.sourceCode, code);
+  }
+
+  const normalNbt = mapScheduleToTimesheetCell({
+    shiftCode: 'NBT',
+    isWorking: false,
+    workUnits: 0,
+    isCaddie: false,
+  });
+  assert.equal(normalNbt.symbol, 'BT');
+
+  const normalXnt = mapScheduleToTimesheetCell({
+    shiftCode: 'XNT',
+    isWorking: false,
+    workUnits: 0,
+    isCaddie: false,
+  });
+  assert.equal(normalXnt.symbol, 'O');
+});

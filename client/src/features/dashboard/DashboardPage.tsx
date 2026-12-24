@@ -34,6 +34,7 @@ import {
   formatEventDateRange,
   getCountdownLabel,
   getEventColor,
+  getEventSticker,
   getTodayLocalYmd,
 } from '@/features/calendar/calendarMeta';
 
@@ -291,15 +292,10 @@ export function DashboardPage() {
         {/* Quick Leave Balance Lookup */}
         <section className="rounded-xl border border-zinc-200 bg-white p-4 shadow-2xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-950 flex items-center gap-1.5">
-                <CalendarRange className="h-4 w-4 text-emerald-700" />
-                <span>Tra cứu nhanh phép còn lại ({targetYear})</span>
-              </h2>
-              <p className="text-[11px] text-zinc-500">
-                Đồng bộ trực tiếp với Bảng Phép Năm (ưu tiên trừ Tồn 31/03 → Thâm niên → Phép năm cộng dồn).
-              </p>
-            </div>
+            <h2 className="text-sm font-semibold text-zinc-950 flex items-center gap-1.5">
+              <CalendarRange className="h-4 w-4 text-emerald-700" />
+              <span>Tra cứu nhanh phép còn lại ({targetYear})</span>
+            </h2>
             <Link to="/leave-ledger">
               <Button variant="outline" size="sm">
                 Mở Bảng Phép đầy đủ
@@ -379,14 +375,14 @@ export function DashboardPage() {
                 const cKey = getEventColor(ev);
                 const style = COLOR_STYLES[cKey];
                 const meta = EVENT_TYPE_MAP[ev.eventType];
-                const Icon = meta.icon;
+                const sticker = getEventSticker(ev);
                 const countdown = getCountdownLabel(ev.startDate, ev.endDate, todayLocalYmd);
                 return (
                   <Link
                     key={ev.id}
                     to="/calendar"
                     className={cn(
-                      'flex items-start gap-2.5 rounded-xl border border-l-4 p-3 transition-all hover:shadow-xs',
+                      'flex items-start gap-2.5 rounded-2xl border border-l-[5px] p-3 transition-all hover:-translate-y-0.5 hover:shadow-sm',
                       style.cardBg,
                       style.borderLeft,
                       'border-zinc-200/80'
@@ -397,10 +393,10 @@ export function DashboardPage() {
                         <span
                           className={cn(
                             'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold',
-                            style.badge
+                            style.bar
                           )}
                         >
-                          <Icon className="h-3 w-3" />
+                          <span>{sticker}</span>
                           {meta.shortLabel}
                         </span>
                         <span

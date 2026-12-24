@@ -18,6 +18,7 @@ import {
 import { Errors } from '../../utils/errors';
 import { shouldShowInWeeklySchedule } from '../../utils/caddieFilter.util';
 import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
+import { getScheduleExcelCellStyle } from '../../utils/excelColors.util';
 
 const DAY_COLS = ['D', 'E', 'F', 'G', 'H', 'I', 'J'];
 
@@ -396,7 +397,6 @@ export async function generateWeeklyExcelBuffer(params: {
       const byDate = new Map(emp.schedules.map((s) => [formatYMD(s.workDate), s]));
       let empWorkUnits = 0;
       const empDayEntries: Array<{ shiftCode: string; isWorking: boolean } | undefined> = [];
-      const nightCols: number[] = [];
 
       week.days.forEach((d, dIdx) => {
         const entry = byDate.get(d.date);
@@ -405,9 +405,6 @@ export async function generateWeeklyExcelBuffer(params: {
           cell.value = entry.shiftCode;
           empWorkUnits += Number(entry.workUnits);
           empDayEntries.push({ shiftCode: entry.shiftCode, isWorking: entry.isWorking });
-          if (normalizeShiftCode(entry.shiftCode).toUpperCase() === 'C') {
-            nightCols.push(4 + dIdx);
-          }
 
           const ruleEval = evaluateShift({
             departmentCode: dept.code,
@@ -501,21 +498,24 @@ export async function generateWeeklyExcelBuffer(params: {
         }
       }
 
-      // Tô màu vàng nổi bật cho ca đêm C sau vòng format chung
-      for (const colNum of nightCols) {
-        const nightCell = row.getCell(colNum);
-        nightCell.fill = {
+      // Tô màu từng ô ngày đồng bộ 100% với bảng trên web (đi làm trắng, NT/NP xanh lá đậm, v.v.)
+      week.days.forEach((d, dIdx) => {
+        const entry = byDate.get(d.date);
+        const dayCell = row.getCell(4 + dIdx);
+        const code = entry && d.inTargetYear ? entry.shiftCode : '';
+        const style = getScheduleExcelCellStyle(code, { isSunday: d.dayOfWeek === 7 });
+        dayCell.fill = {
           type: 'pattern',
           pattern: 'solid',
-          fgColor: { argb: 'FFFEF08A' },
+          fgColor: { argb: style.fillArgb },
         };
-        nightCell.font = {
+        dayCell.font = {
           name: 'Arial',
           size: 10,
-          bold: true,
-          color: { argb: 'FF713F12' },
+          bold: style.bold,
+          color: { argb: style.fontArgb },
         };
-      }
+      });
     });
 
     // Style & fill 3 department summary rows

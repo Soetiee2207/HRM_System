@@ -164,15 +164,10 @@ export function SystemLogsPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-zinc-50/40">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-3 sm:px-6 shrink-0">
-        <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
-            <ScrollText className="h-4 w-4 text-emerald-700" />
-            <span>Nhật ký Hệ thống (System Logs)</span>
-          </h1>
-          <p className="text-xs text-zinc-500">
-            Theo dõi toàn bộ hoạt động đăng nhập, phân quyền, chỉnh sửa nhân sự, duyệt phép/tăng ca, khóa tuần &amp; sao lưu dữ liệu.
-          </p>
-        </div>
+        <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
+          <ScrollText className="h-4 w-4 text-emerald-700" />
+          <span>Nhật ký Hệ thống</span>
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setPurgeOpen(true)}>

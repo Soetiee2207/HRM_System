@@ -32,9 +32,10 @@ const calendarEventBodySchema = z
     location: z.string().trim().max(180).nullable().optional(),
     description: z.string().trim().max(2000).nullable().optional(),
     color: z
-      .enum(['rose', 'emerald', 'violet', 'sky', 'amber', 'indigo'])
+      .enum(['rose', 'emerald', 'violet', 'sky', 'amber', 'indigo', 'pink', 'teal'])
       .nullable()
       .optional(),
+    sticker: z.string().trim().max(16).nullable().optional(),
     isCompanyWide: z.boolean().default(true),
     departmentIds: z.array(z.string().uuid()).default([]),
     isPinned: z.boolean().default(false),
@@ -86,6 +87,7 @@ function serializeCalendarEvent(ev: {
   location: string | null;
   description: string | null;
   color: string | null;
+  sticker: string | null;
   isCompanyWide: boolean;
   isPinned: boolean;
   createdAt: Date;
@@ -111,6 +113,7 @@ function serializeCalendarEvent(ev: {
     location: ev.location,
     description: ev.description,
     color: ev.color,
+    sticker: ev.sticker,
     isCompanyWide: ev.isCompanyWide,
     isPinned: ev.isPinned,
     departments: ev.departments.map((d) => d.department),
@@ -344,6 +347,7 @@ router.post(
         location: body.location || null,
         description: body.description || null,
         color: body.color || null,
+        sticker: body.sticker || null,
         isCompanyWide: body.isCompanyWide,
         isPinned: body.isPinned,
         createdById: req.user!.id,
@@ -407,6 +411,7 @@ router.put(
           location: body.location || null,
           description: body.description || null,
           color: body.color || null,
+          sticker: body.sticker || null,
           isCompanyWide: body.isCompanyWide,
           isPinned: body.isPinned,
           updatedById: req.user!.id,
@@ -504,7 +509,8 @@ router.post(
           endDate: parseYMD(tpl.endDate),
           isAllDay: true,
           description: tpl.description,
-          color: 'rose',
+          color: tpl.color,
+          sticker: tpl.sticker,
           isCompanyWide: body.isCompanyWide,
           isPinned: true,
           createdById: req.user!.id,

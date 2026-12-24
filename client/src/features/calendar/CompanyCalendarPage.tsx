@@ -6,8 +6,7 @@ import {
   Calendar as CalendarIcon,
   CalendarCheck2,
   CalendarHeart,
-  ChevronLeft,
-  ChevronRight,
+  CalendarRange,
   Clock,
   Eye,
   Flag,
@@ -29,20 +28,6 @@ import { useAuth } from '@/stores/auth.context';
 import { hasPermission } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 import { Badge, Button, Input, Modal } from '@/components/ui/primitives';
-
-function Card({
-  className,
-  children,
-}: {
-  className?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className={cn('rounded-xl border border-zinc-200 bg-white shadow-2xs', className)}>
-      {children}
-    </div>
-  );
-}
 import type {
   CalendarEventType,
   CalendarEventsResponse,
@@ -59,17 +44,53 @@ import {
   eventCoversDate,
   formatEventDateRange,
   formatFullDateHeadingVi,
-  formatYmdShortVi,
   getCountdownLabel,
   getEventColor,
+  getEventSticker,
   getTodayLocalYmd,
   toYmd,
   WEEKDAY_SHORT_VN,
 } from './calendarMeta';
 import { CalendarEventModal, type CalendarEventFormPayload } from './CalendarEventModal';
+import { SeasonalCalendarBanner } from './SeasonalCalendarBanner';
+import { MonthSpanningGrid } from './MonthSpanningGrid';
+import { YearOverviewGrid } from './YearOverviewGrid';
+
+function Card({
+  className,
+  children,
+}: {
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={cn('rounded-2xl border border-zinc-200 bg-white shadow-2xs', className)}>
+      {children}
+    </div>
+  );
+}
+
+/** Hand-drawn wavy SVG underline doodle for selected-day header */
+function WavyUnderline({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 180 10"
+      fill="none"
+      className={cn('h-2.5 w-32 text-primary/60', className)}
+      aria-hidden="true"
+    >
+      <path
+        d="M2 6 C14 1, 26 9, 38 5 C50 1, 62 9, 74 5 C86 1, 98 9, 110 5 C122 1, 134 9, 146 5 C158 1, 170 8, 178 4"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 type MainTab = 'CALENDAR' | 'HOLIDAYS';
-type CalendarViewMode = 'GRID' | 'LIST';
+type CalendarViewMode = 'GRID' | 'LIST' | 'YEAR';
 
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => i + 1);
 const YEAR_OPTIONS = [2025, 2026, 2027, 2028, 2029, 2030];
@@ -90,7 +111,7 @@ export function CompanyCalendarPage() {
   const [activeTab, setActiveTab] = useState<MainTab>(initialTab);
   const [viewMode, setViewMode] = useState<CalendarViewMode>('GRID');
 
-  // Month navigation state
+  // Month/Year navigation state
   const [currentYear, setCurrentYear] = useState<number>(nowParts.year);
   const [currentMonth, setCurrentMonth] = useState<number>(nowParts.month);
   const [selectedDate, setSelectedDate] = useState<string>(todayYmd);
@@ -131,14 +152,21 @@ export function CompanyCalendarPage() {
     staleTime: 5 * 60 * 1000,
   });
 
-  // Calendar events for current month
+  // Calendar events for current month (GRID/LIST) or entire year (YEAR)
   const { data: eventsData, isFetching: eventsFetching } = useQuery<CalendarEventsResponse>({
-    queryKey: ['calendar-events', currentYear, currentMonth, typeFilter, deptFilter, searchText],
+    queryKey: [
+      'calendar-events',
+      currentYear,
+      viewMode === 'YEAR' ? 'ALL_YEAR' : currentMonth,
+      typeFilter,
+      deptFilter,
+      searchText,
+    ],
     queryFn: async () => {
       const res = await http.get('/calendar/events', {
         params: {
           year: currentYear,
-          month: currentMonth,
+          ...(viewMode !== 'YEAR' ? { month: currentMonth } : {}),
           ...(typeFilter !== 'ALL' ? { eventType: typeFilter } : {}),
           ...(deptFilter !== 'ALL' ? { departmentId: deptFilter } : {}),
           ...(searchText.trim() ? { search: searchText.trim() } : {}),
@@ -284,37 +312,33 @@ export function CompanyCalendarPage() {
     [currentYear, currentMonth, todayYmd]
   );
 
-  // Map date -> events covering that date
-  const eventsByDate = useMemo(() => {
-    const map = new Map<string, CompanyCalendarEvent[]>();
-    for (const cell of gridCells) {
-      const list = events.filter((ev) => eventCoversDate(ev, cell.ymd));
-      if (list.length > 0) {
-        list.sort((a, b) => {
-          if (a.eventType === 'HOLIDAY' && b.eventType !== 'HOLIDAY') return -1;
-          if (b.eventType === 'HOLIDAY' && a.eventType !== 'HOLIDAY') return 1;
-          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-          return (a.startTime || '00:00').localeCompare(b.startTime || '00:00');
-        });
-        map.set(cell.ymd, list);
-      }
-    }
-    return map;
-  }, [gridCells, events]);
-
-  const selectedDayEvents = useMemo(() => {
-    return events.filter((ev) => eventCoversDate(ev, selectedDate));
-  }, [events, selectedDate]);
-
-  // Events strictly overlapping the displayed month for List view
+  // Events strictly overlapping the displayed month for stats & List view
   const monthStartYmd = toYmd(currentYear, currentMonth, 1);
-  const monthEndYmd = toYmd(currentYear, currentMonth, new Date(currentYear, currentMonth, 0).getDate());
+  const monthEndYmd = toYmd(
+    currentYear,
+    currentMonth,
+    new Date(currentYear, currentMonth, 0).getDate()
+  );
   const monthListEvents = useMemo(
     () => events.filter((ev) => ev.startDate <= monthEndYmd && ev.endDate >= monthStartYmd),
     [events, monthStartYmd, monthEndYmd]
   );
+  const monthHolidayCount = useMemo(
+    () => monthListEvents.filter((ev) => ev.eventType === 'HOLIDAY').length,
+    [monthListEvents]
+  );
+  const monthNonHolidayCount = monthListEvents.length - monthHolidayCount;
+
+  const selectedDayEvents = useMemo(
+    () => events.filter((ev) => eventCoversDate(ev, selectedDate)),
+    [events, selectedDate]
+  );
 
   const goPrevMonth = () => {
+    if (viewMode === 'YEAR') {
+      setCurrentYear((y) => y - 1);
+      return;
+    }
     if (currentMonth === 1) {
       setCurrentMonth(12);
       setCurrentYear((y) => y - 1);
@@ -324,6 +348,10 @@ export function CompanyCalendarPage() {
   };
 
   const goNextMonth = () => {
+    if (viewMode === 'YEAR') {
+      setCurrentYear((y) => y + 1);
+      return;
+    }
     if (currentMonth === 12) {
       setCurrentMonth(1);
       setCurrentYear((y) => y + 1);
@@ -346,6 +374,7 @@ export function CompanyCalendarPage() {
     }
     setSelectedDate(ev.startDate);
     setActiveTab('CALENDAR');
+    if (viewMode === 'YEAR') setViewMode('GRID');
   };
 
   const openCreateModal = (dateYmd = selectedDate, type: CalendarEventType = 'COMPANY_EVENT') => {
@@ -371,24 +400,22 @@ export function CompanyCalendarPage() {
 
   return (
     <div className="space-y-4">
-      {/* Top Header & Tab Switcher */}
+      {/* Top Page Title & Tab Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-primary/10 text-primary shadow-sm">
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-rose-500 via-amber-400 to-emerald-500 text-white shadow-sm">
             <CalendarHeart className="h-5 w-5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-bold tracking-tight text-zinc-900">
-                Lịch Sự kiện & Ngày lễ
-              </h1>
-              {!canManage && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-0.5 text-[11px] font-medium text-zinc-600">
-                  <Eye className="h-3 w-3" />
-                  Chỉ xem · HCNS quản lý
-                </span>
-              )}
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-extrabold tracking-tight text-zinc-900">
+              Lịch Sự kiện & Ngày lễ
+            </h1>
+            {!canManage && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-0.5 text-[11px] font-medium text-zinc-600">
+                <Eye className="h-3 w-3" />
+                Chỉ xem · HCNS quản lý
+              </span>
+            )}
           </div>
         </div>
 
@@ -399,7 +426,7 @@ export function CompanyCalendarPage() {
               type="button"
               onClick={() => switchTab('CALENDAR')}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all',
+                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all',
                 activeTab === 'CALENDAR'
                   ? 'bg-white text-zinc-900 shadow-sm'
                   : 'text-zinc-600 hover:text-zinc-900'
@@ -412,7 +439,7 @@ export function CompanyCalendarPage() {
               type="button"
               onClick={() => switchTab('HOLIDAYS')}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all',
+                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all',
                 activeTab === 'HOLIDAYS'
                   ? 'bg-white text-rose-700 shadow-sm'
                   : 'text-zinc-600 hover:text-zinc-900'
@@ -427,87 +454,73 @@ export function CompanyCalendarPage() {
               )}
             </button>
           </div>
-
-          {canManage && activeTab === 'CALENDAR' && (
-            <Button size="sm" onClick={() => openCreateModal(selectedDate, 'COMPANY_EVENT')}>
-              <Plus className="h-4 w-4" />
-              Thêm sự kiện
-            </Button>
-          )}
-          {canManage && activeTab === 'HOLIDAYS' && (
-            <Button size="sm" onClick={() => openCreateModal(toYmd(holidayYear, 1, 1), 'HOLIDAY')}>
-              <Plus className="h-4 w-4" />
-              Thêm ngày lễ
-            </Button>
-          )}
         </div>
       </div>
 
       {/* ==================== TAB 1: CUỐN LỊCH SỰ KIỆN ==================== */}
       {activeTab === 'CALENDAR' && (
         <div className="space-y-4">
-          {/* Filter & Month Navigation Bar */}
-          <Card className="p-3 sm:p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              {/* Month/Year Nav */}
-              <div className="flex items-center gap-2">
-                <div className="inline-flex items-center rounded-xl border border-zinc-200 bg-white p-0.5 shadow-xs">
-                  <button
-                    type="button"
-                    onClick={goPrevMonth}
-                    className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
-                    title="Tháng trước"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={goToday}
-                    className="rounded-lg px-2.5 py-1 text-xs font-semibold text-zinc-700 hover:bg-zinc-100"
-                  >
-                    Hôm nay
-                  </button>
-                  <button
-                    type="button"
-                    onClick={goNextMonth}
-                    className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
-                    title="Tháng sau"
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
-                </div>
+          {/* Illustrated 4-Season Banner */}
+          <SeasonalCalendarBanner
+            month={currentMonth}
+            year={currentYear}
+            monthOptions={MONTH_OPTIONS}
+            yearOptions={YEAR_OPTIONS}
+            eventCount={viewMode === 'YEAR' ? events.filter((e) => e.eventType !== 'HOLIDAY').length : monthNonHolidayCount}
+            holidayCount={viewMode === 'YEAR' ? events.filter((e) => e.eventType === 'HOLIDAY').length : monthHolidayCount}
+            isFetching={eventsFetching}
+            canManage={canManage}
+            onPrevMonth={goPrevMonth}
+            onNextMonth={goNextMonth}
+            onToday={goToday}
+            onMonthChange={(m) => {
+              setCurrentMonth(m);
+              if (viewMode === 'YEAR') setViewMode('GRID');
+            }}
+            onYearChange={setCurrentYear}
+            onAddEvent={() => openCreateModal(selectedDate, 'COMPANY_EVENT')}
+          />
 
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={currentMonth}
-                    onChange={(e) => setCurrentMonth(Number(e.target.value))}
-                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-sm font-bold text-zinc-900 focus:border-primary focus:outline-none"
-                  >
-                    {MONTH_OPTIONS.map((m) => (
-                      <option key={m} value={m}>
-                        Tháng {m}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={currentYear}
-                    onChange={(e) => setCurrentYear(Number(e.target.value))}
-                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-sm font-bold text-zinc-900 focus:border-primary focus:outline-none"
-                  >
-                    {YEAR_OPTIONS.map((y) => (
-                      <option key={y} value={y}>
-                        {y}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {eventsFetching && (
-                  <span className="text-[11px] text-zinc-400">Đang đồng bộ...</span>
-                )}
+          {/* Compact Filter & View Switcher Bar */}
+          <Card className="p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {/* Category filter chips with emoji stickers */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setTypeFilter('ALL')}
+                  className={cn(
+                    'rounded-full border px-2.5 py-1 text-[11px] font-bold transition-all',
+                    typeFilter === 'ALL'
+                      ? 'border-zinc-900 bg-zinc-900 text-white shadow-xs'
+                      : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
+                  )}
+                >
+                  ✨ Tất cả
+                </button>
+                {EVENT_TYPE_LIST.map((item) => {
+                  const active = typeFilter === item.type;
+                  const style = COLOR_STYLES[item.defaultColor];
+                  return (
+                    <button
+                      key={item.type}
+                      type="button"
+                      onClick={() => setTypeFilter(item.type)}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-all',
+                        active
+                          ? cn(style.bar, 'shadow-sm')
+                          : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
+                      )}
+                    >
+                      <span>{item.defaultSticker}</span>
+                      {item.shortLabel}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Search, Dept Filter & View Toggle */}
+              {/* Search, Dept Filter & 3 View Modes */}
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
@@ -515,7 +528,7 @@ export function CompanyCalendarPage() {
                     value={searchText}
                     onChange={(e) => setSearchText(e.target.value)}
                     placeholder="Tìm sự kiện..."
-                    className="h-8 w-40 pl-8 text-xs sm:w-48"
+                    className="h-8 w-36 pl-8 text-xs sm:w-44"
                   />
                 </div>
 
@@ -533,557 +546,510 @@ export function CompanyCalendarPage() {
                   ))}
                 </select>
 
-                <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-100 p-0.5">
+                <div className="inline-flex rounded-xl border border-zinc-200 bg-zinc-100 p-0.5">
                   <button
                     type="button"
                     onClick={() => setViewMode('GRID')}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium',
+                      'inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition-all',
                       viewMode === 'GRID'
                         ? 'bg-white text-zinc-900 shadow-xs'
                         : 'text-zinc-600 hover:text-zinc-900'
                     )}
-                    title="Dạng lịch tháng"
+                    title="Lưới tháng"
                   >
                     <LayoutGrid className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Lưới</span>
+                    <span className="hidden sm:inline">Tháng</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setViewMode('LIST')}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium',
+                      'inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition-all',
                       viewMode === 'LIST'
                         ? 'bg-white text-zinc-900 shadow-xs'
                         : 'text-zinc-600 hover:text-zinc-900'
                     )}
-                    title="Dạng danh sách"
+                    title="Danh sách tháng"
                   >
                     <List className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">Danh sách</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('YEAR')}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition-all',
+                      viewMode === 'YEAR'
+                        ? 'bg-white text-zinc-900 shadow-xs'
+                        : 'text-zinc-600 hover:text-zinc-900'
+                    )}
+                    title="Toàn bộ 12 tháng trong năm"
+                  >
+                    <CalendarRange className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Cả năm</span>
+                  </button>
                 </div>
               </div>
             </div>
-
-            {/* Category filter chips */}
-            <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-zinc-100 pt-2.5">
-              <button
-                type="button"
-                onClick={() => setTypeFilter('ALL')}
-                className={cn(
-                  'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all',
-                  typeFilter === 'ALL'
-                    ? 'border-primary bg-primary text-white shadow-xs'
-                    : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
-                )}
-              >
-                Tất cả
-              </button>
-              {EVENT_TYPE_LIST.map((item) => {
-                const Icon = item.icon;
-                const active = typeFilter === item.type;
-                const style = COLOR_STYLES[item.defaultColor];
-                return (
-                  <button
-                    key={item.type}
-                    type="button"
-                    onClick={() => setTypeFilter(item.type)}
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all',
-                      active
-                        ? cn(style.badge, 'ring-1 ring-current shadow-xs')
-                        : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
-                    )}
-                  >
-                    <Icon className="h-3 w-3" />
-                    {item.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
           </Card>
 
-          {/* Main 2-column Calendar + Right Detail/Upcoming Panel */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
-            {/* LEFT: Calendar Grid or List */}
-            {viewMode === 'GRID' ? (
-              <Card className="overflow-hidden border-zinc-200 shadow-sm">
-                {/* Weekday Header */}
-                <div className="grid grid-cols-7 border-b border-zinc-200 bg-zinc-50/90">
-                  {WEEKDAY_SHORT_VN.map((dayLabel, idx) => (
-                    <div
-                      key={dayLabel}
-                      className={cn(
-                        'py-2.5 text-center text-xs font-bold tracking-wide',
-                        idx === 6 ? 'text-rose-600 bg-rose-50/50' : 'text-zinc-600'
-                      )}
-                    >
-                      {dayLabel}
+          {/* YEAR OVERVIEW (full width 12-month grid) */}
+          {viewMode === 'YEAR' ? (
+            <YearOverviewGrid
+              year={currentYear}
+              todayYmd={todayYmd}
+              events={events}
+              onPickDate={(y, m, ymd) => {
+                setCurrentYear(y);
+                setCurrentMonth(m);
+                setSelectedDate(ymd);
+                setViewMode('GRID');
+              }}
+            />
+          ) : (
+            /* 2-Column Layout for GRID & LIST views */
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_330px]">
+              {/* LEFT: Month Spanning Grid OR List View */}
+              {viewMode === 'GRID' ? (
+                <MonthSpanningGrid
+                  gridCells={gridCells}
+                  events={events}
+                  selectedDate={selectedDate}
+                  canManage={canManage}
+                  onSelectDate={setSelectedDate}
+                  onSelectEvent={(ev, ymd) => {
+                    setSelectedDate(ymd);
+                    setDetailEvent(ev);
+                  }}
+                  onQuickCreate={(ymd) => openCreateModal(ymd, 'COMPANY_EVENT')}
+                />
+              ) : (
+                <Card className="p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h2 className="text-sm font-extrabold text-zinc-900">
+                      Sự kiện Tháng {currentMonth}/{currentYear} ({monthListEvents.length})
+                    </h2>
+                  </div>
+                  {monthListEvents.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-14 text-center">
+                      <span className="mb-2 text-4xl">🗓️</span>
+                      <p className="text-sm font-semibold text-zinc-600">
+                        Chưa có sự kiện trong tháng {currentMonth}/{currentYear}
+                      </p>
                     </div>
-                  ))}
-                </div>
-
-                {/* Days Grid */}
-                <div className="grid grid-cols-7 divide-x divide-y divide-zinc-100">
-                  {gridCells.map((cell) => {
-                    const dayEvents = eventsByDate.get(cell.ymd) ?? [];
-                    const hasHoliday = dayEvents.some((ev) => ev.eventType === 'HOLIDAY');
-                    const isSelected = selectedDate === cell.ymd;
-                    const visibleEvents = dayEvents.slice(0, 3);
-                    const overflowCount = dayEvents.length - visibleEvents.length;
-
-                    return (
-                      <div
-                        key={cell.ymd}
-                        onClick={() => setSelectedDate(cell.ymd)}
-                        onDoubleClick={() => {
-                          if (canManage) openCreateModal(cell.ymd, 'COMPANY_EVENT');
-                        }}
-                        className={cn(
-                          'group relative flex min-h-[104px] cursor-pointer flex-col p-1.5 transition-colors sm:min-h-[118px] sm:p-2',
-                          !cell.inCurrentMonth && 'bg-zinc-50/70 text-zinc-400',
-                          cell.inCurrentMonth && !hasHoliday && !cell.isSunday && 'bg-white hover:bg-zinc-50/70',
-                          cell.inCurrentMonth && cell.isSunday && !hasHoliday && 'bg-rose-50/25 hover:bg-rose-50/45',
-                          hasHoliday && 'bg-rose-50/60 hover:bg-rose-50/80',
-                          isSelected && 'ring-2 ring-inset ring-primary/80 bg-primary/[0.03]'
-                        )}
-                      >
-                        {/* Day Number Row */}
-                        <div className="mb-1 flex items-center justify-between gap-1">
-                          <div className="flex items-center gap-1">
-                            <span
-                              className={cn(
-                                'inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold transition-colors',
-                                cell.isToday
-                                  ? 'bg-primary text-white shadow-sm'
-                                  : hasHoliday || cell.isSunday
-                                    ? cell.inCurrentMonth
-                                      ? 'text-rose-600'
-                                      : 'text-rose-300'
-                                    : cell.inCurrentMonth
-                                      ? 'text-zinc-800'
-                                      : 'text-zinc-400'
-                              )}
-                            >
-                              {cell.day}
-                            </span>
-                            {hasHoliday && (
-                              <span className="hidden rounded bg-rose-600 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white sm:inline-block">
-                                Lễ
-                              </span>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {monthListEvents.map((ev) => {
+                        const cKey = getEventColor(ev);
+                        const style = COLOR_STYLES[cKey];
+                        const meta = EVENT_TYPE_MAP[ev.eventType];
+                        const sticker = getEventSticker(ev);
+                        return (
+                          <div
+                            key={ev.id}
+                            onClick={() => setDetailEvent(ev)}
+                            className={cn(
+                              'flex cursor-pointer flex-wrap items-start justify-between gap-3 rounded-2xl border border-l-[5px] p-3.5 transition-all hover:-translate-y-0.5 hover:shadow-md',
+                              style.cardBg,
+                              style.borderLeft,
+                              'border-zinc-200/90'
                             )}
-                          </div>
-
-                          {canManage && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openCreateModal(cell.ymd, 'COMPANY_EVENT');
-                              }}
-                              title={`Thêm sự kiện ngày ${formatYmdShortVi(cell.ymd)}`}
-                              className="hidden h-5 w-5 items-center justify-center rounded-md text-zinc-400 hover:bg-primary/10 hover:text-primary group-hover:inline-flex"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Event Pills */}
-                        <div className="flex flex-1 flex-col gap-1 overflow-hidden">
-                          {visibleEvents.map((ev) => {
-                            const cKey = getEventColor(ev);
-                            const style = COLOR_STYLES[cKey];
-                            const Icon = EVENT_TYPE_MAP[ev.eventType].icon;
-                            return (
-                              <button
-                                key={ev.id}
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedDate(cell.ymd);
-                                  setDetailEvent(ev);
-                                }}
-                                title={`${ev.title}${!ev.isCompanyWide ? ` (${ev.departments.map((d) => d.code).join(', ')})` : ' (Toàn công ty)'}`}
-                                className={cn(
-                                  'flex w-full items-center gap-1 truncate rounded-md border border-l-[3px] px-1.5 py-0.5 text-left text-[11px] font-medium leading-tight transition-all',
-                                  style.pill,
-                                  style.borderLeft
-                                )}
-                              >
-                                <Icon className="h-3 w-3 shrink-0" />
+                          >
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={cn(
+                                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold',
+                                    style.bar
+                                  )}
+                                >
+                                  <span>{sticker}</span>
+                                  {meta.shortLabel}
+                                </span>
+                                <span className="text-xs font-bold text-zinc-700">
+                                  {formatEventDateRange(ev.startDate, ev.endDate)}
+                                </span>
                                 {!ev.isAllDay && ev.startTime && (
-                                  <span className="hidden shrink-0 text-[10px] font-semibold opacity-80 xl:inline">
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-medium text-zinc-600">
+                                    <Clock className="h-3 w-3" />
                                     {ev.startTime}
+                                    {ev.endTime ? ` – ${ev.endTime}` : ''}
                                   </span>
                                 )}
-                                <span className="truncate">{ev.title}</span>
-                              </button>
-                            );
-                          })}
-                          {overflowCount > 0 && (
-                            <span className="px-1 text-[10px] font-semibold text-zinc-500">
-                              +{overflowCount} sự kiện khác
+                                {ev.isPinned && <Pin className="h-3.5 w-3.5 text-amber-500" />}
+                              </div>
+                              <h3 className="text-sm font-extrabold text-zinc-900">{ev.title}</h3>
+                              {ev.description && (
+                                <p className="line-clamp-2 text-xs text-zinc-600">
+                                  {ev.description}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                {ev.isCompanyWide ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-zinc-700">
+                                    <Globe2 className="h-3 w-3 text-emerald-600" />
+                                    Toàn công ty
+                                  </span>
+                                ) : (
+                                  ev.departments.map((d) => (
+                                    <span
+                                      key={d.id}
+                                      className="rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-zinc-700"
+                                    >
+                                      {d.code}
+                                    </span>
+                                  ))
+                                )}
+                                {ev.location && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] text-zinc-600">
+                                    <MapPin className="h-3 w-3" />
+                                    {ev.location}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {canManage && (
+                              <div
+                                className="flex items-center gap-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => openEditModal(ev)}
+                                  title="Sửa"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => confirmDelete(ev)}
+                                  title="Xóa"
+                                  className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Card>
+              )}
+
+              {/* RIGHT PANEL: Mini Calendar + Selected Day Detail + Upcoming */}
+              <div className="space-y-4">
+                {/* Mini Calendar (DayFlow / macOS inspired) */}
+                <Card className="p-3.5">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-zinc-800">
+                      Tháng {currentMonth}/{currentYear}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={goToday}
+                      className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary hover:bg-primary/20"
+                    >
+                      Về hôm nay
+                    </button>
+                  </div>
+                  <div className="mb-1 grid grid-cols-7 text-center">
+                    {WEEKDAY_SHORT_VN.map((w, idx) => (
+                      <span
+                        key={w}
+                        className={cn(
+                          'text-[10px] font-bold',
+                          idx === 6 ? 'text-rose-500' : 'text-zinc-400'
+                        )}
+                      >
+                        {w}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 gap-0.5">
+                    {gridCells.map((cell) => {
+                      const dayEvents = events.filter((ev) => eventCoversDate(ev, cell.ymd));
+                      const hasHoliday = dayEvents.some((ev) => ev.eventType === 'HOLIDAY');
+                      const isSelected = selectedDate === cell.ymd;
+                      return (
+                        <button
+                          key={cell.ymd}
+                          type="button"
+                          onClick={() => setSelectedDate(cell.ymd)}
+                          className={cn(
+                            'relative flex h-8 flex-col items-center justify-center rounded-lg text-[11px] font-semibold transition-all',
+                            !cell.inCurrentMonth && 'text-zinc-300',
+                            cell.inCurrentMonth && !isSelected && !cell.isToday && !hasHoliday && !cell.isSunday && 'text-zinc-700 hover:bg-zinc-100',
+                            cell.inCurrentMonth && (hasHoliday || cell.isSunday) && !isSelected && !cell.isToday && 'text-rose-600 hover:bg-rose-50',
+                            hasHoliday && cell.inCurrentMonth && !isSelected && !cell.isToday && 'bg-rose-50',
+                            cell.isToday && !isSelected && 'bg-emerald-100 text-emerald-800 font-extrabold',
+                            isSelected && 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-sm font-extrabold'
+                          )}
+                        >
+                          <span className="leading-none">{cell.day}</span>
+                          {dayEvents.length > 0 && (
+                            <span className="mt-0.5 flex gap-0.5">
+                              {dayEvents.slice(0, 3).map((ev) => (
+                                <span
+                                  key={ev.id}
+                                  className={cn(
+                                    'h-1 w-1 rounded-full',
+                                    isSelected ? 'bg-white' : COLOR_STYLES[getEventColor(ev)].dot
+                                  )}
+                                />
+                              ))}
                             </span>
                           )}
-                        </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Card>
+
+                {/* Selected Day Card with Hand-drawn Wavy Underline */}
+                <Card className="p-4">
+                  <div className="flex items-start justify-between gap-2 pb-2">
+                    <div>
+                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-primary">
+                        Ngày đang chọn
                       </div>
-                    );
-                  })}
-                </div>
-              </Card>
-            ) : (
-              /* LIST VIEW */
-              <Card className="p-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-sm font-bold text-zinc-900">
-                    Danh sách sự kiện Tháng {currentMonth}/{currentYear} ({monthListEvents.length})
-                  </h2>
-                </div>
-                {monthListEvents.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-12 text-center">
-                    <CalendarIcon className="mb-2 h-9 w-9 text-zinc-300" />
-                    <p className="text-sm font-medium text-zinc-600">
-                      Chưa có sự kiện nào trong tháng {currentMonth}/{currentYear}
-                    </p>
+                      <h2 className="mt-0.5 text-sm font-extrabold text-zinc-900">
+                        {formatFullDateHeadingVi(selectedDate)}
+                      </h2>
+                      <WavyUnderline className="mt-0.5" />
+                    </div>
                     {canManage && (
                       <Button
                         size="sm"
                         variant="outline"
-                        className="mt-3"
-                        onClick={() => openCreateModal(monthStartYmd, 'COMPANY_EVENT')}
+                        onClick={() => openCreateModal(selectedDate, 'COMPANY_EVENT')}
+                        className="h-7 px-2 text-xs"
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        Thêm sự kiện đầu tiên
+                        Thêm
                       </Button>
                     )}
                   </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {monthListEvents.map((ev) => {
-                      const cKey = getEventColor(ev);
-                      const style = COLOR_STYLES[cKey];
-                      const meta = EVENT_TYPE_MAP[ev.eventType];
-                      const Icon = meta.icon;
-                      return (
-                        <div
-                          key={ev.id}
-                          onClick={() => setDetailEvent(ev)}
-                          className={cn(
-                            'flex cursor-pointer flex-wrap items-start justify-between gap-3 rounded-xl border border-l-4 bg-white p-3 transition-all hover:shadow-sm',
-                            style.borderLeft,
-                            'border-zinc-200'
-                          )}
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
+
+                  <div className="mt-2 space-y-2.5">
+                    {selectedDayEvents.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 py-6 text-center">
+                        <span className="text-2xl">🌤️</span>
+                        <p className="mt-1 text-xs font-medium text-zinc-500">
+                          Ngày bình thường · Chưa có sự kiện nào
+                        </p>
+                      </div>
+                    ) : (
+                      selectedDayEvents.map((ev) => {
+                        const cKey = getEventColor(ev);
+                        const style = COLOR_STYLES[cKey];
+                        const meta = EVENT_TYPE_MAP[ev.eventType];
+                        const sticker = getEventSticker(ev);
+                        return (
+                          <div
+                            key={ev.id}
+                            onClick={() => setDetailEvent(ev)}
+                            className={cn(
+                              'cursor-pointer rounded-2xl border border-l-[5px] p-3 transition-all hover:-translate-y-0.5 hover:shadow-sm',
+                              style.cardBg,
+                              style.borderLeft,
+                              'border-zinc-200/80'
+                            )}
+                          >
+                            <div className="flex items-start justify-between gap-2">
                               <span
                                 className={cn(
                                   'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold',
-                                  style.badge
+                                  style.bar
                                 )}
                               >
-                                <Icon className="h-3 w-3" />
+                                <span>{sticker}</span>
                                 {meta.shortLabel}
                               </span>
-                              <span className="text-xs font-semibold text-zinc-600">
-                                {formatEventDateRange(ev.startDate, ev.endDate)}
-                              </span>
+                              {canManage && (
+                                <div
+                                  className="flex items-center gap-0.5"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(ev)}
+                                    className="rounded-md p-1 text-zinc-500 hover:bg-white hover:text-zinc-900"
+                                    title="Chỉnh sửa"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => confirmDelete(ev)}
+                                    className="rounded-md p-1 text-zinc-500 hover:bg-white hover:text-rose-600"
+                                    title="Xóa"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="mt-1.5 text-sm font-extrabold text-zinc-900">
+                              {ev.title}
+                            </div>
+
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-medium text-zinc-600">
+                              <span>{formatEventDateRange(ev.startDate, ev.endDate)}</span>
                               {!ev.isAllDay && ev.startTime && (
-                                <span className="inline-flex items-center gap-1 text-xs text-zinc-500">
+                                <span className="inline-flex items-center gap-1">
                                   <Clock className="h-3 w-3" />
                                   {ev.startTime}
-                                  {ev.endTime ? ` – ${ev.endTime}` : ''}
+                                  {ev.endTime ? `–${ev.endTime}` : ''}
                                 </span>
                               )}
-                              {ev.isPinned && <Pin className="h-3.5 w-3.5 text-amber-500" />}
+                              {ev.location && (
+                                <span className="inline-flex items-center gap-1">
+                                  <MapPin className="h-3 w-3" />
+                                  {ev.location}
+                                </span>
+                              )}
                             </div>
-                            <h3 className="text-sm font-bold text-zinc-900">{ev.title}</h3>
+
                             {ev.description && (
-                              <p className="line-clamp-2 text-xs text-zinc-600">{ev.description}</p>
+                              <p className="mt-1.5 line-clamp-3 text-xs text-zinc-600">
+                                {ev.description}
+                              </p>
                             )}
-                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+
+                            <div className="mt-2 flex flex-wrap gap-1">
                               {ev.isCompanyWide ? (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-700">
-                                  <Globe2 className="h-3 w-3" />
+                                <span className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold text-zinc-700">
+                                  <Globe2 className="h-3 w-3 text-emerald-600" />
                                   Toàn công ty
                                 </span>
                               ) : (
                                 ev.departments.map((d) => (
                                   <span
                                     key={d.id}
-                                    className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-700"
+                                    className="rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold text-zinc-700"
                                   >
                                     {d.code}
                                   </span>
                                 ))
                               )}
-                              {ev.location && (
-                                <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500">
-                                  <MapPin className="h-3 w-3" />
-                                  {ev.location}
-                                </span>
-                              )}
                             </div>
                           </div>
-
-                          {canManage && (
-                            <div
-                              className="flex items-center gap-1"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => openEditModal(ev)}
-                                title="Sửa"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => confirmDelete(ev)}
-                                title="Xóa"
-                                className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                        );
+                      })
+                    )}
                   </div>
-                )}
-              </Card>
-            )}
+                </Card>
 
-            {/* RIGHT PANEL: Selected Day Detail + Upcoming Events */}
-            <div className="space-y-4">
-              {/* Selected Day Card */}
-              <Card className="p-4">
-                <div className="flex items-start justify-between gap-2 border-b border-zinc-100 pb-3">
-                  <div>
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-primary">
-                      Chi tiết ngày đang chọn
+                {/* Upcoming Events Card */}
+                <Card className="p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="h-4 w-4 text-amber-500" />
+                      <h2 className="text-sm font-extrabold text-zinc-900">Sắp diễn ra</h2>
                     </div>
-                    <h2 className="mt-0.5 text-sm font-bold text-zinc-900">
-                      {formatFullDateHeadingVi(selectedDate)}
-                    </h2>
+                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-600">
+                      {upcomingEvents.length} mục
+                    </span>
                   </div>
-                  {canManage && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => openCreateModal(selectedDate, 'COMPANY_EVENT')}
-                      className="h-7 px-2 text-xs"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Thêm
-                    </Button>
-                  )}
-                </div>
 
-                <div className="mt-3 space-y-2.5">
-                  {selectedDayEvents.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/50 py-6 text-center">
-                      <p className="text-xs text-zinc-500">Không có sự kiện hay ngày lễ nào.</p>
-                    </div>
+                  {upcomingEvents.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-zinc-500">
+                      Chưa có sự kiện hoặc ngày lễ sắp tới.
+                    </p>
                   ) : (
-                    selectedDayEvents.map((ev) => {
-                      const cKey = getEventColor(ev);
-                      const style = COLOR_STYLES[cKey];
-                      const meta = EVENT_TYPE_MAP[ev.eventType];
-                      const Icon = meta.icon;
-                      return (
-                        <div
-                          key={ev.id}
-                          onClick={() => setDetailEvent(ev)}
-                          className={cn(
-                            'cursor-pointer rounded-xl border border-l-4 p-3 transition-all hover:shadow-xs',
-                            style.cardBg,
-                            style.borderLeft,
-                            'border-zinc-200/80'
-                          )}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span
-                              className={cn(
-                                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold',
-                                style.badge
-                              )}
-                            >
-                              <Icon className="h-3 w-3" />
-                              {meta.shortLabel}
-                            </span>
-                            {canManage && (
-                              <div
-                                className="flex items-center gap-0.5"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => openEditModal(ev)}
-                                  className="rounded p-1 text-zinc-500 hover:bg-white hover:text-zinc-900"
-                                  title="Chỉnh sửa"
-                                >
-                                  <Pencil className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => confirmDelete(ev)}
-                                  className="rounded p-1 text-zinc-500 hover:bg-white hover:text-rose-600"
-                                  title="Xóa"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="mt-1.5 text-sm font-bold text-zinc-900">{ev.title}</div>
-
-                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-600">
-                            <span>{formatEventDateRange(ev.startDate, ev.endDate)}</span>
-                            {!ev.isAllDay && ev.startTime && (
-                              <span className="inline-flex items-center gap-1">
-                                <Clock className="h-3 w-3" />
-                                {ev.startTime}
-                                {ev.endTime ? `–${ev.endTime}` : ''}
-                              </span>
-                            )}
-                            {ev.location && (
-                              <span className="inline-flex items-center gap-1">
-                                <MapPin className="h-3 w-3" />
-                                {ev.location}
-                              </span>
-                            )}
-                          </div>
-
-                          {ev.description && (
-                            <p className="mt-1.5 line-clamp-3 text-xs text-zinc-600">
-                              {ev.description}
-                            </p>
-                          )}
-
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {ev.isCompanyWide ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-zinc-700">
-                                <Globe2 className="h-3 w-3 text-primary" />
-                                Toàn công ty
-                              </span>
-                            ) : (
-                              ev.departments.map((d) => (
-                                <span
-                                  key={d.id}
-                                  className="rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-zinc-700"
-                                >
-                                  {d.code}
-                                </span>
-                              ))
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </Card>
-
-              {/* Upcoming Events Card */}
-              <Card className="p-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <Sparkles className="h-4 w-4 text-primary" />
-                    <h2 className="text-sm font-bold text-zinc-900">Sắp diễn ra</h2>
-                  </div>
-                  <span className="text-[11px] text-zinc-500">{upcomingEvents.length} mục</span>
-                </div>
-
-                {upcomingEvents.length === 0 ? (
-                  <p className="py-4 text-center text-xs text-zinc-500">
-                    Chưa có sự kiện hoặc ngày lễ sắp tới.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {upcomingEvents.map((ev) => {
-                      const cKey = getEventColor(ev);
-                      const style = COLOR_STYLES[cKey];
-                      const countdown = getCountdownLabel(ev.startDate, ev.endDate, todayYmd);
-                      return (
-                        <button
-                          key={ev.id}
-                          type="button"
-                          onClick={() => jumpToEvent(ev)}
-                          className="flex w-full items-start gap-2.5 rounded-xl border border-zinc-100 bg-zinc-50/60 p-2.5 text-left transition-all hover:border-zinc-200 hover:bg-white hover:shadow-xs"
-                        >
-                          <div
+                    <div className="space-y-2">
+                      {upcomingEvents.map((ev) => {
+                        const cKey = getEventColor(ev);
+                        const style = COLOR_STYLES[cKey];
+                        const sticker = getEventSticker(ev);
+                        const countdown = getCountdownLabel(ev.startDate, ev.endDate, todayYmd);
+                        return (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={() => jumpToEvent(ev)}
                             className={cn(
-                              'mt-1 h-2.5 w-2.5 shrink-0 rounded-full',
-                              style.dot
+                              'flex w-full items-center gap-2.5 rounded-xl border border-l-4 border-zinc-100 bg-zinc-50/70 p-2.5 text-left transition-all hover:border-zinc-200 hover:bg-white hover:shadow-xs',
+                              style.borderLeft
                             )}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs font-bold text-zinc-900">
-                                {ev.title}
-                              </span>
-                              <span
-                                className={cn(
-                                  'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
-                                  countdown.tone === 'today' || countdown.tone === 'ongoing'
-                                    ? 'bg-emerald-100 text-emerald-700'
-                                    : countdown.tone === 'soon'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-zinc-200/80 text-zinc-600'
-                                )}
-                              >
-                                {countdown.label}
-                              </span>
+                          >
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white text-lg shadow-xs">
+                              {sticker}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-xs font-bold text-zinc-900">
+                                  {ev.title}
+                                </span>
+                                <span
+                                  className={cn(
+                                    'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold',
+                                    countdown.tone === 'today' || countdown.tone === 'ongoing'
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : countdown.tone === 'soon'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-zinc-200/80 text-zinc-600'
+                                  )}
+                                >
+                                  {countdown.label}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500">
+                                <span>{formatEventDateRange(ev.startDate, ev.endDate)}</span>
+                                <span>·</span>
+                                <span className="truncate">
+                                  {ev.isCompanyWide
+                                    ? 'Toàn công ty'
+                                    : ev.departments.map((d) => d.code).join(', ')}
+                                </span>
+                              </div>
                             </div>
-                            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-zinc-500">
-                              <span>{formatEventDateRange(ev.startDate, ev.endDate)}</span>
-                              <span>·</span>
-                              <span className="truncate">
-                                {ev.isCompanyWide
-                                  ? 'Toàn công ty'
-                                  : ev.departments.map((d) => d.code).join(', ')}
-                              </span>
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </Card>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Card>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
       {/* ==================== TAB 2: CẤU HÌNH NGÀY LỄ ==================== */}
       {activeTab === 'HOLIDAYS' && (
         <div className="space-y-4">
-          {/* Summary KPIs */}
+          {/* Colorful Summary KPIs */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Card className="p-4">
-              <div className="text-xs font-medium text-zinc-500">Số đợt lễ năm {holidayYear}</div>
-              <div className="mt-1 text-2xl font-bold text-rose-600">
+            <Card className="bg-gradient-to-br from-rose-50 via-white to-red-50/70 p-4">
+              <div className="text-xs font-semibold text-rose-700/80">
+                🏮 Số đợt lễ năm {holidayYear}
+              </div>
+              <div className="mt-1 text-2xl font-black text-rose-600">
                 {holidaySummary?.totalPeriods ?? 0}
               </div>
             </Card>
-            <Card className="p-4">
-              <div className="text-xs font-medium text-zinc-500">Tổng số ngày lễ</div>
-              <div className="mt-1 text-2xl font-bold text-zinc-900">
-                {holidaySummary?.totalDays ?? 0} <span className="text-sm font-medium text-zinc-500">ngày</span>
+            <Card className="bg-gradient-to-br from-amber-50 via-white to-orange-50/70 p-4">
+              <div className="text-xs font-semibold text-amber-800/80">
+                🎉 Tổng số ngày lễ
+              </div>
+              <div className="mt-1 text-2xl font-black text-zinc-900">
+                {holidaySummary?.totalDays ?? 0}{' '}
+                <span className="text-sm font-semibold text-zinc-500">ngày</span>
               </div>
             </Card>
-            <Card className="p-4">
-              <div className="text-xs font-medium text-zinc-500">Phạm vi cấu hình</div>
-              <div className="mt-1 flex items-center gap-3 text-sm font-semibold text-zinc-800">
+            <Card className="bg-gradient-to-br from-emerald-50 via-white to-teal-50/70 p-4">
+              <div className="text-xs font-semibold text-emerald-800/80">
+                🌐 Phạm vi cấu hình
+              </div>
+              <div className="mt-1.5 flex items-center gap-3 text-sm font-bold text-zinc-800">
                 <span className="inline-flex items-center gap-1 text-emerald-700">
                   <Globe2 className="h-4 w-4" />
                   {holidaySummary?.companyWideCount ?? 0} Toàn CT
@@ -1161,29 +1127,10 @@ export function CompanyCalendarPage() {
           <Card className="overflow-hidden">
             {holidays.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center">
-                <Flag className="mb-2 h-9 w-9 text-rose-200" />
-                <p className="text-sm font-medium text-zinc-700">
-                  Chưa có ngày lễ nào được cấu hình cho năm {holidayYear}
+                <span className="mb-2 text-4xl">🏮</span>
+                <p className="text-sm font-semibold text-zinc-700">
+                  Chưa có ngày lễ năm {holidayYear}
                 </p>
-                {canManage && (
-                  <div className="mt-3 flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => seedHolidaysMutation.mutate(holidayYear)}
-                    >
-                      <Wand2 className="h-3.5 w-3.5 text-rose-600" />
-                      Khởi tạo ngày lễ VN {holidayYear}
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => openCreateModal(toYmd(holidayYear, 1, 1), 'HOLIDAY')}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Tự thêm ngày lễ
-                    </Button>
-                  </div>
-                )}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -1199,85 +1146,94 @@ export function CompanyCalendarPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
-                    {holidays.map((h) => (
-                      <tr key={h.id} className="hover:bg-rose-50/30">
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-2">
-                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
-                              <Flag className="h-3.5 w-3.5" />
-                            </span>
-                            <span className="font-bold text-zinc-900">{h.title}</span>
-                          </div>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 font-semibold text-zinc-700">
-                          {formatEventDateRange(h.startDate, h.endDate)}
-                        </td>
-                        <td className="px-4 py-3 text-center">
-                          <Badge className="bg-rose-100 text-rose-700">
-                            {h.dayCount} ngày
-                          </Badge>
-                        </td>
-                        <td className="px-4 py-3">
-                          {h.isCompanyWide ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                              <Globe2 className="h-3 w-3" />
-                              Toàn công ty
-                            </span>
-                          ) : (
-                            <div className="flex flex-wrap gap-1">
-                              {h.departments.map((d) => (
-                                <span
-                                  key={d.id}
-                                  className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700"
-                                >
-                                  {d.code}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </td>
-                        <td className="max-w-[260px] px-4 py-3 text-zinc-600">
-                          <span className="line-clamp-2">{h.description || '—'}</span>
-                        </td>
-                        {canManage && (
-                          <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <div className="inline-flex items-center gap-1">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => {
-                                  setApplyOverwrite(false);
-                                  setApplyModalHoliday(h);
-                                }}
-                                title="Điền mã NL vào Lịch chia ca tuần cho các bộ phận áp dụng"
-                                className="h-7 px-2 text-[11px]"
+                    {holidays.map((h) => {
+                      const sticker = getEventSticker(h);
+                      const style = COLOR_STYLES[getEventColor(h)];
+                      return (
+                        <tr key={h.id} className="hover:bg-rose-50/30">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className={cn(
+                                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base shadow-xs',
+                                  style.badge
+                                )}
                               >
-                                <CalendarCheck2 className="h-3.5 w-3.5 text-emerald-600" />
-                                Điền NL
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => openEditModal(h)}
-                                title="Chỉnh sửa"
-                                className="h-7 w-7 p-0"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => confirmDelete(h)}
-                                title="Xóa"
-                                className="h-7 w-7 p-0 text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
+                                {sticker}
+                              </span>
+                              <span className="font-bold text-zinc-900">{h.title}</span>
                             </div>
                           </td>
-                        )}
-                      </tr>
-                    ))}
+                          <td className="whitespace-nowrap px-4 py-3 font-semibold text-zinc-700">
+                            {formatEventDateRange(h.startDate, h.endDate)}
+                          </td>
+                          <td className="px-4 py-3 text-center">
+                            <Badge className="bg-rose-100 text-rose-700">
+                              {h.dayCount} ngày
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3">
+                            {h.isCompanyWide ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                <Globe2 className="h-3 w-3" />
+                                Toàn công ty
+                              </span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1">
+                                {h.departments.map((d) => (
+                                  <span
+                                    key={d.id}
+                                    className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700"
+                                  >
+                                    {d.code}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="max-w-[260px] px-4 py-3 text-zinc-600">
+                            <span className="line-clamp-2">{h.description || '—'}</span>
+                          </td>
+                          {canManage && (
+                            <td className="whitespace-nowrap px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-1">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setApplyOverwrite(false);
+                                    setApplyModalHoliday(h);
+                                  }}
+                                  title="Điền mã NL vào Lịch chia ca tuần cho các bộ phận áp dụng"
+                                  className="h-7 px-2 text-[11px]"
+                                >
+                                  <CalendarCheck2 className="h-3.5 w-3.5 text-emerald-600" />
+                                  Điền NL
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => openEditModal(h)}
+                                  title="Chỉnh sửa"
+                                  className="h-7 w-7 p-0"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => confirmDelete(h)}
+                                  title="Xóa"
+                                  className="h-7 w-7 p-0 text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1293,118 +1249,115 @@ export function CompanyCalendarPage() {
         title="Chi tiết Lịch sự kiện"
         maxWidth="max-w-lg"
       >
-        {detailEvent && (() => {
-          const cKey = getEventColor(detailEvent);
-          const style = COLOR_STYLES[cKey];
-          const meta = EVENT_TYPE_MAP[detailEvent.eventType];
-          const Icon = meta.icon;
-          return (
-            <div className="space-y-4">
-              <div className={cn('rounded-xl border border-l-4 p-3.5', style.cardBg, style.borderLeft, 'border-zinc-200')}>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
-                      style.badge
-                    )}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {meta.label}
-                  </span>
-                  {detailEvent.isPinned && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                      <Pin className="h-3 w-3" />
-                      Ghim nổi bật
+        {detailEvent &&
+          (() => {
+            const cKey = getEventColor(detailEvent);
+            const style = COLOR_STYLES[cKey];
+            const meta = EVENT_TYPE_MAP[detailEvent.eventType];
+            const sticker = getEventSticker(detailEvent);
+            return (
+              <div className="space-y-4">
+                <div className={cn('rounded-2xl border p-4 shadow-sm', style.bar)}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white/25 px-2.5 py-0.5 text-[11px] font-bold backdrop-blur-sm">
+                      <span>{sticker}</span>
+                      {meta.label}
                     </span>
-                  )}
-                </div>
-                <h3 className="mt-2 text-base font-bold text-zinc-900">{detailEvent.title}</h3>
-              </div>
-
-              <div className="space-y-2.5 text-xs text-zinc-700">
-                <div className="flex items-center gap-2">
-                  <CalendarIcon className="h-4 w-4 shrink-0 text-zinc-400" />
-                  <span className="font-semibold">
-                    {formatEventDateRange(detailEvent.startDate, detailEvent.endDate)}
-                  </span>
-                  <span className="text-zinc-400">({detailEvent.dayCount} ngày)</span>
-                  {!detailEvent.isAllDay && detailEvent.startTime && (
-                    <span className="inline-flex items-center gap-1 rounded bg-zinc-100 px-1.5 py-0.5 font-medium">
-                      <Clock className="h-3 w-3" />
-                      {detailEvent.startTime}
-                      {detailEvent.endTime ? ` – ${detailEvent.endTime}` : ''}
-                    </span>
-                  )}
-                </div>
-
-                {detailEvent.location && (
-                  <div className="flex items-center gap-2">
-                    <MapPin className="h-4 w-4 shrink-0 text-zinc-400" />
-                    <span>{detailEvent.location}</span>
-                  </div>
-                )}
-
-                <div className="flex items-start gap-2">
-                  <Building2 className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
-                  <div className="flex flex-wrap gap-1">
-                    {detailEvent.isCompanyWide ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                        <Globe2 className="h-3 w-3" />
-                        Áp dụng Toàn công ty
+                    {detailEvent.isPinned && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-black/20 px-2 py-0.5 text-[10px] font-bold">
+                        <Pin className="h-3 w-3" />
+                        Ghim nổi bật
                       </span>
-                    ) : (
-                      detailEvent.departments.map((d) => (
-                        <span
-                          key={d.id}
-                          className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700"
-                        >
-                          {d.code} — {d.name}
-                        </span>
-                      ))
                     )}
                   </div>
+                  <h3 className="mt-2.5 text-lg font-black leading-snug drop-shadow-sm">
+                    {detailEvent.title}
+                  </h3>
                 </div>
 
-                {detailEvent.description && (
-                  <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 whitespace-pre-wrap text-xs leading-relaxed text-zinc-700">
-                    {detailEvent.description}
+                <div className="space-y-2.5 text-xs text-zinc-700">
+                  <div className="flex items-center gap-2">
+                    <CalendarIcon className="h-4 w-4 shrink-0 text-zinc-400" />
+                    <span className="font-bold">
+                      {formatEventDateRange(detailEvent.startDate, detailEvent.endDate)}
+                    </span>
+                    <span className="text-zinc-400">({detailEvent.dayCount} ngày)</span>
+                    {!detailEvent.isAllDay && detailEvent.startTime && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 font-semibold">
+                        <Clock className="h-3 w-3" />
+                        {detailEvent.startTime}
+                        {detailEvent.endTime ? ` – ${detailEvent.endTime}` : ''}
+                      </span>
+                    )}
                   </div>
-                )}
 
-                {detailEvent.createdBy && (
-                  <div className="pt-1 text-[11px] text-zinc-400">
-                    Cập nhật bởi: {detailEvent.updatedBy?.name || detailEvent.createdBy.name}
+                  {detailEvent.location && (
+                    <div className="flex items-center gap-2">
+                      <MapPin className="h-4 w-4 shrink-0 text-zinc-400" />
+                      <span>{detailEvent.location}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-start gap-2">
+                    <Building2 className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
+                    <div className="flex flex-wrap gap-1">
+                      {detailEvent.isCompanyWide ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                          <Globe2 className="h-3 w-3" />
+                          Áp dụng Toàn công ty
+                        </span>
+                      ) : (
+                        detailEvent.departments.map((d) => (
+                          <span
+                            key={d.id}
+                            className="rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700"
+                          >
+                            {d.code} — {d.name}
+                          </span>
+                        ))
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
 
-              <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-3">
-                {canManage && (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => confirmDelete(detailEvent)}
-                      className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Xóa
+                  {detailEvent.description && (
+                    <div className="whitespace-pre-wrap rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 text-xs leading-relaxed text-zinc-700">
+                      {detailEvent.description}
+                    </div>
+                  )}
+
+                  {detailEvent.createdBy && (
+                    <div className="pt-1 text-[11px] text-zinc-400">
+                      Cập nhật bởi: {detailEvent.updatedBy?.name || detailEvent.createdBy.name}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2 border-t border-zinc-100 pt-3">
+                  {canManage ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => confirmDelete(detailEvent)}
+                        className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Xóa
+                      </Button>
+                      <Button size="sm" onClick={() => openEditModal(detailEvent)}>
+                        <Pencil className="h-3.5 w-3.5" />
+                        Chỉnh sửa
+                      </Button>
+                    </>
+                  ) : (
+                    <Button size="sm" variant="outline" onClick={() => setDetailEvent(null)}>
+                      Đóng
                     </Button>
-                    <Button size="sm" onClick={() => openEditModal(detailEvent)}>
-                      <Pencil className="h-3.5 w-3.5" />
-                      Chỉnh sửa
-                    </Button>
-                  </>
-                )}
-                {!canManage && (
-                  <Button size="sm" variant="outline" onClick={() => setDetailEvent(null)}>
-                    Đóng
-                  </Button>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          );
-        })()}
+            );
+          })()}
       </Modal>
 
       {/* ==================== APPLY NL TO SCHEDULE MODAL (HCNS ONLY) ==================== */}
@@ -1417,9 +1370,15 @@ export function CompanyCalendarPage() {
         {applyModalHoliday && (
           <div className="space-y-4">
             <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-xs text-rose-900">
-              <div className="font-bold">{applyModalHoliday.title}</div>
+              <div className="font-bold">
+                {getEventSticker(applyModalHoliday)} {applyModalHoliday.title}
+              </div>
               <div className="mt-1">
-                Thời gian: <strong>{formatEventDateRange(applyModalHoliday.startDate, applyModalHoliday.endDate)}</strong> ({applyModalHoliday.dayCount} ngày)
+                Thời gian:{' '}
+                <strong>
+                  {formatEventDateRange(applyModalHoliday.startDate, applyModalHoliday.endDate)}
+                </strong>{' '}
+                ({applyModalHoliday.dayCount} ngày)
               </div>
               <div className="mt-1">
                 Phạm vi:{' '}
@@ -1439,7 +1398,8 @@ export function CompanyCalendarPage() {
                 className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-primary"
               />
               <span>
-                <strong>Ghi đè cả các ô đã xếp ca</strong> (nếu bỏ chọn, hệ thống chỉ điền <code>NL</code> vào những ô còn trống).
+                <strong>Ghi đè cả các ô đã xếp ca</strong> (nếu bỏ chọn, hệ thống chỉ điền{' '}
+                <code>NL</code> vào những ô còn trống).
               </span>
             </label>
 

@@ -48,6 +48,8 @@ const DAY_SHORT_LABELS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 
 const UNPAID_O_CODES = new Set([
   'NT',
+  'XNT',
+  'XNBT',
   'NBH',
   'BH',
   'NỐ',
@@ -64,6 +66,8 @@ const UNPAID_O_CODES = new Set([
   'O',
   '0',
 ]);
+
+const CADDIE_O_CODES = new Set(['NT', 'XNT', 'NBT', 'XNBT']);
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
@@ -121,12 +125,18 @@ export function mapScheduleToTimesheetCell(schedule: {
   shiftCode: string;
   isWorking: boolean;
   workUnits: number;
+  isCaddie?: boolean;
 }): TimesheetCellComputed {
   const raw = normalizeShiftCode(schedule.shiftCode);
   const upper = raw.toUpperCase();
 
   if (!upper) {
     return { symbol: '', sourceCode: null, workValue: 0, leaveValue: 0, holidayValue: 0 };
+  }
+
+  // Riêng bộ phận Caddie: XNT, NT, NBT (và XNBT) đều ghi nhận ký hiệu 'O' trong bảng chấm công
+  if (schedule.isCaddie && CADDIE_O_CODES.has(upper)) {
+    return { symbol: 'O', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
   }
 
   if (upper === '1/2P' || upper === 'P1/2' || upper.includes('1/2P') || upper.includes('P1/2')) {

@@ -20,6 +20,10 @@ import { formatDMY, formatYMD, getWeekByDate, parseYMD } from '../../utils/week2
 import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 import { getTimesheetPeriod } from '../timesheets/timesheet.util';
 import {
+  EXCEL_COLOR_PALETTE,
+  getOvertimeCalendarExcelCellStyle,
+} from '../../utils/excelColors.util';
+import {
   aggregateOvertimeByEmployee,
   calculateOvertimeHours,
   getOvertimePeriodKey,
@@ -930,16 +934,24 @@ router.get(
             if (c.compOffHours > 0) parts.push(`-${c.compOffHours}`);
             else if (c.nbgFromSchedule) parts.push('NBG');
             cell.value = parts.join('\n');
-            cell.fill = {
-              type: 'pattern',
-              pattern: 'solid',
-              fgColor: {
-                argb: c.overtimeHours > 0 && c.compOffHours > 0 ? 'FFFEF3C7' : c.overtimeHours > 0 ? 'FFDCFCE7' : 'FFFFEDD5',
-              },
-            };
-          } else if (d.isSunday) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F4F5' } };
           }
+          const style = getOvertimeCalendarExcelCellStyle({
+            overtimeHours: c?.overtimeHours ?? 0,
+            compOffHours: c?.compOffHours ?? 0,
+            nbgFromSchedule: c?.nbgFromSchedule,
+            isSunday: d.isSunday,
+          });
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: style.fillArgb },
+          };
+          cell.font = {
+            name: 'Times New Roman',
+            size: 9,
+            bold: style.bold,
+            color: { argb: style.fontArgb },
+          };
         });
 
         row.getCell(sumOtCol).value = emp.totalOvertimeHours;
@@ -948,11 +960,50 @@ router.get(
 
         for (let c = 1; c <= totalCols; c++) {
           const cell = row.getCell(c);
-          cell.font = {
-            name: 'Times New Roman',
-            size: 9,
-            bold: c >= sumOtCol,
-          };
+          if (c < 4) {
+            cell.font = { name: 'Times New Roman', size: 9, bold: false };
+          } else if (c === sumOtCol) {
+            cell.font = {
+              name: 'Times New Roman',
+              size: 9,
+              bold: true,
+              color: { argb: EXCEL_COLOR_PALETTE.emerald900 },
+            };
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: EXCEL_COLOR_PALETTE.emerald50 },
+            };
+          } else if (c === sumCompCol) {
+            cell.font = {
+              name: 'Times New Roman',
+              size: 9,
+              bold: true,
+              color: { argb: EXCEL_COLOR_PALETTE.amber900 },
+            };
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: EXCEL_COLOR_PALETTE.amber50 },
+            };
+          } else if (c === sumRemCol) {
+            const isNeg = emp.remainingHours < 0;
+            cell.font = {
+              name: 'Times New Roman',
+              size: 9,
+              bold: true,
+              color: {
+                argb: isNeg ? EXCEL_COLOR_PALETTE.red800 : EXCEL_COLOR_PALETTE.emerald900,
+              },
+            };
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: {
+                argb: isNeg ? EXCEL_COLOR_PALETTE.red100 : EXCEL_COLOR_PALETTE.emerald100,
+              },
+            };
+          }
           cell.alignment = {
             horizontal: c === 2 ? 'left' : 'center',
             vertical: 'middle',
@@ -1923,7 +1974,28 @@ router.get(
       vals.forEach((v, cIdx) => {
         const cell = r.getCell(cIdx + 1);
         cell.value = v;
-        cell.font = { name: 'Times New Roman', size: 10 };
+        cell.font = {
+          name: 'Times New Roman',
+          size: 10,
+          bold: cIdx === 2 || cIdx === 7,
+          color: {
+            argb:
+              cIdx === 2 || cIdx === 7
+                ? isDeduct
+                  ? EXCEL_COLOR_PALETTE.amber900
+                  : EXCEL_COLOR_PALETTE.blue900
+                : EXCEL_COLOR_PALETTE.slate900,
+          },
+        };
+        if (cIdx === 2 || cIdx === 7) {
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: {
+              argb: isDeduct ? EXCEL_COLOR_PALETTE.amber100 : EXCEL_COLOR_PALETTE.blue100,
+            },
+          };
+        }
         cell.alignment = { horizontal: [0, 1, 2, 3, 5, 6, 7].includes(cIdx) ? 'center' : 'left', vertical: 'middle', wrapText: cIdx === 8 };
         cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
       });

@@ -5,6 +5,8 @@ export interface VietnamHolidayTemplate {
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD
   description: string;
+  sticker: string;
+  color: 'rose' | 'amber' | 'pink';
 }
 
 /**
@@ -31,6 +33,8 @@ export function getVietnamPublicHolidays(year: number): VietnamHolidayTemplate[]
       startDate: `${y}-01-01`,
       endDate: `${y}-01-01`,
       description: 'Nghỉ lễ Tết Dương lịch theo quy định Nhà nước (01 ngày).',
+      sticker: '🎆',
+      color: 'amber',
     },
   ];
 
@@ -41,12 +45,16 @@ export function getVietnamPublicHolidays(year: number): VietnamHolidayTemplate[]
       startDate: lunar.tetStart,
       endDate: lunar.tetEnd,
       description: 'Kỳ nghỉ lễ Tết Nguyên Đán chính thức (05 ngày theo Bộ luật Lao động).',
+      sticker: '🏮',
+      color: 'rose',
     });
     list.push({
       title: 'Giỗ Tổ Hùng Vương (10/3 ÂL)',
       startDate: lunar.hungKings,
       endDate: lunar.hungKings,
       description: 'Nghỉ lễ Giỗ Tổ Hùng Vương ngày 10 tháng 3 Âm lịch.',
+      sticker: '🌸',
+      color: 'pink',
     });
   }
 
@@ -56,18 +64,24 @@ export function getVietnamPublicHolidays(year: number): VietnamHolidayTemplate[]
       startDate: `${y}-04-30`,
       endDate: `${y}-04-30`,
       description: 'Nghỉ lễ kỷ niệm Ngày Giải phóng miền Nam, thống nhất đất nước.',
+      sticker: '🇻🇳',
+      color: 'rose',
     },
     {
       title: 'Ngày Quốc tế Lao động (1/5)',
       startDate: `${y}-05-01`,
       endDate: `${y}-05-01`,
       description: 'Nghỉ lễ Ngày Quốc tế Lao động 01/05.',
+      sticker: '🎉',
+      color: 'amber',
     },
     {
       title: 'Nghỉ lễ Quốc khánh (2/9)',
       startDate: `${y}-09-02`,
       endDate: `${y}-09-03`,
       description: 'Nghỉ lễ Quốc khánh nước CHXHCN Việt Nam (02 ngày).',
+      sticker: '🇻🇳',
+      color: 'rose',
     }
   );
 

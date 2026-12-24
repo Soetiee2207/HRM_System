@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Check, Globe2, MapPin, Pin } from 'lucide-react';
+import { Building2, Check, Globe2, MapPin, Pin, Sparkles } from 'lucide-react';
 import { Button, Input, Label, Modal } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
 import type {
@@ -8,7 +8,14 @@ import type {
   CompanyCalendarEvent,
   Department,
 } from '@/types';
-import { COLOR_STYLES, EVENT_TYPE_LIST, EVENT_TYPE_MAP } from './calendarMeta';
+import {
+  CALENDAR_STICKERS,
+  COLOR_KEYS,
+  COLOR_STYLES,
+  EVENT_TYPE_LIST,
+  EVENT_TYPE_MAP,
+  formatEventDateRange,
+} from './calendarMeta';
 
 export interface CalendarEventFormPayload {
   title: string;
@@ -21,6 +28,7 @@ export interface CalendarEventFormPayload {
   location: string | null;
   description: string | null;
   color: CalendarEventColor | null;
+  sticker: string | null;
   isCompanyWide: boolean;
   departmentIds: string[];
   isPinned: boolean;
@@ -36,8 +44,6 @@ interface CalendarEventModalProps {
   submitting: boolean;
   onSubmit: (payload: CalendarEventFormPayload) => Promise<void>;
 }
-
-const COLOR_KEYS: CalendarEventColor[] = ['rose', 'emerald', 'violet', 'sky', 'amber', 'indigo'];
 
 export function CalendarEventModal({
   open,
@@ -59,6 +65,7 @@ export function CalendarEventModal({
   const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
   const [color, setColor] = useState<CalendarEventColor | null>(null);
+  const [sticker, setSticker] = useState<string | null>(null);
   const [isCompanyWide, setIsCompanyWide] = useState(true);
   const [departmentIds, setDepartmentIds] = useState<string[]>([]);
   const [isPinned, setIsPinned] = useState(false);
@@ -78,6 +85,7 @@ export function CalendarEventModal({
       setLocation(editingEvent.location || '');
       setDescription(editingEvent.description || '');
       setColor(editingEvent.color);
+      setSticker(editingEvent.sticker);
       setIsCompanyWide(editingEvent.isCompanyWide);
       setDepartmentIds(editingEvent.departments.map((d) => d.id));
       setIsPinned(editingEvent.isPinned);
@@ -92,6 +100,7 @@ export function CalendarEventModal({
       setLocation('');
       setDescription('');
       setColor(null);
+      setSticker(null);
       setIsCompanyWide(true);
       setDepartmentIds([]);
       setIsPinned(defaultEventType === 'HOLIDAY');
@@ -140,6 +149,7 @@ export function CalendarEventModal({
       location: location.trim() || null,
       description: description.trim() || null,
       color,
+      sticker,
       isCompanyWide,
       departmentIds: isCompanyWide ? [] : departmentIds,
       isPinned,
@@ -147,6 +157,8 @@ export function CalendarEventModal({
   };
 
   const activeColor = color ?? EVENT_TYPE_MAP[eventType].defaultColor;
+  const activeStyle = COLOR_STYLES[activeColor];
+  const activeSticker = sticker || EVENT_TYPE_MAP[eventType].defaultSticker;
 
   return (
     <Modal
@@ -170,12 +182,41 @@ export function CalendarEventModal({
           </div>
         )}
 
+        {/* Live Preview Bar */}
+        <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 p-3">
+          <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+            <Sparkles className="h-3 w-3 text-primary" />
+            Xem trước thanh sự kiện trên cuốn lịch
+          </div>
+          <div
+            className={cn(
+              'flex h-8 items-center gap-2 rounded-lg border px-3 text-xs font-bold shadow-sm transition-all',
+              activeStyle.bar
+            )}
+          >
+            <span className="text-sm leading-none">{activeSticker}</span>
+            {!isAllDay && startTime && (
+              <span className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] font-semibold">
+                {startTime}
+              </span>
+            )}
+            <span className="truncate">
+              {title.trim() ||
+                (eventType === 'HOLIDAY'
+                  ? 'Nghỉ lễ toàn công ty...'
+                  : 'Tên sự kiện nổi bật trên lịch...')}
+            </span>
+            <span className="ml-auto shrink-0 rounded bg-white/20 px-2 py-0.5 text-[10px]">
+              {formatEventDateRange(startDate, endDate)}
+            </span>
+          </div>
+        </div>
+
         {/* Event type visual selector */}
         <div>
           <Label>Loại lịch</Label>
           <div className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
             {EVENT_TYPE_LIST.map((item) => {
-              const Icon = item.icon;
               const selected = eventType === item.type;
               const style = COLOR_STYLES[item.defaultColor];
               return (
@@ -185,18 +226,19 @@ export function CalendarEventModal({
                   onClick={() => {
                     setEventType(item.type);
                     setColor(null);
+                    setSticker(null);
                     if (item.type === 'HOLIDAY') {
                       setIsAllDay(true);
                     }
                   }}
                   className={cn(
-                    'flex flex-col items-center gap-1 rounded-xl border px-2 py-2.5 text-xs font-medium transition-all',
+                    'flex flex-col items-center gap-1 rounded-xl border px-2 py-2.5 text-xs font-semibold transition-all',
                     selected
                       ? cn(style.badge, 'ring-2 ring-offset-1 ring-current shadow-sm')
                       : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
                   )}
                 >
-                  <Icon className="h-4 w-4" />
+                  <span className="text-base leading-none">{item.defaultSticker}</span>
                   <span className="truncate">{item.shortLabel}</span>
                 </button>
               );
@@ -288,6 +330,73 @@ export function CalendarEventModal({
           </label>
         </div>
 
+        {/* Vibrant 8-Color Picker + 20-Sticker Picker */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="rounded-xl border border-zinc-200 p-3">
+            <Label className="mb-2 block">Màu sắc dải lịch (8 tone)</Label>
+            <div className="flex flex-wrap items-center gap-2">
+              {COLOR_KEYS.map((c) => {
+                const isSelected = activeColor === c;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    title={COLOR_STYLES[c].label}
+                    onClick={() => setColor(c)}
+                    className={cn(
+                      'flex h-8 w-8 items-center justify-center rounded-full shadow-sm transition-transform',
+                      COLOR_STYLES[c].swatch,
+                      isSelected
+                        ? 'scale-110 ring-2 ring-zinc-900 ring-offset-2'
+                        : 'opacity-80 hover:scale-105 hover:opacity-100'
+                    )}
+                  >
+                    {isSelected && <Check className="h-4 w-4 text-white drop-shadow" />}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2 text-[11px] font-medium text-zinc-500">
+              Đang chọn: <span className="text-zinc-800">{activeStyle.label}</span>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-200 p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <Label className="mb-0">Sticker / Biểu tượng</Label>
+              {sticker && (
+                <button
+                  type="button"
+                  onClick={() => setSticker(null)}
+                  className="text-[11px] font-medium text-zinc-500 hover:text-zinc-800 hover:underline"
+                >
+                  Dùng mặc định
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-10 gap-1">
+              {CALENDAR_STICKERS.map((emoji) => {
+                const selected = activeSticker === emoji;
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => setSticker(emoji)}
+                    className={cn(
+                      'flex h-7 w-7 items-center justify-center rounded-lg text-base transition-all hover:scale-110',
+                      selected
+                        ? 'bg-primary/15 ring-2 ring-primary'
+                        : 'hover:bg-zinc-100'
+                    )}
+                  >
+                    {emoji}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
         {/* Scope: Company-wide vs Specific departments */}
         <div className="space-y-2.5 rounded-xl border border-zinc-200 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -325,7 +434,9 @@ export function CalendarEventModal({
           {!isCompanyWide && (
             <div className="space-y-2 pt-1">
               <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                <span>Chọn các bộ phận áp dụng {eventType === 'HOLIDAY' ? 'ngày lễ' : 'sự kiện'} này:</span>
+                <span>
+                  Chọn các bộ phận áp dụng {eventType === 'HOLIDAY' ? 'ngày lễ' : 'sự kiện'} này:
+                </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -369,43 +480,18 @@ export function CalendarEventModal({
           )}
         </div>
 
-        {/* Location & Color */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <Label htmlFor="cal-location">Địa điểm (tùy chọn)</Label>
-            <div className="relative">
-              <MapPin className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-zinc-400" />
-              <Input
-                id="cal-location"
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-                placeholder="VD: Clubhouse, Hội trường tầng 2..."
-                className="pl-8"
-              />
-            </div>
-          </div>
-          <div>
-            <Label>Màu hiển thị trên lịch</Label>
-            <div className="mt-1.5 flex items-center gap-2">
-              {COLOR_KEYS.map((c) => {
-                const isSelected = activeColor === c;
-                return (
-                  <button
-                    key={c}
-                    type="button"
-                    title={COLOR_STYLES[c].label}
-                    onClick={() => setColor(c)}
-                    className={cn(
-                      'flex h-7 w-7 items-center justify-center rounded-full transition-transform',
-                      COLOR_STYLES[c].swatch,
-                      isSelected ? 'scale-110 ring-2 ring-zinc-900 ring-offset-2' : 'opacity-75 hover:opacity-100'
-                    )}
-                  >
-                    {isSelected && <Check className="h-3.5 w-3.5 text-white" />}
-                  </button>
-                );
-              })}
-            </div>
+        {/* Location */}
+        <div>
+          <Label htmlFor="cal-location">Địa điểm (tùy chọn)</Label>
+          <div className="relative">
+            <MapPin className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-zinc-400" />
+            <Input
+              id="cal-location"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder="VD: Clubhouse, Hội trường tầng 2..."
+              className="pl-8"
+            />
           </div>
         </div>
 

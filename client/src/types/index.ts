@@ -920,7 +920,15 @@ export type CalendarEventType =
   | 'MEETING'
   | 'DEADLINE';
 
-export type CalendarEventColor = 'rose' | 'emerald' | 'violet' | 'sky' | 'amber' | 'indigo';
+export type CalendarEventColor =
+  | 'rose'
+  | 'emerald'
+  | 'violet'
+  | 'sky'
+  | 'amber'
+  | 'indigo'
+  | 'pink'
+  | 'teal';
 
 export interface CompanyCalendarEvent {
   id: string;
@@ -935,6 +943,7 @@ export interface CompanyCalendarEvent {
   location: string | null;
   description: string | null;
   color: CalendarEventColor | null;
+  sticker: string | null;
   isCompanyWide: boolean;
   isPinned: boolean;
   departments: Array<{ id: string; code: string; name: string }>;

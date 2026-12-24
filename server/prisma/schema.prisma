@@ -666,6 +666,7 @@ model CompanyCalendarEvent {
   location      String?           @db.VarChar(180)
   description   String?           @db.Text
   color         String?           @db.VarChar(20)
+  sticker       String?           @db.VarChar(16)
   isCompanyWide Boolean           @default(true) @map("is_company_wide")
   isPinned      Boolean           @default(false) @map("is_pinned")
   createdById   String?           @map("created_by_id") @db.Uuid

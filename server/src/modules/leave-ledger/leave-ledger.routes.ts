@@ -21,6 +21,10 @@ import {
 import { formatDMY, formatYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
 import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
 import { sortEmployeesWithDepartment } from '../../utils/employeeSort.util';
+import {
+  EXCEL_COLOR_PALETTE,
+  getScheduleExcelCellStyle,
+} from '../../utils/excelColors.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -939,7 +943,8 @@ router.get(
     }
 
     const totalCols = allHeaders.length;
-    const pcColIndex = 9 + data.daysInMonth + (hasCumulativeCol ? 2 : 1);
+    const tnColIndex = 9 + data.daysInMonth;
+    const pcColIndex = tnColIndex + (hasCumulativeCol ? 2 : 1);
     const makeEmptySummary = () => ({
       daily: Array<number>(data.daysInMonth).fill(0),
       TN: 0,
@@ -1060,12 +1065,74 @@ router.get(
         vals.forEach((v, cIdx) => {
           const cell = r.getCell(cIdx + 1);
           cell.value = v;
-          cell.font = { name: 'Arial', size: 9, bold: cIdx === 8 || cIdx === pcColIndex };
           cell.border = border;
           cell.alignment = {
             horizontal: cIdx === 2 || cIdx === totalCols - 1 ? 'left' : 'center',
             vertical: 'middle',
           };
+          const dayEndCol = 9 + data.daysInMonth;
+          if (cIdx >= 9 && cIdx < dayEndCol) {
+            const style = getScheduleExcelCellStyle(String(v ?? ''));
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: style.fillArgb },
+            };
+            cell.font = {
+              name: 'Arial',
+              size: 9,
+              bold: style.bold,
+              color: { argb: style.fontArgb },
+            };
+          } else if (cIdx === 8) {
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: EXCEL_COLOR_PALETTE.emerald50 },
+            };
+            cell.font = {
+              name: 'Arial',
+              size: 9,
+              bold: true,
+              color: { argb: EXCEL_COLOR_PALETTE.emerald900 },
+            };
+          } else if (cIdx === pcColIndex || cIdx === pcColIndex + 1) {
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: {
+                argb:
+                  typeof v === 'number' && v < 0
+                    ? EXCEL_COLOR_PALETTE.red100
+                    : EXCEL_COLOR_PALETTE.emerald50,
+              },
+            };
+            cell.font = {
+              name: 'Arial',
+              size: 9,
+              bold: true,
+              color: {
+                argb:
+                  typeof v === 'number' && v < 0
+                    ? EXCEL_COLOR_PALETTE.red800
+                    : EXCEL_COLOR_PALETTE.emerald900,
+              },
+            };
+          } else if (cIdx === tnColIndex || (hasCumulativeCol && cIdx === tnColIndex + 1)) {
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: EXCEL_COLOR_PALETTE.amber50 },
+            };
+            cell.font = {
+              name: 'Arial',
+              size: 9,
+              bold: true,
+              color: { argb: EXCEL_COLOR_PALETTE.amber900 },
+            };
+          } else {
+            cell.font = { name: 'Arial', size: 9, bold: cIdx === 8 || cIdx === pcColIndex };
+          }
         });
         curRowIdx++;
       });

@@ -7,6 +7,10 @@ import { authenticate } from '../../middlewares/auth.middleware';
 import { hasPermission, requireNonCaddie, requirePermission } from '../../middlewares/rbac.middleware';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { chunkArray } from '../../utils/batch.util';
+import {
+  EXCEL_COLOR_PALETTE,
+  getTimesheetExcelCellStyle,
+} from '../../utils/excelColors.util';
 import { Errors } from '../../utils/errors';
 import { formatDMY, formatYMD, parseYMD } from '../../utils/week2027.util';
 import { recordSystemLog } from '../../utils/systemLog.util';
@@ -234,24 +238,44 @@ async function buildTimesheetReport(params: {
           const manual = manualByDate.get(d.date);
           const sched = scheduleByDate.get(d.date);
           if (manual) {
-            const cell = {
-              symbol: manual.symbol,
-              sourceCode: manual.sourceCode,
-              workValue: Number(manual.workValue),
-              leaveValue: Number(manual.leaveValue),
-              holidayValue: Number(manual.holidayValue),
-              isManualOverride: manual.isManualOverride,
-              note: manual.note,
-              scheduleCode: sched?.shiftCode ?? null,
-            };
+            const isCaddieEmp = dept.code === 'BP.Caddie' || Boolean(emp.caddieNumber);
+            const manualSrcUpper = (manual.sourceCode ?? '').trim().toUpperCase();
+            const shouldCoerceCaddieO =
+              isCaddieEmp &&
+              !manual.isManualOverride &&
+              (manualSrcUpper === 'NBT' || manualSrcUpper === 'XNBT' || manualSrcUpper === 'XNT' || manualSrcUpper === 'NT') &&
+              manual.symbol !== 'O';
+            const cell = shouldCoerceCaddieO
+              ? {
+                  symbol: 'O',
+                  sourceCode: manual.sourceCode,
+                  workValue: 0,
+                  leaveValue: 0,
+                  holidayValue: 0,
+                  isManualOverride: false,
+                  note: manual.note,
+                  scheduleCode: sched?.shiftCode ?? null,
+                }
+              : {
+                  symbol: manual.symbol,
+                  sourceCode: manual.sourceCode,
+                  workValue: Number(manual.workValue),
+                  leaveValue: Number(manual.leaveValue),
+                  holidayValue: Number(manual.holidayValue),
+                  isManualOverride: manual.isManualOverride,
+                  note: manual.note,
+                  scheduleCode: sched?.shiftCode ?? null,
+                };
             if (manual.isManualOverride) hasManualAny = true;
             days[d.date] = cell;
             cellList.push(cell);
           } else if (sched) {
+            const isCaddieEmp = dept.code === 'BP.Caddie' || Boolean(emp.caddieNumber);
             const mapped = mapScheduleToTimesheetCell({
               shiftCode: sched.shiftCode,
               isWorking: sched.isWorking,
               workUnits: Number(sched.workUnits),
+              isCaddie: isCaddieEmp,
             });
             const cell = {
               ...mapped,
@@ -594,6 +618,14 @@ router.post(
           workDate: { gte: startDateObj, lte: endDateObj },
           ...(body.departmentId ? { employee: { departmentId: body.departmentId } } : {}),
         },
+        include: {
+          employee: {
+            select: {
+              caddieNumber: true,
+              department: { select: { code: true } },
+            },
+          },
+        },
       }),
       prisma.timesheetEntry.findMany({
         where: {
@@ -613,10 +645,13 @@ router.post(
     const rowsToSync = schedules
       .filter((s) => body.overwriteManual || !manualSet.has(`${s.employeeId}_${formatYMD(s.workDate)}`))
       .map((s) => {
+        const isCaddieEmp =
+          s.employee?.department?.code === 'BP.Caddie' || Boolean(s.employee?.caddieNumber);
         const mapped = mapScheduleToTimesheetCell({
           shiftCode: s.shiftCode,
           isWorking: s.isWorking,
           workUnits: Number(s.workUnits),
+          isCaddie: isCaddieEmp,
         });
         return {
           employeeId: s.employeeId,
@@ -906,26 +941,25 @@ router.get(
           const col = firstDayCol + idx;
           const cell = row.getCell(col);
           const cellData = emp.days[d.date];
-          cell.value = cellData?.symbol ?? '';
+          const sym = cellData?.symbol ?? '';
+          const src = cellData?.sourceCode ?? cellData?.scheduleCode ?? null;
+          const style = getTimesheetExcelCellStyle(sym, src, {
+            isSunday: d.isSunday,
+            isMismatchRow: isMismatch,
+          });
+          cell.value = sym;
           cell.font = {
             name: 'Times New Roman',
             size: 9.5,
-            bold: cellData?.symbol === 'P' || cellData?.symbol === 'O',
-            color: {
-              argb:
-                cellData?.symbol === 'P'
-                  ? 'FFC2410C'
-                  : cellData?.symbol === 'O'
-                    ? 'FF475569'
-                    : 'FF0F172A',
-            },
+            bold: style.bold,
+            color: { argb: style.fontArgb },
           };
           cell.alignment = { horizontal: 'center', vertical: 'middle' };
-          if (isMismatch) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-          } else if (d.isSunday) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDF2F8' } };
-          }
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: style.fillArgb },
+          };
           cell.border = thinBorder;
         });
 
@@ -961,17 +995,43 @@ router.get(
         for (let c = stdCol; c <= noteCol; c++) {
           const cell = row.getCell(c);
           const highlightMismatch = isMismatch && (c === actualCol || c === varCol);
+          const isPCol = c === pCol;
+          const isHolCol = c === holidayCol;
+          const isOtCol = c === otCol;
+          const isActualCol = c === actualCol;
+
+          let fillArgb: string | null = null;
+          let fontArgb = 'FF0F172A';
+
+          if (highlightMismatch) {
+            fillArgb = 'FFFECACA';
+            fontArgb = EXCEL_COLOR_PALETTE.red800;
+          } else if (isMismatch) {
+            fillArgb = EXCEL_COLOR_PALETTE.red100;
+          } else if (isActualCol) {
+            fillArgb = EXCEL_COLOR_PALETTE.emerald50;
+            fontArgb = EXCEL_COLOR_PALETTE.emerald900;
+          } else if (isPCol) {
+            fillArgb = EXCEL_COLOR_PALETTE.sky50;
+            fontArgb = EXCEL_COLOR_PALETTE.sky950;
+          } else if (isHolCol) {
+            fillArgb = EXCEL_COLOR_PALETTE.sky50;
+          } else if (isOtCol && emp.totals.overtimeHours > 0) {
+            fillArgb = EXCEL_COLOR_PALETTE.blue100;
+            fontArgb = EXCEL_COLOR_PALETTE.blue900;
+          }
+
           cell.font = {
             name: 'Times New Roman',
             size: 9.5,
-            bold: c === actualCol || c === varCol || c === pCol,
-            color: { argb: highlightMismatch ? 'FFB91C1C' : 'FF0F172A' },
+            bold: c === actualCol || c === varCol || c === pCol || (isOtCol && emp.totals.overtimeHours > 0),
+            color: { argb: fontArgb },
           };
-          if (isMismatch) {
+          if (fillArgb) {
             cell.fill = {
               type: 'pattern',
               pattern: 'solid',
-              fgColor: { argb: highlightMismatch ? 'FFFECACA' : 'FFFEE2E2' },
+              fgColor: { argb: fillArgb },
             };
           }
           cell.alignment = { horizontal: c === noteCol ? 'left' : 'center', vertical: 'middle' };

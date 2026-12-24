@@ -196,15 +196,10 @@ export function ProfilePage() {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-white">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3.5 sm:px-6 shrink-0">
-        <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
-            <UserCircle2 className="h-4 w-4 text-emerald-700" />
-            <span>Thông tin cá nhân</span>
-          </h1>
-          <p className="text-xs text-zinc-500">
-            Quản lý biệt danh hiển thị, xem thông tin tài khoản, hồ sơ nhân sự liên kết và quyền hạn hiện tại.
-          </p>
-        </div>
+        <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-zinc-950">
+          <UserCircle2 className="h-4 w-4 text-emerald-700" />
+          <span>Thông tin cá nhân</span>
+        </h1>
         <Button variant="outline" size="sm" onClick={() => setPwdOpen(true)}>
           <KeyRound className="h-3.5 w-3.5" />
           <span>Đổi mật khẩu</span>

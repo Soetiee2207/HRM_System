@@ -10,6 +10,7 @@ import { formatYMD, parseYMD } from '../../utils/week2027.util';
 import { normalizeShiftCode } from '../../utils/shiftFormula.util';
 import { createBackupSnapshot, serializeBackupPayload } from '../backup/backup.service';
 import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
+import { EXCEL_COLOR_PALETTE } from '../../utils/excelColors.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie, requirePermission('reports.view'));
@@ -354,9 +355,26 @@ router.get(
     headers.forEach((h, i) => {
       const c = hRow.getCell(i + 1);
       c.value = h;
-      c.font = { name: 'Arial', size: 10, bold: true };
+      c.font = { name: 'Arial', size: 10, bold: true, color: { argb: EXCEL_COLOR_PALETTE.slate900 } };
       c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F4F5' } };
+      const hdrBg =
+        i === 5 || i === 6
+          ? EXCEL_COLOR_PALETTE.emerald100
+          : i === 7
+            ? EXCEL_COLOR_PALETTE.green600
+            : i === 8
+              ? EXCEL_COLOR_PALETTE.amber200
+              : i === 9 || i === 10
+                ? EXCEL_COLOR_PALETTE.rose200
+                : i === 12
+                  ? EXCEL_COLOR_PALETTE.sky200
+                  : i === 16
+                    ? EXCEL_COLOR_PALETTE.blue100
+                    : EXCEL_COLOR_PALETTE.zinc100;
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: hdrBg } };
+      if (i === 7) {
+        c.font = { name: 'Arial', size: 10, bold: true, color: { argb: EXCEL_COLOR_PALETTE.white } };
+      }
       c.border = border;
     });
 
@@ -391,7 +409,40 @@ router.get(
         vals.forEach((v, cIdx) => {
           const cell = row.getCell(cIdx + 1);
           cell.value = v;
-          cell.font = { name: 'Arial', size: 10, bold: cIdx === 13 };
+          const isPositiveNum = typeof v === 'number' && v > 0;
+          let fillArgb: string | null = null;
+          let fontArgb: string = EXCEL_COLOR_PALETTE.slate900;
+          if (cIdx === 5) {
+            fillArgb = EXCEL_COLOR_PALETTE.emerald50;
+            fontArgb = EXCEL_COLOR_PALETTE.emerald900;
+          } else if (cIdx === 7 && isPositiveNum) {
+            fillArgb = EXCEL_COLOR_PALETTE.green600;
+            fontArgb = EXCEL_COLOR_PALETTE.white;
+          } else if (cIdx === 8 && isPositiveNum) {
+            fillArgb = EXCEL_COLOR_PALETTE.amber200;
+            fontArgb = EXCEL_COLOR_PALETTE.amber950;
+          } else if ((cIdx === 9 || cIdx === 10) && isPositiveNum) {
+            fillArgb = EXCEL_COLOR_PALETTE.rose200;
+            fontArgb = EXCEL_COLOR_PALETTE.rose950;
+          } else if (cIdx === 11 && isPositiveNum) {
+            fillArgb = EXCEL_COLOR_PALETTE.green600;
+            fontArgb = EXCEL_COLOR_PALETTE.white;
+          } else if (cIdx === 12 && isPositiveNum) {
+            fillArgb = EXCEL_COLOR_PALETTE.sky200;
+            fontArgb = EXCEL_COLOR_PALETTE.sky950;
+          } else if (cIdx === 16 && isPositiveNum) {
+            fillArgb = EXCEL_COLOR_PALETTE.blue100;
+            fontArgb = EXCEL_COLOR_PALETTE.blue900;
+          }
+          if (fillArgb) {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
+          }
+          cell.font = {
+            name: 'Arial',
+            size: 10,
+            bold: cIdx === 5 || cIdx === 13 || Boolean(fillArgb),
+            color: { argb: fontArgb },
+          };
           cell.border = border;
           cell.alignment = {
             horizontal: cIdx === 2 || cIdx === 4 ? 'left' : 'center',

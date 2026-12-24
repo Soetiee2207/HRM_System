@@ -6,6 +6,7 @@ import type {
 
 export const TIMESHEET_O_OPTIONS = [
   { sourceCode: 'NT', label: 'O (NT)', desc: 'Nghỉ tuần' },
+  { sourceCode: 'NBT', label: 'O (NBT)', desc: 'Nghỉ bù tuần (Caddie)' },
   { sourceCode: 'NBH', label: 'O (BH)', desc: 'Nghỉ bảo hiểm' },
   { sourceCode: 'NỐ', label: 'O (Ố)', desc: 'Nghỉ ốm' },
   { sourceCode: 'NCỐ', label: 'O (CỐ)', desc: 'Nghỉ con ốm' },
@@ -18,7 +19,7 @@ export const TIMESHEET_LEGEND = [
   { symbol: '1/2', label: 'Đi làm nửa ngày công (0.5 công)', tone: 'bg-white border border-zinc-300 text-slate-900' },
   { symbol: 'P', label: 'Nghỉ phép năm (1.0 phép — xanh lá đậm)', tone: 'bg-green-600 text-white' },
   { symbol: '1/2P', label: 'Làm nửa ngày + Nghỉ phép nửa ngày (xanh lá đậm)', tone: 'bg-green-500 text-white' },
-  { symbol: 'O', label: 'O (NT) màu xanh lá đậm; O khác (BH/Ố/CỐ/TS/KL) màu hồng đỏ', tone: 'bg-rose-200 text-rose-950' },
+  { symbol: 'O', label: 'O (NT/XNT) xanh lá đậm; O (NBT) vàng cam; O khác hồng đỏ', tone: 'bg-rose-200 text-rose-950' },
   { symbol: 'L', label: 'Nghỉ lễ hưởng nguyên lương (1.0 công)', tone: 'bg-sky-200 text-sky-950' },
   { symbol: 'BL', label: 'Nghỉ bù lễ', tone: 'bg-sky-200 text-sky-950' },
   { symbol: 'BT', label: 'Nghỉ bù tuần', tone: 'bg-amber-200 text-amber-950' },
@@ -138,7 +139,8 @@ export function getTimesheetCellTone(
   }
   if (s === 'P') return 'bg-green-600 text-white font-bold';
   if (s === '1/2P') return 'bg-green-500 text-white font-bold';
-  if (s === 'O' && src === 'NT') return 'bg-green-600 text-white font-bold';
+  if (s === 'O' && (src === 'NT' || src === 'XNT')) return 'bg-green-600 text-white font-bold';
+  if (s === 'O' && (src === 'NBT' || src === 'XNBT')) return 'bg-amber-200 text-amber-950 font-semibold';
   if (s === 'O') return 'bg-rose-200 text-rose-950 font-semibold';
   if (s === 'L' || s === 'BL') return 'bg-sky-200 text-sky-950 font-bold';
   if (s === 'BT' || s === 'B') return 'bg-amber-200 text-amber-950 font-semibold';

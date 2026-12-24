@@ -755,7 +755,7 @@ const LeaveLedgerDepartmentSection = memo(function LeaveLedgerDepartmentSection(
       <tr className="border-t-2 border-b border-emerald-200/80 bg-gradient-to-r from-teal-50/90 via-emerald-50/40 to-white">
         <td
           colSpan={totalColCount}
-          className="sticky left-0 z-10 border-l-4 border-l-emerald-500 bg-gradient-to-r from-teal-50/90 via-emerald-50/40 to-white px-3 py-1.5"
+          className="sticky left-0 z-10 border-l-4 border-l-emerald-500 bg-gradient-to-r from-teal-50 via-emerald-50 to-white px-3 py-1.5"
         >
           <button
             type="button"
