@@ -69,18 +69,37 @@ test('BP.FO places TBP first and TT.Locker-Tạp vụ at head of Locker group', 
   );
 });
 
-test('BP.Caddie places Trưởng bộ phận -> PBP -> Full-time -> Part-time sorted by caddieNumber', () => {
+test('BP.Caddie places Trưởng bộ phận -> PBP -> Full-time -> Part-time sorted by employeeCode ASC', () => {
   const caddies: SortableEmployee[] = [
-    { employeeCode: '9070', caddieNumber: '07', fullName: 'PT 07', position: 'Caddie (Part-time)' },
-    { employeeCode: '9005', caddieNumber: '05', fullName: 'FT 05', position: 'Caddie (Full-time)' },
-    { employeeCode: '9002', caddieNumber: null, fullName: 'PBP', position: 'PBP' },
-    { employeeCode: '9004', caddieNumber: '01', fullName: 'FT 01', position: 'Caddie (Full-time)' },
-    { employeeCode: '9069', caddieNumber: '03', fullName: 'PT 03', position: 'Caddie (Part-time)' },
-    { employeeCode: '9001', caddieNumber: null, fullName: 'TBP', position: 'Trưởng bộ phận' },
+    { employeeCode: '9070', caddieNumber: '07', fullName: 'PT 9070', position: 'Caddie (Part-time)', sortOrder: 1 },
+    { employeeCode: '9068', caddieNumber: '01', fullName: 'FT 9068', position: 'Caddie (Full-time)', sortOrder: 2 },
+    { employeeCode: '9005', caddieNumber: '05', fullName: 'FT 9005', position: 'Caddie (Full-time)', sortOrder: 3 },
+    { employeeCode: '9002', caddieNumber: null, fullName: 'PBP', position: 'PBP', sortOrder: 99 },
+    { employeeCode: '9004', caddieNumber: '02', fullName: 'FT 9004', position: 'Caddie (Full-time)', sortOrder: 10 },
+    { employeeCode: '9069', caddieNumber: '03', fullName: 'PT 9069', position: 'Caddie (Part-time)', sortOrder: 0 },
+    { employeeCode: '9001', caddieNumber: null, fullName: 'TBP', position: 'Trưởng bộ phận', sortOrder: 100 },
   ];
   const sorted = sortEmployeesByPosition(caddies);
   assert.deepEqual(
     sorted.map((e) => e.fullName),
-    ['TBP', 'PBP', 'FT 01', 'FT 05', 'PT 03', 'PT 07']
+    ['TBP', 'PBP', 'FT 9004', 'FT 9005', 'FT 9068', 'PT 9069', 'PT 9070']
+  );
+});
+
+test('Same position/group ignores stale sortOrder and sorts by employeeCode ascending (natural numeric)', () => {
+  const staff: SortableEmployee[] = [
+    { employeeCode: '11025', fullName: 'NV 11025', position: 'Nhân viên Tổ CK-XĐ', sortOrder: 2 },
+    { employeeCode: 'HRL006', fullName: 'NV HRL006', position: 'Nhân viên Tổ CK-XĐ', sortOrder: 1 },
+    { employeeCode: '2015', fullName: 'NV 2015', position: 'Nhân viên Tổ CK-XĐ', sortOrder: 99 },
+    { employeeCode: '11017', fullName: 'NV 11017', position: 'Nhân viên Tổ CK-XĐ', sortOrder: 50 },
+    { employeeCode: '11001', fullName: 'TBP', position: 'TBP', sortOrder: 80 },
+    { employeeCode: '11002', fullName: 'PBP', position: 'PBP', sortOrder: 70 },
+    { employeeCode: '11016', fullName: 'TP CK', position: 'TP. Tổ CK-XĐ', sortOrder: 60 },
+    { employeeCode: '11015', fullName: 'TT CK', position: 'TT. Tổ CK-XĐ', sortOrder: 55 },
+  ];
+  const sorted = sortEmployeesByPosition(staff);
+  assert.deepEqual(
+    sorted.map((e) => e.employeeCode),
+    ['11001', '11002', '11015', '11016', '2015', '11017', '11025', 'HRL006']
   );
 });

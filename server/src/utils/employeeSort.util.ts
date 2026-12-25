@@ -150,30 +150,18 @@ export function compareEmployeesByPosition<T extends SortableEmployee>(a: T, b: 
     if (groupRoleDiff !== 0) return groupRoleDiff;
   }
 
-  // Tie-break for Caddies by numeric caddieNumber
-  const aCad = normalizeRoleText(a.caddieNumber);
-  const bCad = normalizeRoleText(b.caddieNumber);
-  if (aCad && bCad) {
-    const aNum = Number(aCad);
-    const bNum = Number(bCad);
-    if (Number.isFinite(aNum) && Number.isFinite(bNum) && aNum !== bNum) {
-      return aNum - bNum;
-    }
-  }
-
-  // Tie-break by sortOrder (if set differently)
-  const aOrder = a.sortOrder ?? 0;
-  const bOrder = b.sortOrder ?? 0;
-  if (aOrder !== bOrder) return aOrder - bOrder;
-
-  const codeDiff = compareStringsNatural(a.employeeCode, b.employeeCode);
+  // Always sort strictly by employeeCode ascending (natural numeric order) within the same role/group
+  const codeDiff = compareStringsNatural(
+    normalizeRoleText(a.employeeCode),
+    normalizeRoleText(b.employeeCode)
+  );
   if (codeDiff !== 0) return codeDiff;
 
   return compareStringsNatural(normalizeRoleText(a.fullName), normalizeRoleText(b.fullName));
 }
 
 /**
- * Returns a new array sorted strictly by department-role -> group -> group-role -> tie-breakers.
+ * Returns a new array sorted strictly by department-role -> group -> group-role -> employeeCode ASC -> fullName ASC.
  */
 export function sortEmployeesByPosition<T extends SortableEmployee>(employees: T[]): T[] {
   return [...employees].sort(compareEmployeesByPosition);
