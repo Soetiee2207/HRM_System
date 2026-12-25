@@ -122,8 +122,7 @@ const PREFERRED_GROUP_ORDER = new Map<string, number>([
   ['bảo vệ', 5],
 ]);
 
-// Thứ tự cố định riêng theo bảng lịch chia ca phòng Điều hành
-const OPERATIONS_DEPT_CODES = new Set(['BP.ĐIỀU HÀNH', 'ĐIỀU HÀNH', 'BP.DIEU HANH']);
+// Thứ tự cố định riêng theo bảng lịch chia ca của từng bộ phận
 const OPERATIONS_CUSTOM_CODE_ORDER = new Map<string, number>([
   ['10001', 1], // Hà Anh Tuấn — TBP
   ['10002', 2], // Nguyễn Văn Dũng — Tổ trưởng / Trưởng ca
@@ -137,9 +136,44 @@ const OPERATIONS_CUSTOM_CODE_ORDER = new Map<string, number>([
   ['10004', 10], // Nguyễn Minh Phú — Starter
 ]);
 
-function isOperationsDept(departmentCode?: string | null): boolean {
+const MAINTENANCE_CUSTOM_CODE_ORDER = new Map<string, number>([
+  ['11001', 1], // Nguyễn Ngọc Tú — TBP
+  ['11003', 2], // Đỗ Đức Thịnh — TT. Tổ Kỹ thuật
+  ['11004', 3], // Đinh Viết Phú — Kỹ thuật
+  ['11005', 4], // Phạm Quang Khải — Kỹ thuật
+  ['11006', 5], // Vũ Hồng Diên — Kỹ thuật
+  ['11007', 6], // Vũ Văn Bình — Kỹ thuật
+  ['11008', 7], // Hoàng Xuân Lợi — Kỹ thuật
+  ['11009', 8], // Nguyễn Văn Nguyên — TT. Tổ Xây dựng
+  ['11010', 9], // Nguyễn Văn Bốc — Xây dựng
+  ['11011', 10], // Vũ Thị Hằng — Xây dựng
+  ['11012', 11], // Lưu Thị Bình — Xây dựng
+  ['11013', 12], // Tạ Văn Trường — Xây dựng
+  ['11014', 13], // Bùi Văn Hậu (81) — Xây dựng
+  ['11015', 14], // Bùi Văn Liên — TT. Tổ CK-XĐ
+  ['11016', 15], // Bùi Đình Khắc — TP. Tổ CK-XĐ
+  ['11017', 16], // Nguyễn Văn Lâm — CK-XĐ
+  ['11018', 17], // Trần Anh Tuân — CK-XĐ
+  ['11019', 18], // Nguyễn Thế Long — CK-XĐ
+  ['11025', 19], // Nguyễn Văn Khôi — CK-XĐ
+  ['11020', 20], // Vũ Văn Cường — CK-XĐ
+  ['11021', 21], // Bùi Văn Hậu (82) — CK-XĐ
+  ['11022', 22], // Nguyễn Văn Việt — CK-XĐ
+  ['11024', 23], // Nguyễn Văn Dương — CK-XĐ
+  ['11026', 24], // Lê Đức Mạnh — CK-XĐ
+  ['11027', 25], // Trần Quang Anh — CK-XĐ
+  ['2015', 26], // Nguyễn Vinh Quang — CK-XĐ
+]);
+
+function getCustomDeptOrderMap(departmentCode?: string | null): Map<string, number> | null {
   const norm = normalizeRoleText(departmentCode).toUpperCase();
-  return OPERATIONS_DEPT_CODES.has(norm);
+  if (norm === 'BP.ĐIỀU HÀNH' || norm === 'ĐIỀU HÀNH' || norm === 'BP.DIEU HANH') {
+    return OPERATIONS_CUSTOM_CODE_ORDER;
+  }
+  if (norm === 'BP.BẢO TRÌ' || norm === 'BẢO TRÌ' || norm === 'BP.BAO TRI') {
+    return MAINTENANCE_CUSTOM_CODE_ORDER;
+  }
+  return null;
 }
 
 function getPreferredGroupOrder(groupKey: string): number {
@@ -157,9 +191,10 @@ export function compareEmployeesByPosition<T extends SortableEmployee>(
 ): number {
   const effectiveDeptCode =
     departmentCodeOverride ?? a.departmentCode ?? b.departmentCode ?? null;
-  if (isOperationsDept(effectiveDeptCode)) {
-    const aCustom = OPERATIONS_CUSTOM_CODE_ORDER.get(normalizeRoleText(a.employeeCode)) ?? 999;
-    const bCustom = OPERATIONS_CUSTOM_CODE_ORDER.get(normalizeRoleText(b.employeeCode)) ?? 999;
+  const customOrder = getCustomDeptOrderMap(effectiveDeptCode);
+  if (customOrder) {
+    const aCustom = customOrder.get(normalizeRoleText(a.employeeCode)) ?? 999;
+    const bCustom = customOrder.get(normalizeRoleText(b.employeeCode)) ?? 999;
     if (aCustom !== bCustom) return aCustom - bCustom;
   }
 

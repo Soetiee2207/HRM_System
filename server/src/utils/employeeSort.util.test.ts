@@ -123,3 +123,22 @@ test('BP.Điều hành follows its exact custom employee order', () => {
     ['10001', '10002', '10003', '10010', '10009', '10006', '10005', '10007', '10008', '10004']
   );
 });
+
+test('BP.Bảo trì follows its exact custom employee order', () => {
+  const expected = [
+    '11001', '11003', '11004', '11005', '11006', '11007', '11008',
+    '11009', '11010', '11011', '11012', '11013', '11014',
+    '11015', '11016', '11017', '11018', '11019', '11025',
+    '11020', '11021', '11022', '11024', '11026', '11027', '2015',
+  ];
+  const reversed: SortableEmployee[] = [...expected].reverse().map((code) => ({
+    employeeCode: code,
+    fullName: `NV ${code}`,
+    position: 'Nhân viên',
+  }));
+  const sorted = sortEmployeesByPosition(reversed, 'BP.Bảo trì');
+  assert.deepEqual(
+    sorted.map((e) => e.employeeCode),
+    expected
+  );
+});
