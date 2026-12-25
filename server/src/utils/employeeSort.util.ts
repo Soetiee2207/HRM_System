@@ -122,6 +122,26 @@ const PREFERRED_GROUP_ORDER = new Map<string, number>([
   ['bảo vệ', 5],
 ]);
 
+// Thứ tự cố định riêng theo bảng lịch chia ca phòng Điều hành
+const OPERATIONS_DEPT_CODES = new Set(['BP.ĐIỀU HÀNH', 'ĐIỀU HÀNH', 'BP.DIEU HANH']);
+const OPERATIONS_CUSTOM_CODE_ORDER = new Map<string, number>([
+  ['10001', 1], // Hà Anh Tuấn — TBP
+  ['10002', 2], // Nguyễn Văn Dũng — Tổ trưởng / Trưởng ca
+  ['10003', 3], // Phạm Văn Quyền — Starter
+  ['10010', 4], // Phạm Văn Định — Marshall
+  ['10009', 5], // Nguyễn Văn Chung — Marshall
+  ['10006', 6], // Hà Mạnh Cường — Tổ trưởng / Trưởng ca
+  ['10005', 7], // Lê Văn Đức — Marshall
+  ['10007', 8], // Phùng Vũ Thanh — Starter
+  ['10008', 9], // Nguyễn Quốc Việt — Starter
+  ['10004', 10], // Nguyễn Minh Phú — Starter
+]);
+
+function isOperationsDept(departmentCode?: string | null): boolean {
+  const norm = normalizeRoleText(departmentCode).toUpperCase();
+  return OPERATIONS_DEPT_CODES.has(norm);
+}
+
 function getPreferredGroupOrder(groupKey: string): number {
   return PREFERRED_GROUP_ORDER.get(groupKey) ?? 50;
 }
@@ -130,7 +150,19 @@ function compareStringsNatural(a: string, b: string): number {
   return a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' });
 }
 
-export function compareEmployeesByPosition<T extends SortableEmployee>(a: T, b: T): number {
+export function compareEmployeesByPosition<T extends SortableEmployee>(
+  a: T,
+  b: T,
+  departmentCodeOverride?: string | null
+): number {
+  const effectiveDeptCode =
+    departmentCodeOverride ?? a.departmentCode ?? b.departmentCode ?? null;
+  if (isOperationsDept(effectiveDeptCode)) {
+    const aCustom = OPERATIONS_CUSTOM_CODE_ORDER.get(normalizeRoleText(a.employeeCode)) ?? 999;
+    const bCustom = OPERATIONS_CUSTOM_CODE_ORDER.get(normalizeRoleText(b.employeeCode)) ?? 999;
+    if (aCustom !== bCustom) return aCustom - bCustom;
+  }
+
   const deptRankDiff = getDepartmentRoleRank(a.position) - getDepartmentRoleRank(b.position);
   if (deptRankDiff !== 0) return deptRankDiff;
 
@@ -163,8 +195,11 @@ export function compareEmployeesByPosition<T extends SortableEmployee>(a: T, b: 
 /**
  * Returns a new array sorted strictly by department-role -> group -> group-role -> employeeCode ASC -> fullName ASC.
  */
-export function sortEmployeesByPosition<T extends SortableEmployee>(employees: T[]): T[] {
-  return [...employees].sort(compareEmployeesByPosition);
+export function sortEmployeesByPosition<T extends SortableEmployee>(
+  employees: T[],
+  departmentCode?: string | null
+): T[] {
+  return [...employees].sort((a, b) => compareEmployeesByPosition(a, b, departmentCode));
 }
 
 /**
@@ -179,6 +214,6 @@ export function sortEmployeesWithDepartment<
     if (dOrderDiff !== 0) return dOrderDiff;
     const dCodeDiff = compareStringsNatural(a.department.code, b.department.code);
     if (dCodeDiff !== 0) return dCodeDiff;
-    return compareEmployeesByPosition(a, b);
+    return compareEmployeesByPosition(a, b, a.department.code);
   });
 }

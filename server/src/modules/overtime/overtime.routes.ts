@@ -434,7 +434,7 @@ async function buildOvertimeSummaryData(params: {
 
   const deptRows = departments
     .map((dept) => {
-      const empRows = sortEmployeesByPosition(dept.employees)
+      const empRows = sortEmployeesByPosition(dept.employees, dept.code)
         .map((emp) => {
           const agg = aggMap.get(emp.id) ?? {
             approvedCount: 0,
@@ -765,7 +765,7 @@ async function buildOvertimeCalendarData(params: {
 
   const deptResults = departments
     .map((dept) => {
-      const sortedEmps = sortEmployeesByPosition(dept.employees);
+      const sortedEmps = sortEmployeesByPosition(dept.employees, dept.code);
       let deptCarry = 0;
       let deptOt = 0;
       let deptComp = 0;

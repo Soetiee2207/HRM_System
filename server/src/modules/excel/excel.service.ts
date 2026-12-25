@@ -158,7 +158,8 @@ export async function generateWeeklyExcelBuffer(params: {
   const departments = rawDepartments.map((dept) => ({
     ...dept,
     employees: sortEmployeesByPosition(
-      dept.employees.filter((emp) => shouldShowInWeeklySchedule(dept.code, emp))
+      dept.employees.filter((emp) => shouldShowInWeeklySchedule(dept.code, emp)),
+      dept.code
     ),
   }));
 

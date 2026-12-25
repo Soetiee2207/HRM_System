@@ -103,3 +103,23 @@ test('Same position/group ignores stale sortOrder and sorts by employeeCode asce
     ['11001', '11002', '11015', '11016', '2015', '11017', '11025', 'HRL006']
   );
 });
+
+test('BP.Điều hành follows its exact custom employee order', () => {
+  const ops: SortableEmployee[] = [
+    { employeeCode: '10004', fullName: 'Nguyễn Minh Phú', position: 'Starter' },
+    { employeeCode: '10008', fullName: 'Nguyễn Quốc Việt', position: 'Starter' },
+    { employeeCode: '10005', fullName: 'Lê Văn Đức', position: 'Marshall' },
+    { employeeCode: '10006', fullName: 'Hà Mạnh Cường', position: 'Trưởng ca' },
+    { employeeCode: '10009', fullName: 'Nguyễn Văn Chung', position: 'Marshall' },
+    { employeeCode: '10010', fullName: 'Phạm Văn Định', position: 'Marshall' },
+    { employeeCode: '10003', fullName: 'Phạm Văn Quyền', position: 'Starter' },
+    { employeeCode: '10002', fullName: 'Nguyễn Văn Dũng', position: 'Trưởng ca' },
+    { employeeCode: '10007', fullName: 'Phùng Vũ Thanh', position: 'Starter' },
+    { employeeCode: '10001', fullName: 'Hà Anh Tuấn', position: 'TBP' },
+  ];
+  const sorted = sortEmployeesByPosition(ops, 'BP.Điều hành');
+  assert.deepEqual(
+    sorted.map((e) => e.employeeCode),
+    ['10001', '10002', '10003', '10010', '10009', '10006', '10005', '10007', '10008', '10004']
+  );
+});

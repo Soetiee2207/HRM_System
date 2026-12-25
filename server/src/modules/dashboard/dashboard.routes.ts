@@ -204,7 +204,7 @@ router.get(
 
     for (const dept of departments) {
       let deptHasAnySchedule = false;
-      for (const emp of sortEmployeesByPosition(dept.employees)) {
+      for (const emp of sortEmployeesByPosition(dept.employees, dept.code)) {
         totalActiveEmployees += 1;
         const entry = emp.schedules[0];
         if (!entry) {

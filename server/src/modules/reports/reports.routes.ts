@@ -101,7 +101,7 @@ async function computeMonthlyReport(params: {
   const deptSummaries = departments.map((dept) => {
     const activeDatesInDept = new Set<string>();
 
-    const empRows = sortEmployeesByPosition(dept.employees).map((emp) => {
+    const empRows = sortEmployeesByPosition(dept.employees, dept.code).map((emp) => {
       let workUnits = 0;
       let workingDays = 0;
       let annualLeaveDays = 0;

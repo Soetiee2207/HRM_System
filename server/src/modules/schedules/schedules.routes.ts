@@ -429,7 +429,8 @@ router.get(
           description: r.description,
         })),
         employees: sortEmployeesByPosition(
-          dept.employees.filter((emp) => shouldShowInWeeklySchedule(dept.code, emp))
+          dept.employees.filter((emp) => shouldShowInWeeklySchedule(dept.code, emp)),
+          dept.code
         ).map((emp) => {
           const daysMap: Record<
             string,

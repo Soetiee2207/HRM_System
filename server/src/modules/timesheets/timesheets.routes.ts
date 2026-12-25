@@ -204,7 +204,7 @@ async function buildTimesheetReport(params: {
 
   const builtDepartments = departments
     .map((dept) => {
-      const empRows = sortEmployeesByPosition(dept.employees).map((emp) => {
+      const empRows = sortEmployeesByPosition(dept.employees, dept.code).map((emp) => {
         const scheduleByDate = new Map(
           emp.schedules.map((s) => [formatYMD(s.workDate), s])
         );

@@ -29,7 +29,7 @@ async function main() {
   }> = [];
 
   for (const dept of departments) {
-    const sorted = sortEmployeesByPosition(dept.employees);
+    const sorted = sortEmployeesByPosition(dept.employees, dept.code);
     console.log(`\n=== ${dept.code} (${sorted.length} NV) ===`);
     for (let i = 0; i < Math.min(8, sorted.length); i++) {
       const e = sorted[i];
