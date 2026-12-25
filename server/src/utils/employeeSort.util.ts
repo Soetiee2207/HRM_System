@@ -165,8 +165,54 @@ const MAINTENANCE_CUSTOM_CODE_ORDER = new Map<string, number>([
   ['2015', 26], // Nguyễn Vinh Quang — CK-XĐ
 ]);
 
+const HCNS_CUSTOM_CODE_ORDER = new Map<string, number>([
+  ['3001', 1], ['3002', 2], ['3003', 3], ['3004', 4], ['11002', 5], ['HRL006', 6],
+  ['3008', 7], ['3009', 8], ['3010', 9], ['3011', 10], ['3012', 11],
+]);
+
+const TURF_MAINTENANCE_CUSTOM_CODE_ORDER = new Map<string, number>([
+  ['2059', 1], ['2003', 2], ['2002', 3], ['2005', 4], ['2006', 5], ['2008', 6],
+  ['2009', 7], ['2010', 8], ['2012', 9], ['2053', 10], ['2054', 11], ['2013', 12],
+  ['2016', 13], ['2011', 14], ['2058', 15], ['2004', 16], ['2018', 17], ['2019', 18],
+  ['2020', 19], ['2021', 20], ['2022', 21], ['2023', 22], ['2043', 23], ['2055', 24],
+  ['2025', 25], ['2026', 26], ['2027', 27], ['2028', 28], ['2029', 29], ['2030', 30],
+  ['2031', 31], ['2032', 32], ['2033', 33], ['2046', 34], ['2024', 35], ['2034', 36],
+  ['2035', 37], ['2037', 38], ['2039', 39], ['2050', 40], ['2051', 41], ['2056', 42],
+  ['2040', 43], ['2041', 44], ['2044', 45], ['2045', 46], ['2047', 47], ['2048', 48],
+  ['2057', 49], ['HRL097', 50],
+]);
+
+const FO_CUSTOM_CODE_ORDER = new Map<string, number>([
+  ['6001', 1], ['6002', 2], ['6003', 3], ['6004', 4], ['6006', 5], ['HRL108', 6],
+  ['6008', 7], ['6010', 8], ['6009', 9], ['6011', 10], ['6012', 11], ['6013', 12],
+  ['6014', 13], ['6015', 14], ['6016', 15], ['6017', 16], ['6018', 17], ['6019', 18],
+  ['2007', 19],
+]);
+
+const RESTAURANT_CUSTOM_CODE_ORDER = new Map<string, number>([
+  ['5001', 1], ['5003', 2], ['5005', 3], ['5002', 4], ['5004', 5], ['5006', 6],
+  ['5007', 7], ['5008', 8], ['5009', 9], ['5010', 10], ['5011', 11], ['5012', 12],
+  ['5013', 13], ['5015', 14], ['5017', 15], ['5021', 16], ['5023', 17], ['5024', 18],
+  ['5025', 19], ['5026', 20], ['5027', 21], ['5022', 22],
+]);
+
+const DRIVING_RANGE_CUSTOM_CODE_ORDER = new Map<string, number>([
+  ['13001', 1], ['13002', 2], ['9003', 3], ['6007', 4], ['13007', 5], ['13006', 6],
+]);
+
 function getCustomDeptOrderMap(departmentCode?: string | null): Map<string, number> | null {
   const norm = normalizeRoleText(departmentCode).toUpperCase();
+  if (norm === 'BP.HCNS' || norm === 'HCNS') return HCNS_CUSTOM_CODE_ORDER;
+  if (norm === 'BP.BẢO DƯỠNG' || norm === 'BẢO DƯỠNG' || norm === 'BP.BAO DUONG') {
+    return TURF_MAINTENANCE_CUSTOM_CODE_ORDER;
+  }
+  if (norm === 'BP.FO' || norm === 'FO') return FO_CUSTOM_CODE_ORDER;
+  if (norm === 'BP.NHÀ HÀNG' || norm === 'NHÀ HÀNG' || norm === 'BP.NHA HANG') {
+    return RESTAURANT_CUSTOM_CODE_ORDER;
+  }
+  if (norm === 'BP.SÂN TẬP' || norm === 'SÂN TẬP' || norm === 'BP.SAN TAP') {
+    return DRIVING_RANGE_CUSTOM_CODE_ORDER;
+  }
   if (norm === 'BP.ĐIỀU HÀNH' || norm === 'ĐIỀU HÀNH' || norm === 'BP.DIEU HANH') {
     return OPERATIONS_CUSTOM_CODE_ORDER;
   }
