@@ -24,6 +24,7 @@ import {
 } from '../../utils/week2027.util';
 import {
   evaluateShift,
+  getWeeklyOffWeight,
   isWeeklyOffCode,
   normalizeShiftCode,
   requiresLeaveApprovalCode,
@@ -133,7 +134,11 @@ function findMatchingDeptRule<T extends { shiftCode: string }>(
   rawShiftCode: string
 ): T | undefined {
   const normalizedUpper = normalizeShiftCode(rawShiftCode).toUpperCase();
-  return rules.find((r) => normalizeShiftCode(r.shiftCode).toUpperCase() === normalizedUpper);
+  const compactUpper = normalizedUpper.replace(/\s+/g, '');
+  return rules.find((r) => {
+    const rUpper = normalizeShiftCode(r.shiftCode).toUpperCase();
+    return rUpper === normalizedUpper || (rUpper.startsWith('1/2 ') && rUpper.replace(/\s+/g, '') === compactUpper);
+  });
 }
 
 router.get(
@@ -1637,7 +1642,7 @@ router.post(
     }));
 
     const rowsToCreate: Prisma.DailyScheduleCreateManyInput[] = [];
-    let rowWeeklyOffCount = 0;
+    let rowWeeklyOffWeight = 0;
     for (const day of week.days) {
       if (!day.inTargetYear) continue;
       const targetCode =
@@ -1650,9 +1655,10 @@ router.post(
       if (!targetCode) continue;
       if (body.mode === 'COPY_PREVIOUS_WEEK' && requiresLeaveApprovalCode(targetCode)) continue;
       if (targetCode.toUpperCase() === 'NBG') continue;
-      if (isWeeklyOffCode(targetCode)) {
-        if (rowWeeklyOffCount >= 1) continue;
-        rowWeeklyOffCount += 1;
+      const offW = getWeeklyOffWeight(targetCode);
+      if (offW > 0) {
+        if (rowWeeklyOffWeight + offW > 1.0) continue;
+        rowWeeklyOffWeight += offW;
       }
 
       const ev = evaluateShift({
@@ -1852,19 +1858,20 @@ router.post(
     });
 
     const existingByKey = new Map<string, { shiftCode: string; cellNote: string | null }>();
-    const weeklyOffDatesByEmpWeek = new Map<string, Set<string>>();
+    const weeklyOffWeightsByEmpWeek = new Map<string, Map<string, number>>();
     for (const row of existingRows) {
       const ymd = formatYMD(row.workDate);
       existingByKey.set(`${row.employeeId}_${ymd}`, {
         shiftCode: row.shiftCode,
         cellNote: row.cellNote,
       });
-      if (isWeeklyOffCode(row.shiftCode)) {
+      const offW = getWeeklyOffWeight(row.shiftCode);
+      if (offW > 0) {
         const w = getCachedWeek(ymd);
         if (w) {
           const wkKey = `${row.employeeId}_${w.year}_${w.weekNumber}`;
-          if (!weeklyOffDatesByEmpWeek.has(wkKey)) weeklyOffDatesByEmpWeek.set(wkKey, new Set());
-          weeklyOffDatesByEmpWeek.get(wkKey)!.add(ymd);
+          if (!weeklyOffWeightsByEmpWeek.has(wkKey)) weeklyOffWeightsByEmpWeek.set(wkKey, new Map());
+          weeklyOffWeightsByEmpWeek.get(wkKey)!.set(ymd, offW);
         }
       }
     }
@@ -1883,7 +1890,8 @@ router.post(
     const touchedDeptCodes = new Set<string>();
     const touchedDeptIds = new Set<string>();
     let sampleWeek: NonNullable<ReturnType<typeof getWeekByDate>> | null = null;
-    const isTargetWeeklyOff = Boolean(trimmedCode && isWeeklyOffCode(trimmedCode));
+    const targetWeeklyOffWeight = trimmedCode ? getWeeklyOffWeight(trimmedCode) : 0;
+    const isTargetWeeklyOff = targetWeeklyOffWeight > 0;
 
     for (const item of items) {
       const emp = empMap.get(item.employeeId);
@@ -1924,7 +1932,7 @@ router.post(
         if (existing) {
           toDeletePairs.push({ employeeId: emp.id, workDate: workDateObj });
           const wkKey = `${emp.id}_${week.year}_${week.weekNumber}`;
-          weeklyOffDatesByEmpWeek.get(wkKey)?.delete(item.workDate);
+          weeklyOffWeightsByEmpWeek.get(wkKey)?.delete(item.workDate);
           touchedEmpIds.add(emp.id);
           touchedDeptCodes.add(emp.department.code);
           touchedDeptIds.add(emp.departmentId);
@@ -1961,16 +1969,22 @@ router.post(
         effectiveCode = matched.shiftCode;
       }
 
-      // Enforce max 1 NT per employee per week
+      // Enforce max 1.0 weekly off (NT=1.0, 1/2 NT=0.5) per employee per week
       const wkKey = `${emp.id}_${week.year}_${week.weekNumber}`;
-      const ntSet = weeklyOffDatesByEmpWeek.get(wkKey) ?? new Set<string>();
+      const ntMap = weeklyOffWeightsByEmpWeek.get(wkKey) ?? new Map<string, number>();
       if (isTargetWeeklyOff) {
-        const otherNtDates = Array.from(ntSet).filter((d) => d !== item.workDate);
-        if (otherNtDates.length >= 1) {
+        let otherWeight = 0;
+        let firstConflictDate: string | null = null;
+        for (const [dt, w] of ntMap.entries()) {
+          if (dt === item.workDate) continue;
+          otherWeight += w;
+          if (!firstConflictDate) firstConflictDate = dt;
+        }
+        if (otherWeight + targetWeeklyOffWeight > 1.0) {
           skippedCount++;
           if (skippedReasons.length < 10) {
             skippedReasons.push(
-              `${emp.fullName} (${item.workDate}): đã có 1 ngày NT trong Tuần ${week.weekNumber} (${otherNtDates[0]}).`
+              `${emp.fullName} (${item.workDate}): vượt quá 1 ngày NT trong Tuần ${week.weekNumber} (đã có vào ${firstConflictDate}).`
             );
           }
           continue;
@@ -1998,10 +2012,10 @@ router.post(
         toDeletePairs.push({ employeeId: emp.id, workDate: workDateObj });
       }
       if (isTargetWeeklyOff) {
-        ntSet.add(item.workDate);
-        weeklyOffDatesByEmpWeek.set(wkKey, ntSet);
+        ntMap.set(item.workDate, targetWeeklyOffWeight);
+        weeklyOffWeightsByEmpWeek.set(wkKey, ntMap);
       } else {
-        ntSet.delete(item.workDate);
+        ntMap.delete(item.workDate);
       }
 
       toInsertRows.push({

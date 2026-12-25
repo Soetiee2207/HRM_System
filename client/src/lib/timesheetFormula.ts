@@ -21,7 +21,9 @@ export const TIMESHEET_LEGEND = [
   { symbol: '1/2P', label: 'Làm nửa ngày + Nghỉ phép nửa ngày (xanh lá đậm)', tone: 'bg-green-500 text-white' },
   { symbol: 'O', label: 'O (NT/XNT) xanh lá đậm; O (NBT) vàng cam; O khác hồng đỏ', tone: 'bg-rose-200 text-rose-950' },
   { symbol: 'L', label: 'Nghỉ lễ hưởng nguyên lương (1.0 công)', tone: 'bg-sky-200 text-sky-950' },
-  { symbol: 'BL', label: 'Nghỉ bù lễ', tone: 'bg-sky-200 text-sky-950' },
+  { symbol: '1/2L', label: 'Nửa ngày nghỉ lễ (0.5 làm + 0.5 lễ = 1.0 công)', tone: 'bg-sky-200 text-sky-950' },
+  { symbol: 'BL', label: 'Nghỉ bù lễ (1.0 công)', tone: 'bg-sky-200 text-sky-950' },
+  { symbol: '1/2BL', label: 'Nửa ngày nghỉ bù lễ (0.5 làm + 0.5 bù lễ = 1.0 công)', tone: 'bg-sky-200 text-sky-950' },
   { symbol: 'BT', label: 'Nghỉ bù tuần', tone: 'bg-amber-200 text-amber-950' },
   { symbol: 'B', label: 'Nghỉ bù giờ', tone: 'bg-amber-200 text-amber-950' },
 ] as const;
@@ -64,8 +66,14 @@ export function evaluateManualTimesheetSymbolClient(
   if (trimmed === 'L') {
     return { symbol: 'L', sourceCode: cleanSource ?? 'NL', workValue: 0, leaveValue: 0, holidayValue: 1 };
   }
+  if (trimmed === '1/2L') {
+    return { symbol: '1/2L', sourceCode: cleanSource ?? '1/2 NL', workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
+  }
   if (trimmed === 'BL') {
-    return { symbol: 'BL', sourceCode: cleanSource ?? 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'BL', sourceCode: cleanSource ?? 'NBL', workValue: 0, leaveValue: 0, holidayValue: 1 };
+  }
+  if (trimmed === '1/2BL') {
+    return { symbol: '1/2BL', sourceCode: cleanSource ?? '1/2 NBL', workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
   }
   if (trimmed === 'BT') {
     return { symbol: 'BT', sourceCode: cleanSource ?? 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
@@ -94,7 +102,7 @@ export function computeEmployeeTimesheetTotalsClient(
     paidLeaveDays += c.leaveValue;
     holidayDays += c.holidayValue;
     if (c.symbol === 'O') unpaidOffDays += 1;
-    else if (c.symbol === 'BL' || c.symbol === 'BT' || c.symbol === 'B') otherOffDays += 1;
+    else if (c.symbol === 'BT' || c.symbol === 'B') otherOffDays += 1;
   }
 
   workedDays = round1(workedDays);
@@ -140,9 +148,11 @@ export function getTimesheetCellTone(
   if (s === 'P') return 'bg-green-600 text-white font-bold';
   if (s === '1/2P') return 'bg-green-500 text-white font-bold';
   if (s === 'O' && (src === 'NT' || src === 'XNT')) return 'bg-green-600 text-white font-bold';
-  if (s === 'O' && (src === 'NBT' || src === 'XNBT')) return 'bg-amber-200 text-amber-950 font-semibold';
+  if (s === 'O' && (src === '1/2 NT' || src === '1/2NT')) return 'bg-green-500 text-white font-bold';
+  if (s === 'O' && (src === 'NBT' || src === 'XNBT' || src === '1/2 NBT' || src === '1/2NBT')) return 'bg-amber-200 text-amber-950 font-semibold';
   if (s === 'O') return 'bg-rose-200 text-rose-950 font-semibold';
-  if (s === 'L' || s === 'BL') return 'bg-sky-200 text-sky-950 font-bold';
+  if (s === 'L' || s === '1/2L' || s === 'BL' || s === '1/2BL') return 'bg-sky-200 text-sky-950 font-bold';
+  if (s === '1/2' && (src === '1/2 NKL' || src === '1/2NKL')) return 'bg-rose-200 text-rose-950 font-semibold';
   if (s === 'BT' || s === 'B') return 'bg-amber-200 text-amber-950 font-semibold';
   return isMismatchRow ? 'text-zinc-800' : 'bg-white text-zinc-800';
 }

@@ -97,17 +97,24 @@ test('Carry-over is strictly capped at 2 days and supports half-day 1/2P on 31/0
 test('classifyLeaveLedgerCode maps all standard off codes and Excel legacy codes accurately', () => {
   assert.deepEqual(classifyLeaveLedgerCode('NP'), { TN: 1 });
   assert.deepEqual(classifyLeaveLedgerCode('1/2P'), { TN: 0.5 });
+  assert.deepEqual(classifyLeaveLedgerCode('1/2 NP'), { TN: 0.5 });
+  assert.deepEqual(classifyLeaveLedgerCode('1/2NP'), { TN: 0.5 });
   assert.deepEqual(classifyLeaveLedgerCode('HC 1/2P'), { TN: 0.5 });
   assert.deepEqual(classifyLeaveLedgerCode('NT'), { NT: 1 });
+  assert.deepEqual(classifyLeaveLedgerCode('1/2 NT'), { NT: 0.5 });
   assert.deepEqual(classifyLeaveLedgerCode('NL'), { NL: 1 });
+  assert.deepEqual(classifyLeaveLedgerCode('1/2 NL'), { NL: 0.5 });
   assert.deepEqual(classifyLeaveLedgerCode('NBL'), { NBL: 1 });
+  assert.deepEqual(classifyLeaveLedgerCode('1/2 NBL'), { NBL: 0.5 });
   assert.deepEqual(classifyLeaveLedgerCode('NBT'), { NBT: 1 });
+  assert.deepEqual(classifyLeaveLedgerCode('1/2 NBT'), { NBT: 0.5 });
   assert.deepEqual(classifyLeaveLedgerCode('NBG'), { NBG: 1 });
   assert.deepEqual(classifyLeaveLedgerCode('NỐ'), { NO: 1 });
   assert.deepEqual(classifyLeaveLedgerCode('NCỐ'), { NCO: 1 });
   assert.deepEqual(classifyLeaveLedgerCode('NBH'), { NBH: 1 });
   assert.deepEqual(classifyLeaveLedgerCode('NTS'), { NTS: 1 });
   assert.deepEqual(classifyLeaveLedgerCode('NKL'), { NKL: 1 });
+  assert.deepEqual(classifyLeaveLedgerCode('1/2 NKL'), { NKL: 0.5 });
   assert.deepEqual(classifyLeaveLedgerCode('OL'), { NKL: 1 });
 });
 

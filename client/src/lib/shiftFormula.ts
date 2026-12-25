@@ -8,28 +8,40 @@ import type {
 
 export const STANDARD_OFF_CODES = [
   'NT',
+  '1/2 NT',
   'NBT',
+  '1/2 NBT',
   'NBG',
   'NP',
+  '1/2 NP',
   'NL',
+  '1/2 NL',
   'NBL',
+  '1/2 NBL',
   'NỐ',
   'NCỐ',
   'NKL',
+  '1/2 NKL',
   'NBH',
   'NTS',
 ] as const;
 
 export const OFF_CODE_LABELS: Record<string, string> = {
   NT: 'Nghỉ tuần',
+  '1/2 NT': 'Nửa ngày nghỉ tuần (0 công)',
   NBT: 'Nghỉ bù tuần',
+  '1/2 NBT': 'Nửa ngày nghỉ bù tuần (0 công)',
   NBG: 'Nghỉ bù giờ',
-  NP: 'Nghỉ phép',
-  NL: 'Nghỉ lễ',
-  NBL: 'Nghỉ bù lễ',
+  NP: 'Nghỉ phép (1 công)',
+  '1/2 NP': 'Nửa ngày nghỉ phép (1 công)',
+  NL: 'Nghỉ lễ (1 công)',
+  '1/2 NL': 'Nửa ngày nghỉ lễ (1 công)',
+  NBL: 'Nghỉ bù lễ (1 công)',
+  '1/2 NBL': 'Nửa ngày nghỉ bù lễ (1 công)',
   'NỐ': 'Nghỉ ốm',
   'NCỐ': 'Nghỉ con ốm',
   NKL: 'Nghỉ không lương',
+  '1/2 NKL': 'Nửa ngày nghỉ không lương (0.5 công)',
   NBH: 'Nghỉ bảo hiểm',
   NTS: 'Nghỉ thai sản',
 };
@@ -44,18 +56,30 @@ export function normalizeShiftCode(raw: string | null | undefined): string {
 }
 
 const OFF_SET = new Set([
-  // 11 ký hiệu nghỉ chuẩn
+  // 17 ký hiệu nghỉ chuẩn (cả dạng có dấu cách và viết liền cho 1/2 *)
   'NT',
+  '1/2 NT',
+  '1/2NT',
   'NBT',
+  '1/2 NBT',
+  '1/2NBT',
   'NBG',
   'NP',
+  '1/2 NP',
+  '1/2NP',
   'NL',
+  '1/2 NL',
+  '1/2NL',
   'NBL',
+  '1/2 NBL',
+  '1/2NBL',
   'NỐ',
   'NO',
   'NCỐ',
   'NCO',
   'NKL',
+  '1/2 NKL',
+  '1/2NKL',
   'NBH',
   'NTS',
   // Fallback tương thích mã cũ
@@ -71,8 +95,32 @@ const OFF_SET = new Set([
   'CD',
 ]);
 
+const OFF_DEFAULT_WORK_UNITS: Record<string, number> = {
+  NP: 1.0,
+  P: 1.0,
+  NL: 1.0,
+  L: 1.0,
+  NBL: 1.0,
+  BL: 1.0,
+  '1/2 NP': 1.0,
+  '1/2NP': 1.0,
+  '1/2 NL': 1.0,
+  '1/2NL': 1.0,
+  '1/2 NBL': 1.0,
+  '1/2NBL': 1.0,
+  '1/2 NKL': 0.5,
+  '1/2NKL': 0.5,
+};
+
+export function getWeeklyOffWeightClient(rawCode: string | null | undefined): number {
+  const upper = normalizeShiftCode(rawCode).toUpperCase();
+  if (upper === 'NT') return 1.0;
+  if (upper === '1/2 NT' || upper === '1/2NT') return 0.5;
+  return 0;
+}
+
 export function isWeeklyOffCodeClient(rawCode: string | null | undefined): boolean {
-  return normalizeShiftCode(rawCode).toUpperCase() === 'NT';
+  return getWeeklyOffWeightClient(rawCode) > 0;
 }
 
 export function isOffShiftCodeClient(rawCode: string | null | undefined): boolean {
@@ -85,7 +133,7 @@ export function isOffShiftCodeClient(rawCode: string | null | undefined): boolea
 export function requiresLeaveApprovalClient(rawCode: string | null | undefined): boolean {
   const upper = normalizeShiftCode(rawCode).toUpperCase();
   if (!upper) return false;
-  if (upper === 'NT') return false;
+  if (isWeeklyOffCodeClient(upper)) return false;
   return isOffShiftCodeClient(upper);
 }
 
@@ -105,9 +153,11 @@ export function evaluateShiftClient(params: {
   const normalizedCode = normalizeShiftCode(params.rawShiftCode);
   const upper = normalizedCode.toUpperCase();
 
-  const matched = params.shiftRules.find(
-    (r) => normalizeShiftCode(r.shiftCode).toUpperCase() === upper
-  );
+  const compactUpper = upper.replace(/\s+/g, '');
+  const matched = params.shiftRules.find((r) => {
+    const rUpper = normalizeShiftCode(r.shiftCode).toUpperCase();
+    return rUpper === upper || (rUpper.startsWith('1/2 ') && rUpper.replace(/\s+/g, '') === compactUpper);
+  });
 
   let isWorking = false;
   let workUnits = 0;
@@ -121,7 +171,9 @@ export function evaluateShiftClient(params: {
     hasDinner = matched.countsAsDinner;
   } else if (!normalizedCode || OFF_SET.has(upper) || /^NB[-\s]?\d+(\.\d+)?$/i.test(upper)) {
     isWorking = false;
-    workUnits = 0;
+    workUnits = OFF_DEFAULT_WORK_UNITS[upper] ?? 0;
+    hasLunch = false;
+    hasDinner = false;
   } else if (/^1\/2(HC|A|B)/i.test(upper)) {
     isWorking = true;
     workUnits = 0.5;
@@ -224,9 +276,25 @@ export function computeEmployeeWeeklyOffSummary(
     const upper = normalized.toUpperCase();
 
     if (!entry.isWorking) {
-      if (upper === '1/2P') {
+      const compact = upper.replace(/\s+/g, '');
+      if (upper === '1/2P' || compact === '1/2NP') {
         totalOffDays += 0.5;
         counts.set('NP', (counts.get('NP') ?? 0) + 0.5);
+      } else if (compact === '1/2NT') {
+        totalOffDays += 0.5;
+        counts.set('NT', (counts.get('NT') ?? 0) + 0.5);
+      } else if (compact === '1/2NBT') {
+        totalOffDays += 0.5;
+        counts.set('NBT', (counts.get('NBT') ?? 0) + 0.5);
+      } else if (compact === '1/2NL') {
+        totalOffDays += 0.5;
+        counts.set('NL', (counts.get('NL') ?? 0) + 0.5);
+      } else if (compact === '1/2NBL') {
+        totalOffDays += 0.5;
+        counts.set('NBL', (counts.get('NBL') ?? 0) + 0.5);
+      } else if (compact === '1/2NKL') {
+        totalOffDays += 0.5;
+        counts.set('NKL', (counts.get('NKL') ?? 0) + 0.5);
       } else {
         const displayCode =
           upper === 'NO' ? 'NỐ' : upper === 'NCO' ? 'NCỐ' : normalized;
@@ -340,17 +408,24 @@ export function getShiftCellTone(shiftCode: string): string {
   if (code === 'NT' || code === 'NP' || code === 'P') {
     return 'bg-green-600 text-white font-bold';
   }
-  if (code === '1/2P' || code.includes('1/2P')) {
+  if (
+    code === '1/2P' ||
+    code === '1/2 NP' ||
+    code === '1/2NP' ||
+    code === '1/2 NT' ||
+    code === '1/2NT' ||
+    code.includes('1/2P')
+  ) {
     return 'bg-green-500 text-white font-bold';
   }
-  if (['NL', 'NBL', 'L', 'BL'].includes(code)) {
+  if (['NL', '1/2 NL', '1/2NL', 'NBL', '1/2 NBL', '1/2NBL', 'L', 'BL'].includes(code)) {
     return 'bg-sky-200 text-sky-950 font-semibold';
   }
-  if (['NBT', 'NBG', 'NB'].includes(code) || /^NB[-\s]?\d/i.test(code)) {
+  if (['NBT', '1/2 NBT', '1/2NBT', 'NBG', 'NB'].includes(code) || /^NB[-\s]?\d/i.test(code)) {
     return 'bg-amber-200 text-amber-950 font-semibold';
   }
   if (
-    ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS', 'CĐ', 'CD'].includes(code)
+    ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', '1/2 NKL', '1/2NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS', 'CĐ', 'CD'].includes(code)
   ) {
     return 'bg-rose-200 text-rose-950 font-semibold';
   }
@@ -367,15 +442,21 @@ export const COMPANY_SHIFT_LEGEND = [
   { code: 'G / G3..G5', toneCode: 'G', desc: 'Ca gãy' },
   { code: '1/2HC / 1/2A', toneCode: '1/2HC', desc: 'Đi làm nửa ca (0.5 công)' },
   { code: 'CT', toneCode: 'CT', desc: 'Đi công tác' },
-  { code: 'NT', toneCode: 'NT', desc: 'Nghỉ tuần (xanh lá đậm)' },
-  { code: 'NBT', toneCode: 'NBT', desc: 'Nghỉ bù tuần' },
-  { code: 'NBG', toneCode: 'NBG', desc: 'Nghỉ bù giờ' },
-  { code: 'NP', toneCode: 'NP', desc: 'Nghỉ phép (xanh lá đậm)' },
-  { code: 'NL', toneCode: 'NL', desc: 'Nghỉ lễ' },
-  { code: 'NBL', toneCode: 'NBL', desc: 'Nghỉ bù lễ' },
-  { code: 'NỐ', toneCode: 'NỐ', desc: 'Nghỉ ốm' },
-  { code: 'NCỐ', toneCode: 'NCỐ', desc: 'Nghỉ con ốm' },
-  { code: 'NKL', toneCode: 'NKL', desc: 'Nghỉ không lương' },
-  { code: 'NBH', toneCode: 'NBH', desc: 'Nghỉ bảo hiểm' },
-  { code: 'NTS', toneCode: 'NTS', desc: 'Nghỉ thai sản' },
+  { code: 'NT', toneCode: 'NT', desc: 'Nghỉ tuần (0 công, xanh lá đậm)' },
+  { code: '1/2 NT', toneCode: '1/2 NT', desc: 'Nửa ngày nghỉ tuần (0 công)' },
+  { code: 'NBT', toneCode: 'NBT', desc: 'Nghỉ bù tuần (0 công)' },
+  { code: '1/2 NBT', toneCode: '1/2 NBT', desc: 'Nửa ngày nghỉ bù tuần (0 công)' },
+  { code: 'NBG', toneCode: 'NBG', desc: 'Nghỉ bù giờ (0 công)' },
+  { code: 'NP', toneCode: 'NP', desc: 'Nghỉ phép (1 công, xanh lá đậm)' },
+  { code: '1/2 NP', toneCode: '1/2 NP', desc: 'Nửa ngày nghỉ phép (1 công)' },
+  { code: 'NL', toneCode: 'NL', desc: 'Nghỉ lễ (1 công)' },
+  { code: '1/2 NL', toneCode: '1/2 NL', desc: 'Nửa ngày nghỉ lễ (1 công)' },
+  { code: 'NBL', toneCode: 'NBL', desc: 'Nghỉ bù lễ (1 công)' },
+  { code: '1/2 NBL', toneCode: '1/2 NBL', desc: 'Nửa ngày nghỉ bù lễ (1 công)' },
+  { code: 'NỐ', toneCode: 'NỐ', desc: 'Nghỉ ốm (0 công)' },
+  { code: 'NCỐ', toneCode: 'NCỐ', desc: 'Nghỉ con ốm (0 công)' },
+  { code: 'NKL', toneCode: 'NKL', desc: 'Nghỉ không lương (0 công)' },
+  { code: '1/2 NKL', toneCode: '1/2 NKL', desc: 'Nửa ngày nghỉ không lương (0.5 công)' },
+  { code: 'NBH', toneCode: 'NBH', desc: 'Nghỉ bảo hiểm (0 công)' },
+  { code: 'NTS', toneCode: 'NTS', desc: 'Nghỉ thai sản (0 công)' },
 ];

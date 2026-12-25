@@ -39,6 +39,7 @@ import {
   computeEmployeeWeeklyOffSummary,
   evaluateShiftClient,
   getShiftCellTone,
+  getWeeklyOffWeightClient,
   isWeeklyOffCodeClient,
   OFF_CODE_LABELS,
   requiresLeaveApprovalClient,
@@ -1317,14 +1318,22 @@ export function SchedulesPage() {
                       payload.cellNote !== undefined;
 
                     if (!isNoteOnlySameShift) {
-                      // Luật 1: Tối đa 1 ngày Nghỉ tuần (NT) mỗi tuần
-                      if (emp && isWeeklyOffCodeClient(trimmed)) {
-                        const otherNtDate = Object.entries(emp.days).find(
-                          ([dt, entry]) => dt !== workDate && isWeeklyOffCodeClient(entry.shiftCode)
-                        );
-                        if (otherNtDate) {
+                      // Luật 1: Tối đa 1.0 ngày Nghỉ tuần (NT = 1, 1/2 NT = 0.5) mỗi tuần
+                      const incomingNtWeight = getWeeklyOffWeightClient(trimmed);
+                      if (emp && incomingNtWeight > 0) {
+                        let existingNtWeight = 0;
+                        let firstNtDate: string | null = null;
+                        for (const [dt, entry] of Object.entries(emp.days)) {
+                          if (dt === workDate) continue;
+                          const w = getWeeklyOffWeightClient(entry.shiftCode);
+                          if (w > 0) {
+                            existingNtWeight += w;
+                            if (!firstNtDate) firstNtDate = dt;
+                          }
+                        }
+                        if (existingNtWeight + incomingNtWeight > 1.0) {
                           toast.error(
-                            `Mỗi tuần chỉ được tối đa 1 ngày Nghỉ tuần (NT). ${emp.fullName} đã có NT vào ngày ${otherNtDate[0]}.`
+                            `Mỗi tuần chỉ được tối đa 1 ngày Nghỉ tuần (NT = 1, 1/2 NT = 0.5). ${emp.fullName} đã có nghỉ tuần vào ngày ${firstNtDate}.`
                           );
                           return;
                         }

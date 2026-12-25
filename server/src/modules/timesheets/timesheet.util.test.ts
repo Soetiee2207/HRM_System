@@ -116,3 +116,48 @@ test('Caddie XNT, NT, NBT, and XNBT always map to O while non-caddie NBT stays B
   });
   assert.equal(normalXnt.symbol, 'O');
 });
+
+test('Half-day off codes and NBL map to exact paid/unpaid timesheet values', () => {
+  const nbl = mapScheduleToTimesheetCell({ shiftCode: 'NBL', isWorking: false, workUnits: 1 });
+  assert.equal(nbl.symbol, 'BL');
+  assert.equal(nbl.holidayValue, 1);
+
+  const halfNp = mapScheduleToTimesheetCell({ shiftCode: '1/2 NP', isWorking: false, workUnits: 1 });
+  assert.equal(halfNp.symbol, '1/2P');
+  assert.equal(halfNp.workValue, 0.5);
+  assert.equal(halfNp.leaveValue, 0.5);
+
+  const halfNl = mapScheduleToTimesheetCell({ shiftCode: '1/2 NL', isWorking: false, workUnits: 1 });
+  assert.equal(halfNl.symbol, '1/2L');
+  assert.equal(halfNl.workValue, 0.5);
+  assert.equal(halfNl.holidayValue, 0.5);
+
+  const halfNbl = mapScheduleToTimesheetCell({ shiftCode: '1/2 NBL', isWorking: false, workUnits: 1 });
+  assert.equal(halfNbl.symbol, '1/2BL');
+  assert.equal(halfNbl.workValue, 0.5);
+  assert.equal(halfNbl.holidayValue, 0.5);
+
+  const halfNkl = mapScheduleToTimesheetCell({ shiftCode: '1/2 NKL', isWorking: false, workUnits: 0.5 });
+  assert.equal(halfNkl.symbol, '1/2');
+  assert.equal(halfNkl.workValue, 0.5);
+
+  const halfNt = mapScheduleToTimesheetCell({ shiftCode: '1/2 NT', isWorking: false, workUnits: 0 });
+  assert.equal(halfNt.symbol, 'O');
+  assert.equal(halfNt.workValue, 0);
+
+  const halfNbt = mapScheduleToTimesheetCell({ shiftCode: '1/2 NBT', isWorking: false, workUnits: 0 });
+  assert.equal(halfNbt.symbol, 'BT');
+  assert.equal(halfNbt.workValue, 0);
+
+  const halfNbtCaddie = mapScheduleToTimesheetCell({
+    shiftCode: '1/2 NBT',
+    isWorking: false,
+    workUnits: 0,
+    isCaddie: true,
+  });
+  assert.equal(halfNbtCaddie.symbol, 'O');
+
+  const totals = computeEmployeeTimesheetTotals([nbl, halfNp, halfNl, halfNbl, halfNkl, halfNt, halfNbt], 4.5);
+  assert.equal(totals.actualWorkDays, 4.5);
+  assert.equal(totals.mismatchStatus, 'MATCH');
+});

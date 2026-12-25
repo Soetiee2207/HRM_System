@@ -62,24 +62,49 @@ test('Department-specific meal formulas match real Dam Vac Golf rules', () => {
   assert.equal(hcnsTbp.isWorking, true);
   assert.equal(hcnsTbp.hasLunch, false);
 
-  // Off codes (11 standard + legacy fallback)
+  // Off codes (17 standard + legacy fallback)
   for (const code of [...STANDARD_OFF_CODES, 'P', 'BL', 'OL', 'NB-6']) {
     const res = evaluateShift({ departmentCode: 'BP.Bảo dưỡng', rawShiftCode: code });
     assert.equal(res.isWorking, false, `Expected ${code} not working`);
     assert.equal(res.hasLunch, false, `Expected ${code} no lunch`);
     assert.equal(res.hasDinner, false, `Expected ${code} no dinner`);
   }
+
+  // Exact workUnits for paid & half-day leave codes across ALL departments
+  for (const deptCode of ['BP.HCNS', 'BP.Bảo dưỡng', 'BP.FO', 'BP.Caddie', 'BP.TCKT']) {
+    for (const fullOne of ['NP', 'NL', 'NBL', '1/2 NP', '1/2NP', '1/2 NL', '1/2NL', '1/2 NBL', '1/2NBL']) {
+      const ev = evaluateShift({ departmentCode: deptCode, rawShiftCode: fullOne });
+      assert.equal(ev.isWorking, false, `${deptCode} ${fullOne} should stay in off group`);
+      assert.equal(ev.workUnits, 1.0, `${deptCode} ${fullOne} should earn 1.0 work unit`);
+      assert.equal(ev.hasLunch, false, `${deptCode} ${fullOne} must have no lunch`);
+      assert.equal(ev.hasDinner, false, `${deptCode} ${fullOne} must have no dinner`);
+    }
+    for (const halfCode of ['1/2 NKL', '1/2NKL']) {
+      const ev = evaluateShift({ departmentCode: deptCode, rawShiftCode: halfCode });
+      assert.equal(ev.isWorking, false);
+      assert.equal(ev.workUnits, 0.5);
+      assert.equal(ev.hasLunch, false);
+      assert.equal(ev.hasDinner, false);
+    }
+    for (const zeroCode of ['1/2 NT', '1/2NT', '1/2 NBT', '1/2NBT']) {
+      const ev = evaluateShift({ departmentCode: deptCode, rawShiftCode: zeroCode });
+      assert.equal(ev.isWorking, false);
+      assert.equal(ev.workUnits, 0);
+      assert.equal(ev.hasLunch, false);
+      assert.equal(ev.hasDinner, false);
+    }
+  }
 });
 
-test('All 11 departments expose exactly 11 standard off codes and night shift C', () => {
-  assert.equal(STANDARD_OFF_CODES.length, 11);
+test('All 11 departments expose exactly 17 standard off codes and night shift C', () => {
+  assert.equal(STANDARD_OFF_CODES.length, 17);
 
   for (const dept of DEFAULT_DEPARTMENTS) {
     const offCodes = dept.rules.filter((r) => !r.countsAsWork).map((r) => r.shiftCode);
     assert.deepEqual(
       offCodes,
       [...STANDARD_OFF_CODES],
-      `Expected ${dept.code} to contain exact 11 standard off codes`
+      `Expected ${dept.code} to contain exact 17 standard off codes`
     );
 
     const nightRule = dept.rules.find((r) => r.shiftCode === 'C');
@@ -116,7 +141,7 @@ test('mapLegacyOffCode converts old off codes accurately and preserves work shif
   assert.equal(mapLegacyOffCode('1/2P'), '1/2P');
 });
 
-test('Customer weekly example: 5 HC + 1 NT + 1 NP equals 5.0 work units and 2 off days (1 NT, 1 NP)', () => {
+test('Customer weekly example: 5 HC + 1 NT + 1 NP equals 6.0 work units (NP=1.0) and 2 off days (1 NT, 1 NP)', () => {
   const weekCodes = ['HC', 'HC', 'HC', 'HC', 'HC', 'NT', 'NP'];
   let workUnits = 0;
   let offDays = 0;
@@ -131,7 +156,7 @@ test('Customer weekly example: 5 HC + 1 NT + 1 NP equals 5.0 work units and 2 of
     }
   }
 
-  assert.equal(workUnits, 5.0);
+  assert.equal(workUnits, 6.0);
   assert.equal(offDays, 2);
   assert.equal(offBreakdown.get('NT'), 1);
   assert.equal(offBreakdown.get('NP'), 1);

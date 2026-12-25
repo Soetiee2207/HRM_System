@@ -15,11 +15,17 @@ test('getScheduleExcelCellStyle matches web palette for work shifts, NT/NP, and 
   assert.equal(getScheduleExcelCellStyle('XNT').fillArgb, EXCEL_COLOR_PALETTE.green600);
   assert.equal(getScheduleExcelCellStyle('NP').fillArgb, EXCEL_COLOR_PALETTE.green600);
   assert.equal(getScheduleExcelCellStyle('1/2P').fillArgb, EXCEL_COLOR_PALETTE.green500);
+  assert.equal(getScheduleExcelCellStyle('1/2 NP').fillArgb, EXCEL_COLOR_PALETTE.green500);
+  assert.equal(getScheduleExcelCellStyle('1/2 NT').fillArgb, EXCEL_COLOR_PALETTE.green500);
   assert.equal(getScheduleExcelCellStyle('NL').fillArgb, EXCEL_COLOR_PALETTE.sky200);
+  assert.equal(getScheduleExcelCellStyle('1/2 NL').fillArgb, EXCEL_COLOR_PALETTE.sky200);
+  assert.equal(getScheduleExcelCellStyle('1/2 NBL').fillArgb, EXCEL_COLOR_PALETTE.sky200);
   assert.equal(getScheduleExcelCellStyle('NBT').fillArgb, EXCEL_COLOR_PALETTE.amber200);
+  assert.equal(getScheduleExcelCellStyle('1/2 NBT').fillArgb, EXCEL_COLOR_PALETTE.amber200);
   assert.equal(getScheduleExcelCellStyle('NBG').fillArgb, EXCEL_COLOR_PALETTE.amber200);
   assert.equal(getScheduleExcelCellStyle('NỐ').fillArgb, EXCEL_COLOR_PALETTE.rose200);
   assert.equal(getScheduleExcelCellStyle('NKL').fillArgb, EXCEL_COLOR_PALETTE.rose200);
+  assert.equal(getScheduleExcelCellStyle('1/2 NKL').fillArgb, EXCEL_COLOR_PALETTE.rose200);
 });
 
 test('getTimesheetExcelCellStyle preserves leave colors even on mismatch rows', () => {

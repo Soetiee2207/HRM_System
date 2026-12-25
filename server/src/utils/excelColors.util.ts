@@ -77,21 +77,31 @@ export function getScheduleExcelCellStyle(
       bold: true,
     };
   }
-  if (code === '1/2P' || code === 'P1/2' || code.includes('1/2P') || code.includes('0.5P') || code.includes('0,5P')) {
+  if (
+    code === '1/2P' ||
+    code === 'P1/2' ||
+    code === '1/2 NP' ||
+    code === '1/2NP' ||
+    code === '1/2 NT' ||
+    code === '1/2NT' ||
+    code.includes('1/2P') ||
+    code.includes('0.5P') ||
+    code.includes('0,5P')
+  ) {
     return {
       fillArgb: EXCEL_COLOR_PALETTE.green500,
       fontArgb: EXCEL_COLOR_PALETTE.white,
       bold: true,
     };
   }
-  if (['NL', 'NBL', 'L', 'BL'].includes(code)) {
+  if (['NL', '1/2 NL', '1/2NL', 'NBL', '1/2 NBL', '1/2NBL', 'L', 'BL'].includes(code)) {
     return {
       fillArgb: EXCEL_COLOR_PALETTE.sky200,
       fontArgb: EXCEL_COLOR_PALETTE.sky950,
       bold: true,
     };
   }
-  if (['NBT', 'XNBT', 'NBG', 'NB', 'BT', 'B'].includes(code) || /^NB[-\s]?\d/i.test(code)) {
+  if (['NBT', 'XNBT', '1/2 NBT', '1/2NBT', 'NBG', 'NB', 'BT', 'B'].includes(code) || /^NB[-\s]?\d/i.test(code)) {
     return {
       fillArgb: EXCEL_COLOR_PALETTE.amber200,
       fontArgb: EXCEL_COLOR_PALETTE.amber950,
@@ -99,7 +109,7 @@ export function getScheduleExcelCellStyle(
     };
   }
   if (
-    ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS', 'CĐ', 'CD'].includes(code)
+    ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', '1/2 NKL', '1/2NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS', 'CĐ', 'CD'].includes(code)
   ) {
     return {
       fillArgb: EXCEL_COLOR_PALETTE.rose200,
@@ -149,7 +159,14 @@ export function getTimesheetExcelCellStyle(
       bold: true,
     };
   }
-  if (s === 'O' && (src === 'NBT' || src === 'XNBT')) {
+  if (s === 'O' && (src === '1/2 NT' || src === '1/2NT')) {
+    return {
+      fillArgb: EXCEL_COLOR_PALETTE.green500,
+      fontArgb: EXCEL_COLOR_PALETTE.white,
+      bold: true,
+    };
+  }
+  if (s === 'O' && (src === 'NBT' || src === 'XNBT' || src === '1/2 NBT' || src === '1/2NBT')) {
     return {
       fillArgb: EXCEL_COLOR_PALETTE.amber200,
       fontArgb: EXCEL_COLOR_PALETTE.amber950,
@@ -163,10 +180,17 @@ export function getTimesheetExcelCellStyle(
       bold: true,
     };
   }
-  if (s === 'L' || s === 'BL') {
+  if (s === 'L' || s === '1/2L' || s === 'BL' || s === '1/2BL') {
     return {
       fillArgb: EXCEL_COLOR_PALETTE.sky200,
       fontArgb: EXCEL_COLOR_PALETTE.sky950,
+      bold: true,
+    };
+  }
+  if (s === '1/2' && (src === '1/2 NKL' || src === '1/2NKL')) {
+    return {
+      fillArgb: EXCEL_COLOR_PALETTE.rose200,
+      fontArgb: EXCEL_COLOR_PALETTE.rose950,
       bold: true,
     };
   }

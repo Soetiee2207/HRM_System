@@ -29,17 +29,23 @@ function classifyOffMetrics(rawCode: string) {
   let holiday = 0;
 
   if (code === 'NP' || code === 'P') annualLeave = 1;
-  else if (code === '1/2P' || code.includes('1/2P')) annualLeave = 0.5;
-  else if (
+  else if (code === '1/2P' || code.includes('1/2P') || code === '1/2 NP' || code === '1/2NP') {
+    annualLeave = 0.5;
+  } else if (code === '1/2 NBT' || code === '1/2NBT' || code === '1/2 NBL' || code === '1/2NBL') {
+    compOff = 0.5;
+  } else if (
     ['NBT', 'NBG', 'NBL', 'NB', 'BL'].includes(code) ||
     /^NB[-\s]?\d+(\.\d+)?$/i.test(code)
   ) {
     compOff = 1;
   } else if (code === 'NKL' || code === 'OL') unpaidLeave = 1;
+  else if (code === '1/2 NKL' || code === '1/2NKL') unpaidLeave = 0.5;
   else if (['NỐ', 'NO', 'NCỐ', 'NCO', 'NBH', 'NTS', 'BH', 'TS', 'CĐ', 'CD'].includes(code)) {
     sickLeave = 1;
   } else if (code === 'NT') weeklyOff = 1;
+  else if (code === '1/2 NT' || code === '1/2NT') weeklyOff = 0.5;
   else if (code === 'NL' || code === 'L') holiday = 1;
+  else if (code === '1/2 NL' || code === '1/2NL') holiday = 0.5;
 
   return { annualLeave, compOff, unpaidLeave, sickLeave, weeklyOff, holiday };
 }

@@ -104,17 +104,24 @@ export function classifyLeaveLedgerCode(rawCode: string): Partial<MonthlyOffCoun
   if (!code) return {};
 
   if (code === 'NP' || code === 'P') return { TN: 1 };
-  if (code === '1/2P' || code.includes('1/2P')) return { TN: 0.5 };
+  if (code === '1/2P' || code.includes('1/2P') || code === '1/2 NP' || code === '1/2NP') {
+    return { TN: 0.5 };
+  }
   if (code === 'NL' || code === 'L') return { NL: 1 };
+  if (code === '1/2 NL' || code === '1/2NL') return { NL: 0.5 };
   if (code === 'NBL' || code === 'BL') return { NBL: 1 };
+  if (code === '1/2 NBL' || code === '1/2NBL') return { NBL: 0.5 };
   if (code === 'NT') return { NT: 1 };
+  if (code === '1/2 NT' || code === '1/2NT') return { NT: 0.5 };
   if (code === 'NBT') return { NBT: 1 };
+  if (code === '1/2 NBT' || code === '1/2NBT') return { NBT: 0.5 };
   if (code === 'NBG' || code === 'NB' || /^NB[-\s]?\d+(\.\d+)?$/i.test(code)) return { NBG: 1 };
   if (code === 'NỐ' || code === 'NO' || code === 'Ố') return { NO: 1 };
   if (code === 'NCỐ' || code === 'NCO' || code === 'CỐ') return { NCO: 1 };
   if (code === 'NBH' || code === 'BH') return { NBH: 1 };
   if (code === 'NTS' || code === 'TS') return { NTS: 1 };
   if (code === 'NKL' || code === 'OL') return { NKL: 1 };
+  if (code === '1/2 NKL' || code === '1/2NKL') return { NKL: 0.5 };
 
   return {};
 }

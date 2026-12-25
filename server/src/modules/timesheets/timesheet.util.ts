@@ -67,7 +67,7 @@ const UNPAID_O_CODES = new Set([
   '0',
 ]);
 
-const CADDIE_O_CODES = new Set(['NT', 'XNT', 'NBT', 'XNBT']);
+const CADDIE_O_CODES = new Set(['NT', 'XNT', '1/2 NT', '1/2NT', 'NBT', 'XNBT', '1/2 NBT', '1/2NBT']);
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
@@ -139,12 +139,69 @@ export function mapScheduleToTimesheetCell(schedule: {
     return { symbol: 'O', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
   }
 
-  if (upper === '1/2P' || upper === 'P1/2' || upper.includes('1/2P') || upper.includes('P1/2')) {
+  if (
+    upper === '1/2P' ||
+    upper === 'P1/2' ||
+    upper === '1/2 NP' ||
+    upper === '1/2NP' ||
+    upper.includes('1/2P') ||
+    upper.includes('P1/2')
+  ) {
     return {
       symbol: '1/2P',
       sourceCode: raw,
       workValue: 0.5,
       leaveValue: 0.5,
+      holidayValue: 0,
+    };
+  }
+
+  if (upper === '1/2 NL' || upper === '1/2NL') {
+    return {
+      symbol: '1/2L',
+      sourceCode: raw,
+      workValue: 0.5,
+      leaveValue: 0,
+      holidayValue: 0.5,
+    };
+  }
+
+  if (upper === '1/2 NBL' || upper === '1/2NBL') {
+    return {
+      symbol: '1/2BL',
+      sourceCode: raw,
+      workValue: 0.5,
+      leaveValue: 0,
+      holidayValue: 0.5,
+    };
+  }
+
+  if (upper === '1/2 NKL' || upper === '1/2NKL') {
+    return {
+      symbol: '1/2',
+      sourceCode: raw,
+      workValue: 0.5,
+      leaveValue: 0,
+      holidayValue: 0,
+    };
+  }
+
+  if (upper === '1/2 NT' || upper === '1/2NT') {
+    return {
+      symbol: 'O',
+      sourceCode: raw,
+      workValue: 0,
+      leaveValue: 0,
+      holidayValue: 0,
+    };
+  }
+
+  if (upper === '1/2 NBT' || upper === '1/2NBT') {
+    return {
+      symbol: schedule.isCaddie ? 'O' : 'BT',
+      sourceCode: raw,
+      workValue: 0,
+      leaveValue: 0,
       holidayValue: 0,
     };
   }
@@ -166,7 +223,7 @@ export function mapScheduleToTimesheetCell(schedule: {
   }
 
   if (upper === 'NBL' || upper === 'BL') {
-    return { symbol: 'BL', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'BL', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 1.0 };
   }
 
   if (upper === 'NBT' || upper === 'BT') {
@@ -213,8 +270,14 @@ export function evaluateManualTimesheetSymbol(
   if (trimmed === 'L') {
     return { symbol: 'L', sourceCode: cleanSource ?? 'NL', workValue: 0, leaveValue: 0, holidayValue: 1.0 };
   }
+  if (trimmed === '1/2L') {
+    return { symbol: '1/2L', sourceCode: cleanSource ?? '1/2 NL', workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
+  }
   if (trimmed === 'BL') {
-    return { symbol: 'BL', sourceCode: cleanSource ?? 'NBL', workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'BL', sourceCode: cleanSource ?? 'NBL', workValue: 0, leaveValue: 0, holidayValue: 1.0 };
+  }
+  if (trimmed === '1/2BL') {
+    return { symbol: '1/2BL', sourceCode: cleanSource ?? '1/2 NBL', workValue: 0.5, leaveValue: 0, holidayValue: 0.5 };
   }
   if (trimmed === 'BT') {
     return { symbol: 'BT', sourceCode: cleanSource ?? 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
@@ -224,7 +287,7 @@ export function evaluateManualTimesheetSymbol(
   }
 
   throw new Error(
-    `Ký hiệu chấm công "${rawSymbol}" không hợp lệ. Chỉ chấp nhận: +, 1/2, P, 1/2P, O, L, BL, BT, B.`
+    `Ký hiệu chấm công "${rawSymbol}" không hợp lệ. Chỉ chấp nhận: +, 1/2, P, 1/2P, O, L, 1/2L, BL, 1/2BL, BT, B.`
   );
 }
 
@@ -249,7 +312,7 @@ export function computeEmployeeTimesheetTotals(
     holidayDays += c.holidayValue;
     if (c.symbol === 'O') {
       unpaidOffDays += 1;
-    } else if (c.symbol === 'BL' || c.symbol === 'BT' || c.symbol === 'B') {
+    } else if (c.symbol === 'BT' || c.symbol === 'B') {
       otherOffDays += 1;
     }
   }

@@ -909,9 +909,13 @@ router.get(
       if (code === 'NP' || code === 'P' || code === 'P1') return 1;
       if (
         code === '1/2P' ||
+        code === '1/2 NP' ||
+        code === '1/2NP' ||
         code === '0.5P' ||
         code === '0,5P' ||
         code.includes('1/2P') ||
+        code.includes('1/2 NP') ||
+        code.includes('1/2NP') ||
         code.includes('NỬA PHÉP')
       ) {
         return 0.5;

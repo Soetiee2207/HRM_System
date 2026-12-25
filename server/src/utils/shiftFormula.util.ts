@@ -41,34 +41,52 @@ export function normalizeShiftCode(raw: string | null | undefined): string {
 
 export const STANDARD_OFF_CODES = [
   'NT',
+  '1/2 NT',
   'NBT',
+  '1/2 NBT',
   'NBG',
   'NP',
+  '1/2 NP',
   'NL',
+  '1/2 NL',
   'NBL',
+  '1/2 NBL',
   'NỐ',
   'NCỐ',
   'NKL',
+  '1/2 NKL',
   'NBH',
   'NTS',
 ] as const;
 
 const LEGACY_OFF_MAP: Record<string, string> = {
-  // 11 mã chuẩn mới (bao gồm biến thể chữ hoa/không dấu gõ nhầm)
+  // 17 mã chuẩn (bao gồm biến thể chữ hoa/không dấu/không dấu cách gõ nhầm)
   NT: 'NT',
+  '1/2 NT': '1/2 NT',
+  '1/2NT': '1/2 NT',
   NBT: 'NBT',
+  '1/2 NBT': '1/2 NBT',
+  '1/2NBT': '1/2 NBT',
   NBG: 'NBG',
   NP: 'NP',
+  '1/2 NP': '1/2 NP',
+  '1/2NP': '1/2 NP',
   NL: 'NL',
+  '1/2 NL': '1/2 NL',
+  '1/2NL': '1/2 NL',
   NBL: 'NBL',
+  '1/2 NBL': '1/2 NBL',
+  '1/2NBL': '1/2 NBL',
   'NỐ': 'NỐ',
   NO: 'NỐ',
   'NCỐ': 'NCỐ',
   NCO: 'NCỐ',
   NKL: 'NKL',
+  '1/2 NKL': '1/2 NKL',
+  '1/2NKL': '1/2 NKL',
   NBH: 'NBH',
   NTS: 'NTS',
-  // Quy đổi từ mã cũ sang bộ 11 mã chuẩn mới
+  // Quy đổi từ mã cũ sang bộ mã chuẩn mới
   BL: 'NBL',
   OL: 'NKL',
   L: 'NL',
@@ -95,8 +113,15 @@ export function mapLegacyOffCode(rawCode: string | null | undefined): string {
   return normalized;
 }
 
+export function getWeeklyOffWeight(rawCode: string | null | undefined): number {
+  const upper = normalizeShiftCode(rawCode).toUpperCase();
+  if (upper === 'NT') return 1.0;
+  if (upper === '1/2 NT' || upper === '1/2NT') return 0.5;
+  return 0;
+}
+
 export function isWeeklyOffCode(rawCode: string | null | undefined): boolean {
-  return normalizeShiftCode(rawCode).toUpperCase() === 'NT';
+  return getWeeklyOffWeight(rawCode) > 0;
 }
 
 export function isOffShiftCode(rawCode: string | null | undefined): boolean {
@@ -111,23 +136,35 @@ export function isOffShiftCode(rawCode: string | null | undefined): boolean {
 export function requiresLeaveApprovalCode(rawCode: string | null | undefined): boolean {
   const upper = normalizeShiftCode(rawCode).toUpperCase();
   if (!upper) return false;
-  if (upper === 'NT') return false;
+  if (isWeeklyOffCode(upper)) return false;
   return isOffShiftCode(upper);
 }
 
 const OFF_CODE_CATEGORIES: Record<string, ShiftCategory> = {
-  // Bộ 11 ký hiệu nghỉ chuẩn
+  // Bộ 17 ký hiệu nghỉ chuẩn (cả dạng có dấu cách và viết liền cho 1/2 *)
   NT: 'WEEKLY_OFF',
+  '1/2 NT': 'WEEKLY_OFF',
+  '1/2NT': 'WEEKLY_OFF',
   NBT: 'COMP_OFF',
+  '1/2 NBT': 'COMP_OFF',
+  '1/2NBT': 'COMP_OFF',
   NBG: 'COMP_OFF',
   NP: 'ANNUAL_LEAVE',
+  '1/2 NP': 'ANNUAL_LEAVE',
+  '1/2NP': 'ANNUAL_LEAVE',
   NL: 'HOLIDAY',
+  '1/2 NL': 'HOLIDAY',
+  '1/2NL': 'HOLIDAY',
   NBL: 'COMP_OFF',
+  '1/2 NBL': 'COMP_OFF',
+  '1/2NBL': 'COMP_OFF',
   'NỐ': 'SICK_LEAVE',
   NO: 'SICK_LEAVE',
   'NCỐ': 'SICK_LEAVE',
   NCO: 'SICK_LEAVE',
   NKL: 'UNPAID_LEAVE',
+  '1/2 NKL': 'UNPAID_LEAVE',
+  '1/2NKL': 'UNPAID_LEAVE',
   NBH: 'SICK_LEAVE',
   NTS: 'SICK_LEAVE',
   // Tương thích mã cũ (Admin nhập tay hoặc dữ liệu trước migration)
@@ -143,16 +180,39 @@ const OFF_CODE_CATEGORIES: Record<string, ShiftCategory> = {
   CD: 'SICK_LEAVE',
 };
 
+const OFF_DEFAULT_WORK_UNITS: Record<string, number> = {
+  NP: 1.0,
+  P: 1.0,
+  NL: 1.0,
+  L: 1.0,
+  NBL: 1.0,
+  BL: 1.0,
+  '1/2 NP': 1.0,
+  '1/2NP': 1.0,
+  '1/2 NL': 1.0,
+  '1/2NL': 1.0,
+  '1/2 NBL': 1.0,
+  '1/2NBL': 1.0,
+  '1/2 NKL': 0.5,
+  '1/2NKL': 0.5,
+};
+
 const COMMON_OFF_RULES: ShiftRuleInput[] = [
   { shiftCode: 'NT', category: 'WEEKLY_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ tuần' },
+  { shiftCode: '1/2 NT', category: 'WEEKLY_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nửa ngày nghỉ tuần (0 công)' },
   { shiftCode: 'NBT', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù tuần' },
+  { shiftCode: '1/2 NBT', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nửa ngày nghỉ bù tuần (0 công)' },
   { shiftCode: 'NBG', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù giờ' },
-  { shiftCode: 'NP', category: 'ANNUAL_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ phép' },
-  { shiftCode: 'NL', category: 'HOLIDAY', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ lễ' },
-  { shiftCode: 'NBL', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù lễ' },
+  { shiftCode: 'NP', category: 'ANNUAL_LEAVE', countsAsWork: false, workDaysWeight: 1.0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ phép (1 công)' },
+  { shiftCode: '1/2 NP', category: 'ANNUAL_LEAVE', countsAsWork: false, workDaysWeight: 1.0, countsAsLunch: false, countsAsDinner: false, description: 'Nửa ngày nghỉ phép (1 công)' },
+  { shiftCode: 'NL', category: 'HOLIDAY', countsAsWork: false, workDaysWeight: 1.0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ lễ (1 công)' },
+  { shiftCode: '1/2 NL', category: 'HOLIDAY', countsAsWork: false, workDaysWeight: 1.0, countsAsLunch: false, countsAsDinner: false, description: 'Nửa ngày nghỉ lễ (1 công)' },
+  { shiftCode: 'NBL', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 1.0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bù lễ (1 công)' },
+  { shiftCode: '1/2 NBL', category: 'COMP_OFF', countsAsWork: false, workDaysWeight: 1.0, countsAsLunch: false, countsAsDinner: false, description: 'Nửa ngày nghỉ bù lễ (1 công)' },
   { shiftCode: 'NỐ', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ ốm' },
   { shiftCode: 'NCỐ', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ con ốm' },
   { shiftCode: 'NKL', category: 'UNPAID_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ không lương' },
+  { shiftCode: '1/2 NKL', category: 'UNPAID_LEAVE', countsAsWork: false, workDaysWeight: 0.5, countsAsLunch: false, countsAsDinner: false, description: 'Nửa ngày nghỉ không lương (0.5 công)' },
   { shiftCode: 'NBH', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ bảo hiểm' },
   { shiftCode: 'NTS', category: 'SICK_LEAVE', countsAsWork: false, workDaysWeight: 0, countsAsLunch: false, countsAsDinner: false, description: 'Nghỉ thai sản' },
   { shiftCode: 'CT', category: 'BUSINESS_TRIP', countsAsWork: true, workDaysWeight: 1.0, countsAsLunch: false, countsAsDinner: false, description: 'Đi công tác' },
@@ -483,16 +543,18 @@ export function evaluateShift(params: {
   }
 
   const upper = normalizedCode.toUpperCase();
+  const compactUpper = upper.replace(/\s+/g, '');
 
-  // Tầng 1: Khớp chính xác bảng DepartmentShiftRule của bộ phận
+  // Tầng 1: Khớp chính xác bảng DepartmentShiftRule của bộ phận (hỗ trợ gõ liền hoặc có dấu cách cho 1/2 *)
   const rulesSource =
     params.departmentRules && params.departmentRules.length > 0
       ? params.departmentRules
       : DEFAULT_DEPARTMENTS.find((d) => d.code === params.departmentCode)?.rules ?? [];
 
-  const matchedRule = rulesSource.find(
-    (r) => normalizeShiftCode(r.shiftCode).toUpperCase() === upper
-  );
+  const matchedRule = rulesSource.find((r) => {
+    const rUpper = normalizeShiftCode(r.shiftCode).toUpperCase();
+    return rUpper === upper || (rUpper.startsWith('1/2 ') && rUpper.replace(/\s+/g, '') === compactUpper);
+  });
 
   let category: ShiftCategory = 'WORK';
   let isWorking = false;
@@ -511,7 +573,9 @@ export function evaluateShift(params: {
     if (OFF_CODE_CATEGORIES[upper]) {
       category = OFF_CODE_CATEGORIES[upper];
       isWorking = false;
-      workUnits = 0;
+      workUnits = OFF_DEFAULT_WORK_UNITS[upper] ?? 0;
+      hasLunch = false;
+      hasDinner = false;
     } else if (/^NB[-\s]?\d+(\.\d+)?$/i.test(upper)) {
       category = 'COMP_OFF';
       isWorking = false;
