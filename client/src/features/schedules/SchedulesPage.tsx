@@ -63,7 +63,6 @@ export function SchedulesPage() {
   const canEditAllDepts = hasPermission(user, 'schedules.edit_all_depts');
   const canLockUnlock = hasPermission(user, 'schedules.lock_unlock');
   const canExcelIo = hasPermission(user, 'schedules.excel_io');
-  const canHrConfirmLeave = hasPermission(user, 'leave_requests.hr_confirm');
   const isAdminOrHR = canViewAllDepts;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -86,6 +85,7 @@ export function SchedulesPage() {
   const [batchShiftCode, setBatchShiftCode] = useState('HC');
   const [batchNote, setBatchNote] = useState('');
   const batchAnchorRef = useRef<{ row: number; col: number } | null>(null);
+  const leaveOptimisticSnapshotRef = useRef<WeeklyScheduleResponse | undefined>(undefined);
 
   const { data: weeksData } = useQuery<{
     weeks: WeekInfo[];
@@ -564,6 +564,14 @@ export function SchedulesPage() {
     [departments]
   );
 
+  const hasAnyPendingLeaves = useMemo(
+    () =>
+      departments.some((d) =>
+        d.employees.some((e) => e.pendingLeaves && Object.keys(e.pendingLeaves).length > 0)
+      ),
+    [departments]
+  );
+
   // Tính chỉ số dòng phẳng cho điều hướng bàn phím chuẩn Excel giữa tất cả các hàng đang mở
   const { deptRowOffsets, totalVisibleRows, flatEditableRows } = useMemo(() => {
     const offsets: Record<string, number> = {};
@@ -692,8 +700,10 @@ export function SchedulesPage() {
       toast.error('Vui lòng nhập hoặc chọn mã ca cần áp dụng.');
       return;
     }
-    if (!clear && !canHrConfirmLeave && requiresLeaveApprovalClient(code)) {
-      toast.error(`Mã nghỉ "${code}" bắt buộc gửi đơn chờ Phòng HCNS xác nhận (trừ NT).`);
+    if (!clear && code.toUpperCase() === 'NBG') {
+      toast.error(
+        'Mã nghỉ bù giờ (NBG) không hỗ trợ sửa hàng loạt vì cần nhập số giờ nghỉ bù riêng cho từng nhân sự.'
+      );
       return;
     }
     batchCellsMutation.mutate({
@@ -704,15 +714,15 @@ export function SchedulesPage() {
   };
 
   const batchShiftSuggestions = useMemo(() => {
-    const codes = new Set<string>(['HC', 'A', 'B', 'C', 'NT', '1/2HC']);
+    const codes = new Set<string>(['HC', 'A', 'B', 'C', 'NT', '1/2HC', 'NP', '1/2P', 'NL', 'NBL', 'NKL']);
     departments.forEach((d) => {
       d.shiftRules.forEach((r) => {
-        if (r.category === 'WORK' || isWeeklyOffCodeClient(r.shiftCode)) {
+        if ((r.category === 'WORK' || isWeeklyOffCodeClient(r.shiftCode)) && r.shiftCode.toUpperCase() !== 'NBG') {
           codes.add(r.shiftCode);
         }
       });
     });
-    return Array.from(codes).slice(0, 18);
+    return Array.from(codes).slice(0, 22);
   }, [departments]);
 
   const activeMobileFilterCount =
@@ -1113,9 +1123,11 @@ export function SchedulesPage() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1 font-medium text-amber-800">
-            <span className="inline-block h-2.5 w-2.5 rounded-xs border-2 border-amber-500 bg-amber-100 shadow-[0_0_6px_rgba(245,158,11,0.85)]" /> Chờ duyệt nghỉ
-          </span>
+          {hasAnyPendingLeaves && (
+            <span className="inline-flex items-center gap-1 font-medium text-amber-800">
+              <span className="inline-block h-2.5 w-2.5 rounded-xs border-2 border-amber-500 bg-amber-100 shadow-[0_0_6px_rgba(245,158,11,0.85)]" /> Chờ duyệt (cũ)
+            </span>
+          )}
           <span className="inline-flex items-center gap-1 font-medium text-emerald-800">
             <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-600" /> Đã duyệt ✓
           </span>
@@ -1318,7 +1330,7 @@ export function SchedulesPage() {
                         }
                       }
 
-                      // Luật 2: Ngoài NT, mọi mã nghỉ khác bắt buộc popup nhập lý do & HCNS xác nhận duyệt
+                      // Luật 2: Các mã nghỉ khác mở popup ghi nhận nhanh (duyệt ngay lập tức, NBG chọn giờ/buổi)
                       if (trimmed && requiresLeaveApprovalClient(trimmed)) {
                         const dayMeta = days.find((d) => d.date === workDate);
                         setLeaveTarget({
@@ -1588,13 +1600,14 @@ export function SchedulesPage() {
         </div>
       )}
 
-      {/* Popup nhập lý do nghỉ bắt buộc (Optimistic UI 0ms!) */}
+      {/* Popup ghi nhận lịch nghỉ nhanh (Tự động duyệt ngay · Optimistic UI 0ms!) */}
       <LeaveReasonModal
         target={leaveTarget}
-        isPrivileged={canHrConfirmLeave}
         onClose={() => setLeaveTarget(null)}
         onSubmitted={() => queryClient.invalidateQueries({ queryKey: weeklyQueryKey })}
-        onOptimisticPending={(snap, pending) => {
+        onOptimisticApproved={(snap, approved) => {
+          leaveOptimisticSnapshotRef.current =
+            queryClient.getQueryData<WeeklyScheduleResponse>(weeklyQueryKey);
           queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, (prev) => {
             if (!prev) return prev;
             return {
@@ -1603,11 +1616,36 @@ export function SchedulesPage() {
                 ...dept,
                 employees: dept.employees.map((emp) => {
                   if (emp.id !== snap.employeeId) return emp;
+                  const nextPending = emp.pendingLeaves ? { ...emp.pendingLeaves } : undefined;
+                  if (nextPending) delete nextPending[snap.workDate];
+                  const nbgNote =
+                    approved.compOffHours != null
+                      ? `NBG ${approved.compOffHours}h (${
+                          approved.compOffSession === 'MORNING'
+                            ? 'Buổi sáng'
+                            : approved.compOffSession === 'AFTERNOON'
+                              ? 'Buổi chiều'
+                              : 'Cả ngày'
+                        }) — ${approved.reason}`
+                      : approved.reason;
+                  const evaluatedEntry = evaluateShiftClient({
+                    departmentCode: dept.code,
+                    rawShiftCode: snap.shiftCode,
+                    shiftRules: dept.shiftRules,
+                    includeInLunch: emp.includeInLunch,
+                    includeInDinner: emp.includeInDinner,
+                    cellNote: nbgNote.slice(0, 255),
+                  });
                   return {
                     ...emp,
-                    pendingLeaves: {
-                      ...(emp.pendingLeaves ?? {}),
-                      [snap.workDate]: pending,
+                    days: {
+                      ...emp.days,
+                      [snap.workDate]: evaluatedEntry,
+                    },
+                    pendingLeaves: nextPending,
+                    approvedLeaves: {
+                      ...(emp.approvedLeaves ?? {}),
+                      [snap.workDate]: approved,
                     },
                   };
                 }),
@@ -1615,7 +1653,8 @@ export function SchedulesPage() {
             };
           });
         }}
-        onOptimisticConfirm={(snap, createdId) => {
+        onOptimisticConfirm={(snap, createdId, scheduleEntry) => {
+          leaveOptimisticSnapshotRef.current = undefined;
           queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, (prev) => {
             if (!prev) return prev;
             return {
@@ -1624,37 +1663,32 @@ export function SchedulesPage() {
                 ...dept,
                 employees: dept.employees.map((emp) => {
                   if (emp.id !== snap.employeeId) return emp;
-                  const cur = emp.pendingLeaves?.[snap.workDate];
-                  if (!cur) return emp;
+                  const cur = emp.approvedLeaves?.[snap.workDate];
                   return {
                     ...emp,
-                    pendingLeaves: {
-                      ...(emp.pendingLeaves ?? {}),
-                      [snap.workDate]: { ...cur, id: createdId },
-                    },
+                    days: scheduleEntry
+                      ? { ...emp.days, [snap.workDate]: scheduleEntry }
+                      : emp.days,
+                    approvedLeaves: cur
+                      ? {
+                          ...(emp.approvedLeaves ?? {}),
+                          [snap.workDate]: { ...cur, id: createdId },
+                        }
+                      : emp.approvedLeaves,
                   };
                 }),
               })),
             };
           });
         }}
-        onOptimisticRollback={(snap) => {
-          queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, (prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              departments: prev.departments.map((dept) => ({
-                ...dept,
-                employees: dept.employees.map((emp) => {
-                  if (emp.id !== snap.employeeId) return emp;
-                  if (!emp.pendingLeaves?.[snap.workDate]) return emp;
-                  const nextPending = { ...emp.pendingLeaves };
-                  delete nextPending[snap.workDate];
-                  return { ...emp, pendingLeaves: nextPending };
-                }),
-              })),
-            };
-          });
+        onOptimisticRollback={() => {
+          const snapshot = leaveOptimisticSnapshotRef.current;
+          leaveOptimisticSnapshotRef.current = undefined;
+          if (snapshot) {
+            queryClient.setQueryData<WeeklyScheduleResponse>(weeklyQueryKey, snapshot);
+          } else {
+            void queryClient.invalidateQueries({ queryKey: weeklyQueryKey });
+          }
         }}
       />
     </div>

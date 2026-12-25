@@ -25,30 +25,52 @@ const SESSION_OPTIONS: Array<{ value: CompOffSession; label: string }> = [
   { value: 'FULL_DAY', label: 'Cả ngày (8h)' },
 ];
 
+const QUICK_REASON_CHIPS = [
+  'Nghỉ phép năm',
+  'Việc riêng',
+  'Nghỉ lễ',
+  'Nghỉ ốm',
+  'Nghỉ bù giờ',
+];
+
 export function LeaveReasonModal({
   target,
   onClose,
   onSubmitted,
-  onOptimisticPending,
+  onOptimisticApproved,
   onOptimisticConfirm,
   onOptimisticRollback,
 }: {
   target: LeaveReasonTarget | null;
-  isPrivileged?: boolean;
   onClose: () => void;
   onSubmitted: () => void;
-  onOptimisticPending?: (
+  onOptimisticApproved?: (
     target: LeaveReasonTarget,
-    pending: {
+    approved: {
       id: string;
       requestedShiftCode: string;
+      previousShiftCode: string | null;
       compOffHours: number | null;
       compOffSession: CompOffSession | null;
       reason: string;
-      status: 'PENDING_HR';
+      hrReviewedAt: string;
+      hrReviewedByName: string;
     }
   ) => void;
-  onOptimisticConfirm?: (target: LeaveReasonTarget, createdId: string) => void;
+  onOptimisticConfirm?: (
+    target: LeaveReasonTarget,
+    createdId: string,
+    scheduleEntry?: {
+      workDate: string;
+      shiftCode: string;
+      isWorking: boolean;
+      workUnits: number;
+      hasLunch: boolean;
+      hasDinner: boolean;
+      isManualMealOverride: boolean;
+      cellNote: string | null;
+    }
+  ) => void;
   onOptimisticRollback?: (target: LeaveReasonTarget) => void;
 }) {
   const queryClient = useQueryClient();
@@ -95,13 +117,27 @@ export function LeaveReasonModal({
           ? { compOffHours: vars.hours, compOffSession: vars.session }
           : {}),
         reason: vars.trimmedReason,
-        applyImmediately: false,
+        applyImmediately: true,
       });
-      return res.data.data as { id?: string } | undefined;
+      return res.data.data as
+        | {
+            id?: string;
+            scheduleEntry?: {
+              workDate: string;
+              shiftCode: string;
+              isWorking: boolean;
+              workUnits: number;
+              hasLunch: boolean;
+              hasDinner: boolean;
+              isManualMealOverride: boolean;
+              cellNote: string | null;
+            };
+          }
+        | undefined;
     },
     onSuccess: (created, vars) => {
       if (onOptimisticConfirm && created?.id) {
-        onOptimisticConfirm(vars.snapTarget, created.id);
+        onOptimisticConfirm(vars.snapTarget, created.id, created.scheduleEntry);
       } else {
         onSubmitted();
       }
@@ -110,10 +146,13 @@ export function LeaveReasonModal({
       void queryClient.invalidateQueries({ queryKey: ['hr-notifications-badge'] });
       void queryClient.invalidateQueries({ queryKey: ['leave-requests'], refetchType: 'inactive' });
       void queryClient.invalidateQueries({ queryKey: ['hr-notifications'], refetchType: 'inactive' });
+      void queryClient.invalidateQueries({ queryKey: ['leave-ledger'], refetchType: 'inactive' });
       if (vars.hours !== null) {
         void queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
       }
-      toast.success('Đã gửi đơn nghỉ chờ HCNS / Admin duyệt.');
+      toast.success(
+        `Đã ghi nhận & duyệt nghỉ ${vars.snapTarget.shiftCode} cho ${vars.snapTarget.employeeName}.`
+      );
     },
     onError: (err, vars) => {
       onOptimisticRollback?.(vars.snapTarget);
@@ -128,11 +167,7 @@ export function LeaveReasonModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!target) return;
-    const trimmed = reason.trim();
-    if (trimmed.length < 3) {
-      toast.error('Vui lòng nhập lý do nghỉ (tối thiểu 3 ký tự).');
-      return;
-    }
+    const trimmed = reason.trim() || 'Ghi nhận trên lịch làm việc';
     if (isNbg) {
       if (parsedHours < 0.5 || parsedHours > 12) {
         toast.error('Số giờ nghỉ bù phải từ 0.5 đến 12 giờ.');
@@ -150,15 +185,17 @@ export function LeaveReasonModal({
     const hours = isNbg ? parsedHours : null;
     const session = isNbg ? compOffSession : null;
 
-    // 0ms optimistic feedback: paint glowing yellow border & close modal immediately!
-    if (onOptimisticPending) {
-      onOptimisticPending(snapTarget, {
+    // 0ms optimistic feedback: paint approved checkmark & close modal immediately!
+    if (onOptimisticApproved) {
+      onOptimisticApproved(snapTarget, {
         id: `temp-${Date.now()}`,
         requestedShiftCode: snapTarget.shiftCode,
+        previousShiftCode: snapTarget.previousShiftCode ?? null,
         compOffHours: hours,
         compOffSession: session,
         reason: trimmed,
-        status: 'PENDING_HR',
+        hrReviewedAt: new Date().toISOString(),
+        hrReviewedByName: 'Tự động duyệt',
       });
       onClose();
     }
@@ -173,8 +210,8 @@ export function LeaveReasonModal({
     <Modal
       open={Boolean(target)}
       onClose={onClose}
-      title={isNbg ? 'Đăng ký Nghỉ Bù Giờ (NBG)' : 'Nhập lý do nghỉ (Bắt buộc)'}
-      description="Nếu không nhập lý do hoặc bấm Hủy, thay đổi lịch nghỉ sẽ bị vô hiệu."
+      title={isNbg ? 'Ghi nhận Nghỉ Bù Giờ (NBG)' : 'Ghi nhận lịch nghỉ (Duyệt ngay)'}
+      description="Lịch nghỉ được ghi nhận & duyệt ngay lập tức, đồng thời gửi thông báo tới HCNS / Admin."
       maxWidth="max-w-md"
     >
       {target && (
@@ -303,23 +340,38 @@ export function LeaveReasonModal({
           )}
 
           <div>
-            <Label htmlFor="leave-reason-input">Lý do nghỉ *</Label>
+            <Label htmlFor="leave-reason-input">Lý do nghỉ (tùy chọn)</Label>
+            <div className="mt-1 mb-1.5 flex flex-wrap gap-1.5">
+              {QUICK_REASON_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setReason(chip)}
+                  className={cn(
+                    'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                    reason.trim() === chip
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                      : 'border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-emerald-50 hover:text-emerald-700'
+                  )}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
             <textarea
               id="leave-reason-input"
-              required
-              minLength={3}
               maxLength={500}
-              rows={3}
+              rows={2}
               autoFocus={!isNbg}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="VD: Xin nghỉ phép về quê giải quyết việc gia đình / Nghỉ bù giờ tăng ca cuối tuần..."
-              className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+              placeholder="Để trống sẽ tự ghi nhận 'Ghi nhận trên lịch làm việc'..."
+              className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-950 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
             />
           </div>
 
-          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
-            Mọi lịch nghỉ (trừ <strong>NT</strong>) đều vào danh sách <strong>Chờ duyệt</strong> của <strong>HCNS / Admin</strong> (kể cả khi HCNS / Admin tự tạo). Sau khi duyệt mới ghi nhận chính thức và hiện dấu tích ✓.
+          <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900">
+            Lịch nghỉ sẽ được <strong>duyệt &amp; cập nhật ngay (✓)</strong> trên bảng. Hệ thống vẫn gửi thông báo để HCNS / Admin theo dõi.
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
@@ -328,15 +380,15 @@ export function LeaveReasonModal({
             </Button>
             <Button
               type="submit"
+              className="bg-emerald-600 text-white hover:bg-emerald-700"
               disabled={
                 submitMutation.isPending ||
-                reason.trim().length < 3 ||
                 isNbgOverBalance ||
                 isNbgInvalidHours ||
                 (isNbg && loadingBalance)
               }
             >
-              {submitMutation.isPending ? 'Đang gửi...' : 'Gửi đơn chờ duyệt'}
+              {submitMutation.isPending ? 'Đang lưu...' : 'Xác nhận & Lưu lịch'}
             </Button>
           </div>
         </form>

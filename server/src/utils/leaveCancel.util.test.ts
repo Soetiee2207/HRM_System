@@ -121,3 +121,57 @@ test('cancelActiveLeaveRequestsForCells skips records whose requestedShiftCode m
   assert.equal(cancelled.length, 0);
   assert.equal(updateCalled, false);
 });
+
+test('cancelActiveLeaveRequestsForCells replaces APPROVED NBG with a new NBG/leave and refunds previous hours when skipLeaveShiftMatch is false', async () => {
+  const workDate = new Date('2027-01-05T00:00:00.000Z');
+  const updates: Array<{ id: string; status: string }> = [];
+  const empIncrements: Array<{ id: string; amount: number }> = [];
+
+  const fakeDb = {
+    leaveRequest: {
+      findMany: async () => [
+        {
+          id: 'lr-nbg-old',
+          employeeId: 'emp-9',
+          departmentId: 'dept-1',
+          workDate,
+          requestedShiftCode: 'NBG',
+          status: 'APPROVED',
+          compOffHours: 6,
+          reason: 'NBG cũ',
+        },
+      ],
+      update: async (args: { where: { id: string }; data: { status: string } }) => {
+        updates.push({ id: args.where.id, status: args.data.status });
+        return {};
+      },
+    },
+    employee: {
+      update: async (args: {
+        where: { id: string };
+        data: { compOffBalance: { increment: { toNumber?: () => number } | number } };
+      }) => {
+        empIncrements.push({
+          id: args.where.id,
+          amount: Number(args.data.compOffBalance.increment),
+        });
+        return {};
+      },
+    },
+  };
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const cancelled = await cancelActiveLeaveRequestsForCells(
+    fakeDb as any,
+    [{ employeeId: 'emp-9', workDate, newShiftCode: 'NBG' }],
+    {
+      cancelledById: 'mgr-1',
+      notePrefix: 'Thay thế bởi đơn nghỉ NBG',
+    }
+  );
+
+  assert.equal(cancelled.length, 1);
+  assert.equal(cancelled[0].refundedCompOffHours, 6);
+  assert.deepEqual(updates, [{ id: 'lr-nbg-old', status: 'CANCELLED' }]);
+  assert.deepEqual(empIncrements, [{ id: 'emp-9', amount: 6 }]);
+});

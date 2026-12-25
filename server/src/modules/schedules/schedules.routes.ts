@@ -798,10 +798,10 @@ router.put(
     );
 
     if (!isNoteOnlySameShift) {
-      // 4. Ngoài Nghỉ tuần (NT), TẤT CẢ các mã nghỉ còn lại (kể cả Admin/HCNS) bắt buộc gửi đơn chờ duyệt
-      if (trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
+      // 4. Riêng Nghỉ bù giờ (NBG) cần nhập số giờ & buổi nghỉ bù để trừ quỹ giờ bù
+      if (trimmedCode && trimmedCode.toUpperCase() === 'NBG') {
         throw Errors.validation(
-          `Mã nghỉ "${trimmedCode}" bắt buộc phải gửi đơn chờ Phòng HCNS / Admin duyệt (trừ NT).`
+          'Mã nghỉ bù giờ (NBG) cần nhập số giờ và buổi nghỉ bù để trừ quỹ giờ bù.'
         );
       }
 
@@ -1000,6 +1000,47 @@ router.put(
             }
           );
 
+      // Đồng bộ đơn nghỉ APPROVED ngay khi ghi trực tiếp mã nghỉ (trừ NT / NBG) trên bảng lịch
+      if (
+        !isNoteOnlySameShift &&
+        upserted.shiftCode &&
+        requiresLeaveApprovalCode(upserted.shiftCode) &&
+        upserted.shiftCode.toUpperCase() !== 'NBG'
+      ) {
+        const existingApprovedSame = await tx.leaveRequest.findFirst({
+          where: {
+            employeeId: employee.id,
+            workDate: workDateObj,
+            requestedShiftCode: upserted.shiftCode,
+            status: 'APPROVED',
+          },
+          select: { id: true },
+        });
+        if (!existingApprovedSame) {
+          const now = new Date();
+          await tx.leaveRequest.create({
+            data: {
+              employeeId: employee.id,
+              departmentId: employee.departmentId,
+              workDate: workDateObj,
+              year: week.year,
+              weekNumber: week.weekNumber,
+              requestedShiftCode: upserted.shiftCode,
+              previousShiftCode: existing?.shiftCode ?? null,
+              reason: upserted.cellNote?.trim() || 'Ghi nhận trực tiếp trên lịch làm việc',
+              status: 'APPROVED',
+              requestedById: req.user!.id,
+              deptReviewedById: req.user!.id,
+              deptReviewedAt: now,
+              deptReviewNote: 'Tự động duyệt trên lịch làm việc',
+              hrReviewedById: req.user!.id,
+              hrReviewedAt: now,
+              hrReviewNote: 'Tự động duyệt trên lịch làm việc',
+            },
+          });
+        }
+      }
+
       return { saved: upserted, cancelledLeaves: cancelled };
     });
 
@@ -1012,7 +1053,7 @@ router.put(
 
     const actorLabel = req.user!.nickname || req.user!.fullName;
 
-    if (cancelledLeaves.length > 0) {
+    if (cancelledLeaves.length > 0 && saved.isWorking) {
       const first = cancelledLeaves[0];
       const refundMsg =
         first.refundedCompOffHours > 0
@@ -1072,10 +1113,18 @@ router.put(
 
       const shiftCodeChanged =
         !existing || existing.shiftCode.trim().toUpperCase() !== saved.shiftCode.trim().toUpperCase();
-      if (shiftCodeChanged && cancelledLeaves.length === 0) {
+      if (shiftCodeChanged && !(cancelledLeaves.length > 0 && saved.isWorking)) {
         const isLeave = !saved.isWorking;
         const oldLabel = existing?.shiftCode ?? 'Trống';
         const noteSuffix = saved.cellNote ? ` · Ghi chú: ${saved.cellNote}` : '';
+        const replaceSuffix =
+          cancelledLeaves.length > 0
+            ? ` (thay thế đơn ${cancelledLeaves[0].requestedShiftCode}${
+                cancelledLeaves[0].refundedCompOffHours > 0
+                  ? `, hoàn +${cancelledLeaves[0].refundedCompOffHours}h`
+                  : ''
+              })`
+            : '';
         await createHrNotification({
           category: isLeave ? 'LEAVE' : 'WORK_SHIFT',
           eventType: isLeave
@@ -1095,11 +1144,11 @@ router.put(
           shiftCode: saved.shiftCode,
           oldShiftCode: existing?.shiftCode ?? null,
           title: isLeave
-            ? `${employee.department.code}: ${actorLabel} đã chọn nghỉ ${saved.shiftCode} cho ${employee.fullName}`
+            ? `${employee.department.code}: ${actorLabel} đã ghi nhận nghỉ ${saved.shiftCode} cho ${employee.fullName}`
             : existing
               ? `${employee.department.code}: ${actorLabel} đã đổi ca ${oldLabel} → ${saved.shiftCode} cho ${employee.fullName}`
               : `${employee.department.code}: ${actorLabel} đã xếp ca ${saved.shiftCode} cho ${employee.fullName}`,
-          message: `Ngày ${body.workDate} (Tuần ${String(week.weekNumber).padStart(2, '0')}) · ${oldLabel} → ${saved.shiftCode}${noteSuffix}.`,
+          message: `Ngày ${body.workDate} (Tuần ${String(week.weekNumber).padStart(2, '0')}) · ${oldLabel} → ${saved.shiftCode}${replaceSuffix}${noteSuffix}.`,
         });
       }
     }
@@ -1499,8 +1548,10 @@ router.post(
     const isPrivileged = hasPermission(req.user, 'schedules.edit_all_depts');
     let canonicalWorkCode = body.workShiftCode || 'HC';
 
-    if (body.mode === 'FILL_SHIFT_PATTERN' && requiresLeaveApprovalCode(canonicalWorkCode)) {
-      throw Errors.validation('Ngoài NT, các mã nghỉ khác bắt buộc gửi đơn chờ Phòng HCNS / Admin duyệt.');
+    if (body.mode === 'FILL_SHIFT_PATTERN' && canonicalWorkCode.toUpperCase() === 'NBG') {
+      throw Errors.validation(
+        'Mã nghỉ bù giờ (NBG) không hỗ trợ điền mẫu cả tuần vì cần nhập số giờ nghỉ bù riêng.'
+      );
     }
 
     if (!isPrivileged && body.mode === 'FILL_SHIFT_PATTERN') {
@@ -1596,7 +1647,8 @@ router.post(
             : canonicalWorkCode;
 
       if (!targetCode) continue;
-      if (requiresLeaveApprovalCode(targetCode)) continue;
+      if (body.mode === 'COPY_PREVIOUS_WEEK' && requiresLeaveApprovalCode(targetCode)) continue;
+      if (targetCode.toUpperCase() === 'NBG') continue;
       if (isWeeklyOffCode(targetCode)) {
         if (rowWeeklyOffCount >= 1) continue;
         rowWeeklyOffCount += 1;
@@ -1727,9 +1779,9 @@ router.post(
           : null
         : undefined;
 
-    if (trimmedCode && requiresLeaveApprovalCode(trimmedCode)) {
+    if (trimmedCode && trimmedCode.toUpperCase() === 'NBG') {
       throw Errors.validation(
-        `Mã nghỉ "${trimmedCode}" bắt buộc gửi đơn chờ Phòng HCNS / Admin duyệt (trừ NT).`
+        'Mã nghỉ bù giờ (NBG) không hỗ trợ sửa hàng loạt vì cần nhập số giờ nghỉ bù riêng cho từng nhân sự.'
       );
     }
 
@@ -1818,7 +1870,12 @@ router.post(
 
     const toDeletePairs: Array<{ employeeId: string; workDate: Date }> = [];
     const toInsertRows: Prisma.DailyScheduleCreateManyInput[] = [];
+    const leaveRequestsToCreate: Prisma.LeaveRequestCreateManyInput[] = [];
     const auditLogs: Prisma.ScheduleAuditLogCreateManyInput[] = [];
+    const batchNow = new Date();
+    const isApprovalLeaveBatch = Boolean(
+      trimmedCode && requiresLeaveApprovalCode(trimmedCode) && trimmedCode.toUpperCase() !== 'NBG'
+    );
     const skippedReasons: string[] = [];
     let skippedCount = 0;
     const touchedEmpIds = new Set<string>();
@@ -1959,6 +2016,29 @@ router.post(
         updatedById: req.user!.id,
       });
 
+      if (isApprovalLeaveBatch && requiresLeaveApprovalCode(ev.normalizedCode)) {
+        leaveRequestsToCreate.push({
+          employeeId: emp.id,
+          departmentId: emp.departmentId,
+          workDate: workDateObj,
+          year: week.year,
+          weekNumber: week.weekNumber,
+          requestedShiftCode: ev.normalizedCode,
+          previousShiftCode: existing?.shiftCode ?? null,
+          reason:
+            (normalizedNote !== undefined ? normalizedNote : existing?.cellNote) ||
+            'Ghi nhận hàng loạt trên lịch làm việc',
+          status: 'APPROVED',
+          requestedById: req.user!.id,
+          deptReviewedById: req.user!.id,
+          deptReviewedAt: batchNow,
+          deptReviewNote: 'Tự động duyệt hàng loạt trên lịch làm việc',
+          hrReviewedById: req.user!.id,
+          hrReviewedAt: batchNow,
+          hrReviewNote: 'Tự động duyệt hàng loạt trên lịch làm việc',
+        });
+      }
+
       touchedEmpIds.add(emp.id);
       touchedDeptCodes.add(emp.department.code);
       touchedDeptIds.add(emp.departmentId);
@@ -2010,11 +2090,14 @@ router.post(
             }));
         const cancelled = await cancelActiveLeaveRequestsForCells(tx, cancelTargets, {
           cancelledById: req.user!.id,
-          skipLeaveShiftMatch: Boolean(trimmedCode),
+          skipLeaveShiftMatch: Boolean(trimmedCode && !isApprovalLeaveBatch),
           notePrefix: trimmedCode
             ? `Tự động hủy do sửa hàng loạt sang ${trimmedCode}`
             : 'Tự động hủy do xóa ca hàng loạt',
         });
+        for (const chunk of chunkArray(leaveRequestsToCreate, 250)) {
+          await tx.leaveRequest.createMany({ data: chunk });
+        }
         return cancelled.length;
       });
 

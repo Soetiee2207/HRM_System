@@ -274,9 +274,9 @@ export const ShiftCellEditor = memo(function ShiftCellEditor({
         onKeyDown={handleTriggerKeyDown}
         title={
           pendingLeave
-            ? `Chờ HCNS/Admin duyệt nghỉ: ${entry?.shiftCode || 'Trống'} → ${pendingLeave.requestedShiftCode}${pendingLeave.compOffHours ? ` (${pendingLeave.compOffHours}h · ${pendingLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : pendingLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${pendingLeave.reason}`
+            ? `Chờ duyệt nghỉ: ${entry?.shiftCode || 'Trống'} → ${pendingLeave.requestedShiftCode}${pendingLeave.compOffHours ? ` (${pendingLeave.compOffHours}h · ${pendingLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : pendingLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${pendingLeave.reason}`
             : effectiveApprovedLeave
-              ? `Đã được HCNS duyệt (${effectiveApprovedLeave.hrReviewedByName || 'HCNS'}): ${effectiveApprovedLeave.requestedShiftCode}${effectiveApprovedLeave.compOffHours ? ` (${effectiveApprovedLeave.compOffHours}h · ${effectiveApprovedLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : effectiveApprovedLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${effectiveApprovedLeave.reason}`
+              ? `Đã duyệt nghỉ (${effectiveApprovedLeave.hrReviewedByName || 'Tự động duyệt'}): ${effectiveApprovedLeave.requestedShiftCode}${effectiveApprovedLeave.compOffHours ? ` (${effectiveApprovedLeave.compOffHours}h · ${effectiveApprovedLeave.compOffSession === 'MORNING' ? 'Buổi sáng' : effectiveApprovedLeave.compOffSession === 'AFTERNOON' ? 'Buổi chiều' : 'Cả ngày'})` : ''} · Lý do: ${effectiveApprovedLeave.reason}`
               : entry?.shiftCode
                 ? `${entry.shiftCode} · ${entry.isWorking ? 'Đi làm' : 'Nghỉ'}${entry.hasLunch ? ' · Ăn trưa' : ''}${entry.hasDinner ? ' · Ăn tối' : ''}${entry.cellNote ? ` · Lý do: ${entry.cellNote}` : ''}`
                 : canEdit

@@ -13,6 +13,7 @@ import {
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { createHrNotification } from '../../utils/hrNotification.util';
+import { cancelActiveLeaveRequestsForCells } from '../../utils/leaveCancel.util';
 import { dispatchPushForNotification } from '../push/push.service';
 import {
   evaluateShift,
@@ -41,8 +42,8 @@ const createLeaveRequestSchema = z.object({
   requestedShiftCode: z.string().min(1, 'Vui lòng chọn mã nghỉ.').max(40),
   compOffHours: z.coerce.number().min(0.5).max(12).optional().nullable(),
   compOffSession: z.enum(['MORNING', 'AFTERNOON', 'FULL_DAY']).optional().nullable(),
-  reason: z.string().trim().min(3, 'Vui lòng nhập lý do nghỉ (tối thiểu 3 ký tự).').max(500),
-  applyImmediately: z.boolean().optional().default(false),
+  reason: z.string().trim().max(500).optional().default(''),
+  applyImmediately: z.boolean().optional().default(true),
 });
 
 const approveNoteSchema = z.object({
@@ -581,18 +582,10 @@ router.post(
     const workDateObj = parseYMD(body.workDate);
 
     // Run independent lookup queries in parallel to cut Neon round-trip latency
-    const [employee, existingPending, existingSchedule] = await Promise.all([
+    const [employee, existingSchedule] = await Promise.all([
       prisma.employee.findUnique({
         where: { id: body.employeeId },
         include: { department: { include: { shiftRules: true } } },
-      }),
-      prisma.leaveRequest.findFirst({
-        where: {
-          employeeId: body.employeeId,
-          workDate: workDateObj,
-          status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
-        },
-        select: { id: true, requestedShiftCode: true },
       }),
       prisma.dailySchedule.findUnique({
         where: {
@@ -666,62 +659,175 @@ router.post(
       }
       compOffHoursVal = Math.round(body.compOffHours * 10) / 10;
       compOffSessionVal = body.compOffSession;
-
-      const pendingNbgs = await prisma.leaveRequest.findMany({
-        where: {
-          employeeId: employee.id,
-          requestedShiftCode: 'NBG',
-          status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
-        },
-        select: { compOffHours: true },
-      });
-      const usedPending = pendingNbgs.reduce(
-        (sum, item) => sum + (item.compOffHours ? Number(item.compOffHours) : 0),
-        0
-      );
-      const availableHours = Math.max(
-        0,
-        Math.round((Number(employee.compOffBalance) - usedPending) * 100) / 100
-      );
-      if (compOffHoursVal > availableHours) {
-        throw Errors.validation(
-          `Số giờ nghỉ bù còn lại của ${employee.fullName} là ${availableHours}h (không đủ để nghỉ ${compOffHoursVal}h).`
-        );
-      }
-    }
-
-    if (existingPending) {
-      throw Errors.conflict(
-        `Nhân sự đã có đơn nghỉ "${existingPending.requestedShiftCode}" đang chờ duyệt ngày ${body.workDate}. Vui lòng duyệt hoặc hủy đơn cũ trước.`
-      );
     }
 
     const pastWeekEdit = isPastWeek(week, today);
+    const finalReason = body.reason.trim() || 'Ghi nhận trên lịch làm việc';
+    const nbgPrefix =
+      isNbg && compOffHoursVal != null
+        ? `NBG ${compOffHoursVal}h (${formatCompOffSessionLabel(compOffSessionVal)}) — `
+        : '';
+    const finalNote = `${nbgPrefix}${finalReason}`.slice(0, 255);
 
-    // Quy chế bắt buộc: Tất cả lịch nghỉ (trừ NT) đều phải vào trạng thái chờ duyệt
-    // của Phòng HCNS hoặc Admin — kể cả khi chính HCNS / Admin tạo đơn.
-    const created = await prisma.leaveRequest.create({
-      data: {
-        employeeId: employee.id,
-        departmentId: employee.departmentId,
-        workDate: workDateObj,
-        year: week.year,
-        weekNumber: week.weekNumber,
-        requestedShiftCode: canonicalCode,
-        previousShiftCode: existingSchedule?.shiftCode ?? null,
-        compOffHours: compOffHoursVal != null ? new Prisma.Decimal(compOffHoursVal) : null,
-        compOffSession: compOffSessionVal,
-        reason: body.reason.trim(),
-        status: 'PENDING_HR',
-        requestedById: req.user!.id,
-      },
-      include: LEAVE_INCLUDE,
+    const deptRules: ShiftRuleInput[] = employee.department.shiftRules.map((r) => ({
+      shiftCode: r.shiftCode,
+      category: r.category,
+      countsAsWork: r.countsAsWork,
+      workDaysWeight: Number(r.workDaysWeight),
+      countsAsLunch: r.countsAsLunch,
+      countsAsDinner: r.countsAsDinner,
+      description: r.description,
+    }));
+
+    const evaluated = evaluateShift({
+      departmentCode: employee.department.code,
+      rawShiftCode: canonicalCode,
+      departmentRules: deptRules,
+      includeInLunch: employee.includeInLunch,
+      includeInDinner: employee.includeInDinner,
+    });
+
+    const now = new Date();
+    const { created, savedSchedule, cancelled } = await prisma.$transaction(async (tx) => {
+      // Hủy mọi đơn nghỉ active cũ trên cùng ngày (kể cả hoàn quỹ NBG cũ trước khi trừ mới)
+      const cancelledLeaves = await cancelActiveLeaveRequestsForCells(
+        tx,
+        [{ employeeId: employee.id, workDate: workDateObj, newShiftCode: canonicalCode }],
+        {
+          cancelledById: req.user!.id,
+          notePrefix: `Thay thế bởi đơn nghỉ ${canonicalCode}`,
+        }
+      );
+
+      if (isNbg && compOffHoursVal != null) {
+        const [freshEmp, pendingOtherNbgs] = await Promise.all([
+          tx.employee.findUnique({
+            where: { id: employee.id },
+            select: { compOffBalance: true },
+          }),
+          tx.leaveRequest.findMany({
+            where: {
+              employeeId: employee.id,
+              requestedShiftCode: 'NBG',
+              status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
+            },
+            select: { compOffHours: true },
+          }),
+        ]);
+        const usedPending = pendingOtherNbgs.reduce(
+          (sum, item) => sum + (item.compOffHours ? Number(item.compOffHours) : 0),
+          0
+        );
+        const availableHours = Math.max(
+          0,
+          Math.round((Number(freshEmp?.compOffBalance ?? 0) - usedPending) * 100) / 100
+        );
+        if (compOffHoursVal > availableHours) {
+          throw Errors.validation(
+            `Số giờ nghỉ bù còn lại của ${employee.fullName} là ${availableHours}h (không đủ để nghỉ ${compOffHoursVal}h).`
+          );
+        }
+        await tx.employee.update({
+          where: { id: employee.id },
+          data: { compOffBalance: { decrement: new Prisma.Decimal(compOffHoursVal) } },
+        });
+      }
+
+      const leaveCreated = await tx.leaveRequest.create({
+        data: {
+          employeeId: employee.id,
+          departmentId: employee.departmentId,
+          workDate: workDateObj,
+          year: week.year,
+          weekNumber: week.weekNumber,
+          requestedShiftCode: canonicalCode,
+          previousShiftCode: existingSchedule?.shiftCode ?? null,
+          compOffHours: compOffHoursVal != null ? new Prisma.Decimal(compOffHoursVal) : null,
+          compOffSession: compOffSessionVal,
+          reason: finalReason,
+          status: 'APPROVED',
+          requestedById: req.user!.id,
+          deptReviewedById: req.user!.id,
+          deptReviewedAt: now,
+          deptReviewNote: 'Tự động duyệt khi ghi nhận',
+          hrReviewedById: req.user!.id,
+          hrReviewedAt: now,
+          hrReviewNote: 'Tự động duyệt & cập nhật lịch',
+        },
+        include: LEAVE_INCLUDE,
+      });
+
+      const upsertedSchedule = await tx.dailySchedule.upsert({
+        where: {
+          uq_employee_work_date: {
+            employeeId: employee.id,
+            workDate: workDateObj,
+          },
+        },
+        update: {
+          shiftCode: evaluated.normalizedCode,
+          isWorking: evaluated.isWorking,
+          workUnits: evaluated.workUnits,
+          hasLunch: evaluated.hasLunch,
+          hasDinner: evaluated.hasDinner,
+          isManualMealOverride: false,
+          cellNote: finalNote,
+          updatedById: req.user!.id,
+        },
+        create: {
+          employeeId: employee.id,
+          workDate: workDateObj,
+          shiftCode: evaluated.normalizedCode,
+          isWorking: evaluated.isWorking,
+          workUnits: evaluated.workUnits,
+          hasLunch: evaluated.hasLunch,
+          hasDinner: evaluated.hasDinner,
+          isManualMealOverride: false,
+          cellNote: finalNote,
+          updatedById: req.user!.id,
+        },
+      });
+
+      await tx.scheduleAuditLog.create({
+        data: {
+          employeeId: employee.id,
+          workDate: workDateObj,
+          year: week.year,
+          weekNumber: week.weekNumber,
+          action: 'LEAVE_APPROVED',
+          oldShiftCode: existingSchedule?.shiftCode ?? null,
+          newShiftCode: evaluated.normalizedCode,
+          newHasLunch: evaluated.hasLunch,
+          newHasDinner: evaluated.hasDinner,
+          isPastWeekEdit: pastWeekEdit,
+          summary:
+            cancelledLeaves.length > 0
+              ? `Tự động duyệt nghỉ ${evaluated.normalizedCode} (thay thế ${cancelledLeaves[0].requestedShiftCode}): ${finalNote}`.slice(
+                  0,
+                  255
+                )
+              : `Tự động duyệt nghỉ ${evaluated.normalizedCode}: ${finalNote}`.slice(0, 255),
+          changedById: req.user!.id,
+        },
+      });
+
+      return { created: leaveCreated, savedSchedule: upsertedSchedule, cancelled: cancelledLeaves };
     });
 
     const actorLabel = req.user!.nickname || req.user!.fullName;
+    const totalRefunded = cancelled.reduce((s, c) => s + c.refundedCompOffHours, 0);
+    const nbgSummary =
+      isNbg && compOffHoursVal != null
+        ? ` (${compOffHoursVal}h · ${formatCompOffSessionLabel(compOffSessionVal)})`
+        : '';
+    const replaceSummary =
+      cancelled.length > 0
+        ? ` · Đã thay thế đơn ${cancelled[0].requestedShiftCode}${totalRefunded > 0 ? ` (hoàn +${totalRefunded}h)` : ''}`
+        : '';
+
     await createHrNotification({
       category: 'LEAVE',
-      eventType: 'LEAVE_REQUEST_SUBMITTED',
+      eventType: 'LEAVE_APPROVED_BY_MANAGER',
       referenceType: 'LeaveRequest',
       referenceId: created.id,
       departmentId: employee.departmentId,
@@ -731,24 +837,41 @@ router.post(
       employeeName: employee.fullName,
       employeeCode: employee.employeeCode,
       workDate: workDateObj,
-      shiftCode: canonicalCode,
+      shiftCode: evaluated.normalizedCode,
       oldShiftCode: existingSchedule?.shiftCode ?? null,
-      title: `${employee.department.code}: ${actorLabel} đã gửi đơn nghỉ ${canonicalCode} cho ${employee.fullName}`,
-      message: `Ngày ${body.workDate} · Lý do: ${body.reason.trim()}. Đang chờ HCNS/Admin duyệt.`,
+      title: `${employee.department.code}: ${actorLabel} đã ghi nhận nghỉ ${evaluated.normalizedCode} cho ${employee.fullName}`,
+      message: `Ngày ${body.workDate}${nbgSummary} · Lý do: ${finalReason}${replaceSummary}. Đã tự động duyệt & cập nhật vào lịch.`,
     });
 
     await recordSystemLog({
       req,
       module: 'LEAVE_REQUESTS',
-      action: 'SUBMIT_LEAVE_REQUEST',
+      action: 'AUTO_APPROVE_LEAVE_REQUEST',
+      severity: pastWeekEdit ? 'WARNING' : 'INFO',
       targetType: 'LeaveRequest',
       targetId: created.id,
       targetLabel: `${employee.fullName} (${employee.employeeCode}) — ${body.workDate}`,
-      summary: `Gửi đơn nghỉ ${canonicalCode} cho ${employee.fullName} ngày ${body.workDate}`,
+      summary: `Tự động duyệt nghỉ ${evaluated.normalizedCode}${nbgSummary} cho ${employee.fullName} ngày ${body.workDate}`,
       isPastWeekEdit: pastWeekEdit,
     });
 
-    res.status(201).json({ success: true, data: serializeLeaveRequest(created) });
+    res.status(201).json({
+      success: true,
+      data: {
+        ...serializeLeaveRequest(created),
+        scheduleEntry: {
+          workDate: body.workDate,
+          shiftCode: savedSchedule.shiftCode,
+          isWorking: savedSchedule.isWorking,
+          workUnits: Number(savedSchedule.workUnits),
+          hasLunch: savedSchedule.hasLunch,
+          hasDinner: savedSchedule.hasDinner,
+          isManualMealOverride: savedSchedule.isManualMealOverride,
+          cellNote: savedSchedule.cellNote,
+        },
+        cancelledLeaveCount: cancelled.length,
+      },
+    });
   })
 );
 
@@ -775,51 +898,6 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
     (req.user!.departmentId !== null && req.user!.departmentId === existing.departmentId);
   if (!canApproveDept) {
     throw Errors.forbiddenDepartment('Bạn chỉ có thể duyệt đơn nghỉ cho bộ phận của mình.');
-  }
-
-  // Quy chế mới: Trừ NT, mọi loại nghỉ khác đều bắt buộc tài khoản Phòng HCNS xác nhận mới được APPROVED
-  const canHrConfirm = hasPermission(req.user, 'leave_requests.hr_confirm');
-  const isNtLeave = existing.requestedShiftCode.trim().toUpperCase() === 'NT';
-  if (!canHrConfirm && !isNtLeave) {
-    if (existing.status === 'PENDING_DEPT_MANAGER') {
-      const forwarded = await prisma.leaveRequest.update({
-        where: { id },
-        data: {
-          status: 'PENDING_HR',
-          deptReviewedById: req.user!.id,
-          deptReviewedAt: new Date(),
-          deptReviewNote: body.reviewNote?.trim() || 'Đã duyệt bước bộ phận — chuyển HCNS xác nhận',
-        },
-        include: {
-          employee: { select: { id: true, employeeCode: true, fullName: true, position: true } },
-          department: { select: { id: true, code: true, name: true } },
-          requestedBy: { select: { id: true, fullName: true, role: true } },
-          deptReviewedBy: { select: { id: true, fullName: true, role: true } },
-          hrReviewedBy: { select: { id: true, fullName: true, role: true } },
-        },
-      });
-      await createHrNotification({
-        category: 'LEAVE',
-        eventType: 'LEAVE_FORWARDED_TO_HR',
-        referenceType: 'LeaveRequest',
-        referenceId: forwarded.id,
-        departmentId: existing.departmentId,
-        departmentCode: existing.employee.department.code,
-        actorName: req.user!.nickname || req.user!.fullName,
-        actorId: req.user!.id,
-        employeeName: existing.employee.fullName,
-        employeeCode: existing.employee.employeeCode,
-        workDate: existing.workDate,
-        shiftCode: existing.requestedShiftCode,
-        oldShiftCode: existing.previousShiftCode,
-        title: `${existing.employee.department.code}: Chờ HCNS xác nhận nghỉ ${existing.requestedShiftCode} — ${existing.employee.fullName}`,
-        message: `Ngày ${formatYMD(existing.workDate)} · Đã duyệt bước bộ phận, chờ Phòng HCNS xác nhận cuối.`,
-      });
-      return res.json({ success: true, data: serializeLeaveRequest(forwarded) });
-    }
-    throw Errors.forbiddenRole(
-      'Đơn nghỉ này đang chờ tài khoản Phòng HCNS xác nhận duyệt cuối. Chỉ HCNS mới được chốt duyệt.'
-    );
   }
 
   const workDateYMD = formatYMD(existing.workDate);
@@ -1027,7 +1105,7 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
 
 router.post(
   '/batch-approve',
-  requirePermission('leave_requests.hr_confirm'),
+  requirePermission('leave_requests.approve'),
   asyncHandler(async (req, res) => {
     const body = batchApproveSchema.parse(req.body ?? {});
     const uniqueIds = Array.from(new Set(body.ids));

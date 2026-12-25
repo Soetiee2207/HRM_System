@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   keepPreviousData,
@@ -69,11 +69,11 @@ const EVENT_LABEL_MAP: Record<string, string> = {
   LEAVE_REQUEST_SUBMITTED: 'Đơn xin nghỉ mới',
   LEAVE_REQUESTED: 'Caddie xin nghỉ',
   LEAVE_AUTO_APPROVED: 'Zalo ghi nhận nghỉ',
-  LEAVE_APPROVED_BY_MANAGER: 'Đã duyệt nghỉ',
+  LEAVE_APPROVED_BY_MANAGER: 'Ghi nhận & duyệt nghỉ',
   LEAVE_FORWARDED_TO_HR: 'Chuyển HCNS duyệt',
   LEAVE_REJECTED: 'Từ chối nghỉ',
   LEAVE_CANCELLED: 'Đã hủy đơn nghỉ',
-  SCHEDULE_LEAVE_SELECTED: 'Chọn nghỉ trên lịch',
+  SCHEDULE_LEAVE_SELECTED: 'Ghi nhận nghỉ trên lịch',
   SCHEDULE_LEAVE_CLEARED: 'Xóa mã nghỉ',
   CADDIE_LEAVE_SUBMITTED: 'Caddie gửi đơn',
   CADDIE_LEAVE_CANCELLED: 'Zalo hủy nghỉ',
@@ -242,6 +242,7 @@ export function LeaveApprovalsPage() {
     return isMainTabAllowed(parsed) ? parsed : firstAllowedTab;
   });
   const [approvalSubTab, setApprovalSubTab] = useState<ApprovalSubTab>('PENDING');
+  const initializedSubTabRef = useRef(false);
 
   // Filters for Approvals tab
   const [approvalDeptId, setApprovalDeptId] = useState('');
@@ -503,16 +504,23 @@ export function LeaveApprovalsPage() {
     return raw;
   }, [leaveData?.items, approvalSubTab]);
 
+  // Smart default: if there are no pending legacy requests on first load, show Approved tab
+  useEffect(() => {
+    if (initializedSubTabRef.current || !leaveData) return;
+    initializedSubTabRef.current = true;
+    const pendingTotal = (leaveData.counts.pendingDept ?? 0) + (leaveData.counts.pendingHr ?? 0);
+    if (pendingTotal === 0) {
+      setApprovalSubTab('APPROVED');
+    }
+  }, [leaveData]);
+
   // Clear selection when changing filters or sub-tab
   useEffect(() => {
     setSelectedIds([]);
   }, [approvalSubTab, approvalDeptId, approvalFromDate, approvalToDate, debouncedApprovalSearch]);
 
   const canApproveItem = (item: LeaveRequestItem) => {
-    if (item.status === 'PENDING_HR') {
-      return canHrConfirmLeave;
-    }
-    if (item.status === 'PENDING_DEPT_MANAGER') {
+    if (item.status === 'PENDING_HR' || item.status === 'PENDING_DEPT_MANAGER') {
       return (
         canHrConfirmLeave ||
         (canApproveLeave &&
