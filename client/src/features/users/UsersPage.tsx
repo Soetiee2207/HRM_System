@@ -33,6 +33,7 @@ export function UsersPage() {
 
   const [permUseCustom, setPermUseCustom] = useState(false);
   const [selectedPerms, setSelectedPerms] = useState<PermissionKey[]>([]);
+  const [selectedViewableDeptIds, setSelectedViewableDeptIds] = useState<string[]>([]);
   const [permSearch, setPermSearch] = useState('');
 
   const [form, setForm] = useState({
@@ -123,9 +124,12 @@ export function UsersPage() {
   const updatePermissionsMutation = useMutation({
     mutationFn: async () => {
       if (!permTarget) return;
+      const allowOtherDepts =
+        permUseCustom && selectedPerms.includes('schedules.view_other_depts');
       await http.patch(`/users/${permTarget.id}/permissions`, {
         useCustomPermissions: permUseCustom,
         permissions: permUseCustom ? selectedPerms : [],
+        viewableDepartmentIds: allowOtherDepts ? selectedViewableDeptIds : [],
       });
     },
     onSuccess: () => {
@@ -180,6 +184,16 @@ export function UsersPage() {
         ? applyPermissionDependencies(u.permissions as PermissionKey[])
         : getDefaultPermissionsForRole(u.role);
     setSelectedPerms(initial);
+    setSelectedViewableDeptIds(
+      Array.isArray(u.viewableDepartmentIds) ? u.viewableDepartmentIds : []
+    );
+  };
+
+  const toggleViewableDeptId = (deptId: string) => {
+    if (!permUseCustom) setPermUseCustom(true);
+    setSelectedViewableDeptIds((prev) =>
+      prev.includes(deptId) ? prev.filter((id) => id !== deptId) : [...prev, deptId]
+    );
   };
 
   const togglePermKey = (key: PermissionKey) => {
@@ -288,6 +302,16 @@ export function UsersPage() {
                             <span>Mặc định ({effectiveCount}/{totalCatalogCount})</span>
                           )}
                         </button>
+                        {u.role !== 'ADMIN' &&
+                          u.useCustomPermissions &&
+                          Array.isArray(u.viewableDepartmentIds) &&
+                          u.viewableDepartmentIds.length > 0 && (
+                            <div className="mt-1">
+                              <Badge tone="info" className="text-[10px]">
+                                +{u.viewableDepartmentIds.length} BP xem lịch (chỉ đọc)
+                              </Badge>
+                            </div>
+                          )}
                       </td>
                       <td className="px-3 py-2.5 text-center">
                         <Badge tone={u.isActive ? 'success' : 'danger'}>
@@ -506,31 +530,92 @@ export function UsersPage() {
                             ? item.key !== 'caddie.self_service'
                             : selectedPerms.includes(item.key);
                         const levelMeta = LEVEL_BADGE_MAP[item.level];
+                        const showOtherDeptPicker =
+                          item.key === 'schedules.view_other_depts' &&
+                          checked &&
+                          !isReadOnly;
+                        const otherDepartments = departments.filter(
+                          (d) => d.id !== permTarget.departmentId
+                        );
+                        const allOtherChecked =
+                          otherDepartments.length > 0 &&
+                          otherDepartments.every((d) => selectedViewableDeptIds.includes(d.id));
                         return (
-                          <label
-                            key={item.key}
-                            title={`Mã quyền: ${item.key}`}
-                            className={`flex items-start gap-3 px-3.5 py-2.5 text-xs ${
-                              isReadOnly
-                                ? 'cursor-default opacity-80'
-                                : 'cursor-pointer hover:bg-zinc-50/70'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500"
-                              checked={checked}
-                              disabled={isReadOnly}
-                              onChange={() => togglePermKey(item.key)}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-medium text-zinc-900">{item.label}</span>
-                                <Badge tone={levelMeta.tone}>{levelMeta.label}</Badge>
+                          <div key={item.key}>
+                            <label
+                              title={`Mã quyền: ${item.key}`}
+                              className={`flex items-start gap-3 px-3.5 py-2.5 text-xs ${
+                                isReadOnly
+                                  ? 'cursor-default opacity-80'
+                                  : 'cursor-pointer hover:bg-zinc-50/70'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500"
+                                checked={checked}
+                                disabled={isReadOnly}
+                                onChange={() => togglePermKey(item.key)}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-medium text-zinc-900">{item.label}</span>
+                                  <Badge tone={levelMeta.tone}>{levelMeta.label}</Badge>
+                                </div>
+                                <p className="mt-0.5 text-[11px] text-zinc-500">{item.description}</p>
                               </div>
-                              <p className="mt-0.5 text-[11px] text-zinc-500">{item.description}</p>
-                            </div>
-                          </label>
+                            </label>
+                            {showOtherDeptPicker && (
+                              <div className="mx-3.5 mb-3 rounded-md border border-sky-200 bg-sky-50/60 p-3 text-xs">
+                                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold text-sky-950">
+                                      Chọn bộ phận được phép xem ({selectedViewableDeptIds.length}/{otherDepartments.length})
+                                    </span>
+                                    <Badge tone="warning" className="text-[10px]">
+                                      Chỉ xem (Read-only)
+                                    </Badge>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedViewableDeptIds(
+                                        allOtherChecked ? [] : otherDepartments.map((d) => d.id)
+                                      )
+                                    }
+                                    className="text-[11px] font-medium text-sky-800 hover:underline cursor-pointer"
+                                  >
+                                    {allOtherChecked ? 'Bỏ chọn tất cả' : 'Chọn tất cả bộ phận'}
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                  {otherDepartments.map((d) => {
+                                    const deptChecked = selectedViewableDeptIds.includes(d.id);
+                                    return (
+                                      <label
+                                        key={d.id}
+                                        className={`flex items-center gap-2 rounded border px-2.5 py-1.5 text-[11px] cursor-pointer transition-colors ${
+                                          deptChecked
+                                            ? 'border-sky-400 bg-white text-sky-950 font-medium'
+                                            : 'border-sky-100 bg-white/70 text-zinc-700 hover:bg-white'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          className="h-3.5 w-3.5 rounded border-zinc-300 text-sky-600 focus:ring-sky-500"
+                                          checked={deptChecked}
+                                          onChange={() => toggleViewableDeptId(d.id)}
+                                        />
+                                        <span className="truncate">
+                                          <strong>{d.code}</strong> — {d.name}
+                                        </span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
                     </div>

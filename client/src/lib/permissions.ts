@@ -13,6 +13,7 @@ export const PERMISSION_KEYS = [
   'calendar.manage',
   // 2. Lịch chia ca tuần
   'schedules.view',
+  'schedules.view_other_depts',
   'schedules.view_all_depts',
   'schedules.edit',
   'schedules.edit_all_depts',
@@ -210,6 +211,16 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     description: 'Mở và xem bảng chia ca tuần trong phạm vi bộ phận phụ trách.',
     level: 'view',
     defaultRoles: ['ADMIN', 'HR_MANAGER', 'DEPARTMENT_MANAGER'],
+  },
+  {
+    key: 'schedules.view_other_depts',
+    groupKey: 'schedules',
+    groupLabel: '2. Lịch chia ca tuần',
+    label: 'Xem lịch của bộ phận khác (Chỉ xem)',
+    description: 'Chọn các bộ phận cụ thể bên dưới để tài khoản được xem lịch chia ca (chỉ đọc, không được sửa).',
+    level: 'view',
+    requires: ['schedules.view'],
+    defaultRoles: ['ADMIN', 'HR_MANAGER'],
   },
   {
     key: 'schedules.view_all_depts',

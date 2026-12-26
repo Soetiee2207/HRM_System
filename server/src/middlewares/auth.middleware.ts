@@ -19,6 +19,7 @@ export interface AuthUser {
   useCustomPermissions: boolean;
   permissions: PermissionKey[];
   effectivePermissions: PermissionKey[];
+  viewableDepartmentIds: string[];
   employeeId: string | null;
   employee: {
     id: string;
@@ -108,6 +109,9 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
         user.permissions
       ),
       effectivePermissions,
+      viewableDepartmentIds: Array.isArray(user.viewableDepartmentIds)
+        ? user.viewableDepartmentIds
+        : [],
       employeeId: user.employeeId ?? null,
       employee: user.employee ?? null,
     };

@@ -192,6 +192,9 @@ router.post(
             user.useCustomPermissions,
             user.permissions
           ),
+          viewableDepartmentIds: Array.isArray(user.viewableDepartmentIds)
+            ? user.viewableDepartmentIds
+            : [],
           employeeId: user.employeeId,
           employee: user.employee,
         },
@@ -230,6 +233,7 @@ router.get(
           useCustomPermissions: user.useCustomPermissions,
           permissions: user.permissions,
           effectivePermissions: user.effectivePermissions,
+          viewableDepartmentIds: user.viewableDepartmentIds,
           employeeId: user.employeeId,
           employee: user.employee,
         },

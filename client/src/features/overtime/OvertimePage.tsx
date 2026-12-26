@@ -269,6 +269,8 @@ export function OvertimePage() {
     queryClient.invalidateQueries({ queryKey: ['overtime-calendar'] });
     queryClient.invalidateQueries({ queryKey: ['overtime-badge'] });
     queryClient.invalidateQueries({ queryKey: ['comp-off-balance'] });
+    queryClient.invalidateQueries({ queryKey: ['employees-for-overtime'] });
+    queryClient.invalidateQueries({ queryKey: ['employees'] });
     queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] });
     queryClient.invalidateQueries({ queryKey: ['dashboard-leave-ledger'] });
     queryClient.invalidateQueries({ queryKey: ['hr-notifications'] });
@@ -947,8 +949,9 @@ export function OvertimePage() {
                           </tr>
                           {dept.employees.map((emp, idx) => {
                             const carry = emp.carryOverHours ?? 0;
+                            const opening = emp.openingBalanceHours ?? carry;
                             const remPeriod =
-                              carry + emp.totalApprovedHours - emp.usedCompOffHoursInPeriod;
+                              opening + emp.totalApprovedHours - emp.usedCompOffHoursInPeriod;
                             return (
                               <tr key={emp.employeeId} className="hover:bg-zinc-50">
                                 <td className="px-3 py-2 text-center text-zinc-500">{idx + 1}</td>
@@ -968,6 +971,11 @@ export function OvertimePage() {
                                       })
                                     }
                                   />
+                                  {opening !== carry && (
+                                    <div className="text-[10px] font-medium text-indigo-700 tabular-nums">
+                                      Đầu kỳ: {fmtHours(opening)}h
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="px-3 py-2 text-center font-semibold text-emerald-700 tabular-nums">
                                   {fmtHours(emp.totalApprovedHours)}h
@@ -1570,7 +1578,8 @@ function OvertimeFormModal({
       return [];
     },
     enabled: open && !editingItem,
-    staleTime: 60 * 1000,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
   useEffect(() => {
@@ -1830,7 +1839,8 @@ function DeductCompOffModal({
       return [];
     },
     enabled: open && !editingItem,
-    staleTime: 60 * 1000,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
   useEffect(() => {

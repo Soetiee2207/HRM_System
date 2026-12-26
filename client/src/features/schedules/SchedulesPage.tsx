@@ -61,6 +61,7 @@ import { cn } from '@/lib/utils';
 export function SchedulesPage() {
   const { user, activeWeekNumber } = useAuth();
   const canViewAllDepts = hasPermission(user, 'schedules.view_all_depts');
+  const canViewOtherDepts = hasPermission(user, 'schedules.view_other_depts');
   const canEditAllDepts = hasPermission(user, 'schedules.edit_all_depts');
   const canLockUnlock = hasPermission(user, 'schedules.lock_unlock');
   const canExcelIo = hasPermission(user, 'schedules.excel_io');
@@ -106,7 +107,19 @@ export function SchedulesPage() {
     Number.isInteger(urlWeekParam) && urlWeekParam >= 1 && urlWeekParam <= 53
       ? urlWeekParam
       : weeksData?.activeWeekNumber || activeWeekNumber || 1;
-  const selectedDeptId = isAdminOrHR ? searchParams.get('dept') || '' : '';
+  const { data: allDepartments } = useQuery<
+    Array<Department & { isOwnDepartment?: boolean; isReadOnly?: boolean }>
+  >({
+    queryKey: ['schedule-viewable-departments'],
+    queryFn: async () => {
+      const res = await http.get('/schedules/viewable-departments');
+      return res.data.data;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+  const canPickDept =
+    isAdminOrHR || (canViewOtherDepts && (allDepartments?.length ?? 0) > 1);
+  const selectedDeptId = canPickDept ? searchParams.get('dept') || '' : '';
   const viewMode = searchParams.get('view') === 'kitchen' ? 'kitchen' : 'detailed';
 
   const setViewMode = (mode: 'detailed' | 'kitchen') => {
@@ -142,15 +155,6 @@ export function SchedulesPage() {
     }
     setSearchParams(params, { replace: true });
   };
-
-  const { data: allDepartments } = useQuery<Department[]>({
-    queryKey: ['departments-list'],
-    queryFn: async () => {
-      const res = await http.get('/departments');
-      return res.data.data;
-    },
-    staleTime: 5 * 60 * 1000,
-  });
 
   const weeklyQueryKey = useMemo(
     () => ['weekly-schedule', 2027, weekNumber, selectedDeptId, empTypeFilter] as const,
@@ -807,7 +811,7 @@ export function SchedulesPage() {
                 className="h-10 text-xs"
               />
             </div>
-            {isAdminOrHR && (
+            {canPickDept && (
               <div>
                 <label className="mb-1 block text-xs font-semibold text-zinc-700">Bộ phận</label>
                 <Select
@@ -815,10 +819,14 @@ export function SchedulesPage() {
                   onChange={(e) => setSelectedDeptId(e.target.value)}
                   className="h-10 w-full text-xs"
                 >
-                  <option value="">Tất cả bộ phận</option>
+                  <option value="">
+                    {isAdminOrHR
+                      ? `Tất cả bộ phận (${allDepartments?.length ?? 0})`
+                      : `Bộ phận của tôi & được xem (${allDepartments?.length ?? 0})`}
+                  </option>
                   {(allDepartments ?? []).map((d) => (
                     <option key={d.id} value={d.id}>
-                      {d.code} — {d.name}
+                      {d.code} — {d.name}{d.isReadOnly ? ' (Chỉ xem)' : ''}
                     </option>
                   ))}
                 </Select>
@@ -940,16 +948,20 @@ export function SchedulesPage() {
           )}
 
           {/* Department filter */}
-          {isAdminOrHR ? (
+          {canPickDept ? (
             <Select
               value={selectedDeptId}
               onChange={(e) => setSelectedDeptId(e.target.value)}
-              className="h-8 w-44 text-xs"
+              className="h-8 w-52 text-xs"
             >
-              <option value="">Tất cả bộ phận ({allDepartments?.length ?? 11})</option>
+              <option value="">
+                {isAdminOrHR
+                  ? `Tất cả bộ phận (${allDepartments?.length ?? 12})`
+                  : `Bộ phận của tôi & được xem (${allDepartments?.length ?? 0})`}
+              </option>
               {(allDepartments ?? []).map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.code} — {d.name}
+                  {d.code} — {d.name}{d.isReadOnly ? ' (Chỉ xem)' : ''}
                 </option>
               ))}
             </Select>
@@ -1805,6 +1817,12 @@ function DepartmentSection({
             {dept.lockMode === 'MANUAL_UNLOCKED' && (
               <Badge tone="info">
                 Đang mở khóa bởi Admin{dept.lockReason ? ` (${dept.lockReason})` : ''}
+              </Badge>
+            )}
+            {!canEdit && dept.lockMode !== 'MANUAL_LOCKED' && dept.lockMode !== 'AUTO_PAST' && (
+              <Badge tone="warning" className="gap-1">
+                <Lock className="h-2.5 w-2.5" />
+                <span>Chỉ xem (BP khác)</span>
               </Badge>
             )}
           </button>

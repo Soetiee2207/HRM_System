@@ -104,6 +104,7 @@ const OFF_DEFAULT_WORK_UNITS: Record<string, number> = {
   BL: 1.0,
   '1/2 NP': 1.0,
   '1/2NP': 1.0,
+  '1/2P': 1.0,
   '1/2 NL': 1.0,
   '1/2NL': 1.0,
   '1/2 NBL': 1.0,

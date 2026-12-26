@@ -30,6 +30,7 @@ const createUserSchema = z.object({
   isActive: z.boolean().optional().default(true),
   useCustomPermissions: z.boolean().optional().default(false),
   permissions: z.array(permissionKeySchema).optional().default([]),
+  viewableDepartmentIds: z.array(z.string().uuid()).optional().default([]),
 });
 
 const updateUserSchema = z.object({
@@ -40,11 +41,13 @@ const updateUserSchema = z.object({
   isActive: z.boolean().optional(),
   useCustomPermissions: z.boolean().optional(),
   permissions: z.array(permissionKeySchema).optional(),
+  viewableDepartmentIds: z.array(z.string().uuid()).optional(),
 });
 
 const updatePermissionsSchema = z.object({
   useCustomPermissions: z.boolean(),
   permissions: z.array(permissionKeySchema).default([]),
+  viewableDepartmentIds: z.array(z.string().uuid()).optional(),
 });
 
 const resetPasswordSchema = z.object({
@@ -56,11 +59,15 @@ function formatUserAccount<
     role: 'ADMIN' | 'HR_MANAGER' | 'DEPARTMENT_MANAGER' | 'CADDIE';
     useCustomPermissions: boolean;
     permissions: string[];
+    viewableDepartmentIds?: string[];
   },
 >(user: T) {
   return {
     ...user,
     permissions: sanitizePermissions(user.permissions),
+    viewableDepartmentIds: Array.isArray(user.viewableDepartmentIds)
+      ? Array.from(new Set(user.viewableDepartmentIds))
+      : [],
     effectivePermissions: resolveEffectivePermissions(
       user.role,
       user.useCustomPermissions,
@@ -113,6 +120,7 @@ router.get(
         isActive: true,
         useCustomPermissions: true,
         permissions: true,
+        viewableDepartmentIds: true,
         lastLoginAt: true,
         createdAt: true,
         department: { select: { id: true, code: true, name: true } },
@@ -136,6 +144,12 @@ router.post(
     const passwordHash = await bcrypt.hash(body.password, 10);
     const useCustom = body.role === 'ADMIN' ? false : body.useCustomPermissions;
     const sanitizedPerms = useCustom ? sanitizePermissions(body.permissions) : [];
+    const nextViewableDeptIds =
+      useCustom && sanitizedPerms.includes('schedules.view_other_depts')
+        ? Array.from(new Set(body.viewableDepartmentIds)).filter(
+            (id) => id !== (body.departmentId ?? null)
+          )
+        : [];
 
     const created = await prisma.user.create({
       data: {
@@ -148,6 +162,7 @@ router.post(
         isActive: body.isActive,
         useCustomPermissions: useCustom,
         permissions: sanitizedPerms,
+        viewableDepartmentIds: nextViewableDeptIds,
       },
       select: {
         id: true,
@@ -159,6 +174,7 @@ router.post(
         isActive: true,
         useCustomPermissions: true,
         permissions: true,
+        viewableDepartmentIds: true,
         lastLoginAt: true,
         createdAt: true,
         department: { select: { id: true, code: true, name: true } },
@@ -224,6 +240,16 @@ router.patch(
         : body.permissions !== undefined
           ? sanitizePermissions(body.permissions)
           : existing.permissions;
+    const rawViewable =
+      body.viewableDepartmentIds !== undefined
+        ? body.viewableDepartmentIds
+        : existing.viewableDepartmentIds;
+    const nextViewableDeptIds =
+      nextRole === 'ADMIN'
+        ? []
+        : nextUseCustom && nextPerms.includes('schedules.view_other_depts')
+          ? Array.from(new Set(rawViewable)).filter((id) => id !== nextDepartmentId)
+          : [];
 
     const updated = await prisma.user.update({
       where: { id: targetId },
@@ -235,6 +261,7 @@ router.patch(
         ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
         useCustomPermissions: nextUseCustom,
         permissions: nextPerms,
+        viewableDepartmentIds: nextViewableDeptIds,
       },
       select: {
         id: true,
@@ -246,6 +273,7 @@ router.patch(
         isActive: true,
         useCustomPermissions: true,
         permissions: true,
+        viewableDepartmentIds: true,
         lastLoginAt: true,
         createdAt: true,
         department: { select: { id: true, code: true, name: true } },
@@ -304,12 +332,23 @@ router.patch(
     const sanitizedPerms = body.useCustomPermissions
       ? sanitizePermissions(body.permissions)
       : [];
+    const nextViewableDeptIds =
+      body.useCustomPermissions && sanitizedPerms.includes('schedules.view_other_depts')
+        ? Array.from(
+            new Set(
+              body.viewableDepartmentIds !== undefined
+                ? body.viewableDepartmentIds
+                : existing.viewableDepartmentIds
+            )
+          ).filter((id) => id !== existing.departmentId)
+        : [];
 
     const updated = await prisma.user.update({
       where: { id: targetId },
       data: {
         useCustomPermissions: body.useCustomPermissions,
         permissions: sanitizedPerms,
+        viewableDepartmentIds: nextViewableDeptIds,
       },
       select: {
         id: true,
@@ -321,6 +360,7 @@ router.patch(
         isActive: true,
         useCustomPermissions: true,
         permissions: true,
+        viewableDepartmentIds: true,
         lastLoginAt: true,
         createdAt: true,
         department: { select: { id: true, code: true, name: true } },
@@ -343,8 +383,10 @@ router.patch(
       metadata: {
         previousUseCustom: existing.useCustomPermissions,
         previousPermissions: existing.permissions,
+        previousViewableDepartmentIds: existing.viewableDepartmentIds,
         useCustomPermissions: updated.useCustomPermissions,
         permissions: sanitizedPerms,
+        viewableDepartmentIds: nextViewableDeptIds,
       },
     });
 

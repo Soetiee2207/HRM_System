@@ -14,6 +14,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { createHrNotification } from '../../utils/hrNotification.util';
 import { cancelActiveLeaveRequestsForCells } from '../../utils/leaveCancel.util';
+import { getEmployeeCompOffBreakdown, recomputeEmployeeCompOffBalance } from '../overtime/compOffBalance.util';
 import { dispatchPushForNotification } from '../push/push.service';
 import {
   evaluateShift,
@@ -700,37 +701,12 @@ router.post(
       );
 
       if (isNbg && compOffHoursVal != null) {
-        const [freshEmp, pendingOtherNbgs] = await Promise.all([
-          tx.employee.findUnique({
-            where: { id: employee.id },
-            select: { compOffBalance: true },
-          }),
-          tx.leaveRequest.findMany({
-            where: {
-              employeeId: employee.id,
-              requestedShiftCode: 'NBG',
-              status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR'] },
-            },
-            select: { compOffHours: true },
-          }),
-        ]);
-        const usedPending = pendingOtherNbgs.reduce(
-          (sum, item) => sum + (item.compOffHours ? Number(item.compOffHours) : 0),
-          0
-        );
-        const availableHours = Math.max(
-          0,
-          Math.round((Number(freshEmp?.compOffBalance ?? 0) - usedPending) * 100) / 100
-        );
-        if (compOffHoursVal > availableHours) {
+        const bal = await getEmployeeCompOffBreakdown(tx, employee.id);
+        if (compOffHoursVal > bal.availableHours) {
           throw Errors.validation(
-            `Số giờ nghỉ bù còn lại của ${employee.fullName} là ${availableHours}h (không đủ để nghỉ ${compOffHoursVal}h).`
+            `Số giờ nghỉ bù còn lại của ${employee.fullName} là ${bal.availableHours}h (TC tồn ${bal.carryOverHours}h + TC duyệt ${bal.earnedApprovedHours}h − Đã dùng/chờ ${Math.round((bal.usedApprovedHours + bal.usedPendingHours) * 100) / 100}h), không đủ để nghỉ ${compOffHoursVal}h.`
           );
         }
-        await tx.employee.update({
-          where: { id: employee.id },
-          data: { compOffBalance: { decrement: new Prisma.Decimal(compOffHoursVal) } },
-        });
       }
 
       const leaveCreated = await tx.leaveRequest.create({
@@ -756,6 +732,10 @@ router.post(
         },
         include: LEAVE_INCLUDE,
       });
+
+      if (isNbg || cancelledLeaves.some((c) => c.refundedCompOffHours > 0)) {
+        await recomputeEmployeeCompOffBalance(tx, employee.id);
+      }
 
       const upsertedSchedule = await tx.dailySchedule.upsert({
         where: {

@@ -27,9 +27,13 @@ import {
   aggregateOvertimeByEmployee,
   calculateOvertimeHours,
   getOvertimePeriodKey,
-  groupCompOffIncrements,
   hasOvertimeOverlap,
 } from './overtime.util';
+import {
+  computePeriodOpeningBalance,
+  getEmployeeCompOffBreakdown,
+  recomputeEmployeeCompOffBalance,
+} from './compOffBalance.util';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -315,77 +319,119 @@ async function buildOvertimeSummaryData(params: {
 }) {
   const search = params.search?.trim() ?? '';
   const range = getDateRangeForOvertimeFilter(params.year, params.month);
+  const cycleStartDt = parseYMD(`${params.year - 1}-12-21`);
+  const needsPriorBalance = Boolean(params.month && params.month > 1 && range.gte > cycleStartDt);
 
-  const [departments, otRecords, nbgLeaves, carryOvers] = await Promise.all([
-    prisma.department.findMany({
-      where: {
-        isActive: true,
-        ...(params.scopedDeptId ? { id: params.scopedDeptId } : {}),
-      },
-      include: {
-        employees: {
-          where: {
-            status: 'ACTIVE',
-            ...(search
-              ? {
-                  OR: [
-                    { fullName: { contains: search, mode: 'insensitive' } },
-                    { employeeCode: { contains: search, mode: 'insensitive' } },
-                    { position: { contains: search, mode: 'insensitive' } },
-                  ],
-                }
-              : {}),
-          },
-          select: {
-            id: true,
-            employeeCode: true,
-            caddieNumber: true,
-            fullName: true,
-            position: true,
-            teamName: true,
-            sortOrder: true,
-            compOffBalance: true,
-          },
-          orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
+  const [departments, otRecords, nbgLeaves, carryOvers, priorOtRecords, priorNbgLeaves] =
+    await Promise.all([
+      prisma.department.findMany({
+        where: {
+          isActive: true,
+          ...(params.scopedDeptId ? { id: params.scopedDeptId } : {}),
         },
-      },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    }),
-    prisma.overtimeRecord.findMany({
-      where: {
-        workDate: { gte: range.gte, lte: range.lte },
-        ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
-        status: { in: ['PENDING_HR', 'APPROVED'] },
-      },
-      select: {
-        employeeId: true,
-        hours: true,
-        multiplier: true,
-        compensationType: true,
-        entryType: true,
-        status: true,
-      },
-    }),
-    prisma.leaveRequest.findMany({
-      where: {
-        workDate: { gte: range.gte, lte: range.lte },
-        ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
-        requestedShiftCode: 'NBG',
-        status: 'APPROVED',
-      },
-      select: {
-        employeeId: true,
-        compOffHours: true,
-      },
-    }),
-    prisma.employeeOvertimeCarryOver.findMany({
-      where: {
-        year: params.year,
-        ...(params.scopedDeptId ? { employee: { departmentId: params.scopedDeptId } } : {}),
-      },
-      select: { employeeId: true, carryOverHours: true, note: true },
-    }),
-  ]);
+        include: {
+          employees: {
+            where: {
+              status: 'ACTIVE',
+              ...(search
+                ? {
+                    OR: [
+                      { fullName: { contains: search, mode: 'insensitive' } },
+                      { employeeCode: { contains: search, mode: 'insensitive' } },
+                      { position: { contains: search, mode: 'insensitive' } },
+                    ],
+                  }
+                : {}),
+            },
+            select: {
+              id: true,
+              employeeCode: true,
+              caddieNumber: true,
+              fullName: true,
+              position: true,
+              teamName: true,
+              sortOrder: true,
+              compOffBalance: true,
+            },
+            orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
+          },
+        },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      }),
+      prisma.overtimeRecord.findMany({
+        where: {
+          workDate: { gte: range.gte, lte: range.lte },
+          ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
+          status: { in: ['PENDING_HR', 'APPROVED'] },
+        },
+        select: {
+          employeeId: true,
+          hours: true,
+          multiplier: true,
+          compensationType: true,
+          entryType: true,
+          status: true,
+        },
+      }),
+      prisma.leaveRequest.findMany({
+        where: {
+          workDate: { gte: range.gte, lte: range.lte },
+          ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
+          requestedShiftCode: 'NBG',
+          status: 'APPROVED',
+        },
+        select: {
+          employeeId: true,
+          compOffHours: true,
+        },
+      }),
+      prisma.employeeOvertimeCarryOver.findMany({
+        where: {
+          year: params.year,
+          ...(params.scopedDeptId ? { employee: { departmentId: params.scopedDeptId } } : {}),
+        },
+        select: { employeeId: true, carryOverHours: true, note: true },
+      }),
+      needsPriorBalance
+        ? prisma.overtimeRecord.findMany({
+            where: {
+              workDate: { gte: cycleStartDt, lt: range.gte },
+              ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
+              status: 'APPROVED',
+            },
+            select: { employeeId: true, hours: true, entryType: true },
+          })
+        : Promise.resolve([]),
+      needsPriorBalance
+        ? prisma.leaveRequest.findMany({
+            where: {
+              workDate: { gte: cycleStartDt, lt: range.gte },
+              ...(params.scopedDeptId ? { departmentId: params.scopedDeptId } : {}),
+              requestedShiftCode: 'NBG',
+              status: 'APPROVED',
+            },
+            select: { employeeId: true, compOffHours: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+  const priorOtByEmp = new Map<string, number>();
+  const priorDeductByEmp = new Map<string, number>();
+  for (const r of priorOtRecords) {
+    const h = Number(r.hours);
+    if (r.entryType === 'COMP_OFF_DEDUCT') {
+      priorDeductByEmp.set(r.employeeId, round2((priorDeductByEmp.get(r.employeeId) ?? 0) + h));
+    } else {
+      priorOtByEmp.set(r.employeeId, round2((priorOtByEmp.get(r.employeeId) ?? 0) + h));
+    }
+  }
+  const priorNbgByEmp = new Map<string, number>();
+  for (const lr of priorNbgLeaves) {
+    const h = lr.compOffHours ? Number(lr.compOffHours) : 0;
+    if (h > 0) {
+      priorNbgByEmp.set(lr.employeeId, round2((priorNbgByEmp.get(lr.employeeId) ?? 0) + h));
+    }
+  }
 
   const carryOverByEmp = new Map<string, { hours: number; note: string | null }>();
   for (const co of carryOvers) {
@@ -450,11 +496,17 @@ async function buildOvertimeSummaryData(params: {
           };
           const co = carryOverByEmp.get(emp.id);
           const carryOverHours = co?.hours ?? 0;
+          const openingBalanceHours = computePeriodOpeningBalance({
+            carryOverHours,
+            priorOvertimeApprovedHours: priorOtByEmp.get(emp.id) ?? 0,
+            priorDeductApprovedHours: priorDeductByEmp.get(emp.id) ?? 0,
+            priorNbgApprovedHours: priorNbgByEmp.get(emp.id) ?? 0,
+          });
           const usedCompOffHoursInPeriod = round2(
             (usedNbgByEmp.get(emp.id) ?? 0) + agg.deductedHours
           );
           const remainingPeriodHours = round2(
-            carryOverHours + agg.totalApprovedHours - usedCompOffHoursInPeriod
+            openingBalanceHours + agg.totalApprovedHours - usedCompOffHoursInPeriod
           );
           const remainingCompOffBalance = round2(Number(emp.compOffBalance));
 
@@ -466,6 +518,7 @@ async function buildOvertimeSummaryData(params: {
             departmentCode: dept.code,
             ...agg,
             carryOverHours,
+            openingBalanceHours,
             carryOverNote: co?.note ?? null,
             usedCompOffHoursInPeriod,
             remainingPeriodHours,
@@ -596,97 +649,139 @@ async function buildOvertimeCalendarData(params: {
   const period = getTimesheetPeriod(params.year, params.month);
   const startDt = parseYMD(period.startDate);
   const endDt = parseYMD(period.endDate);
+  const cycleStartDt = parseYMD(`${params.year - 1}-12-21`);
+  const needsPriorBalance = params.month > 1 && startDt > cycleStartDt;
   const search = params.search?.trim() ?? '';
 
-  const [lock, departments, otRecords, nbgLeaves, nbgSchedules, carryOvers] = await Promise.all([
-    prisma.overtimePeriodLock.findUnique({
-      where: { uq_overtime_period_lock: { year: params.year, month: params.month } },
-      include: { updatedBy: { select: { fullName: true } } },
-    }),
-    prisma.department.findMany({
-      where: {
-        isActive: true,
-        ...(params.departmentId ? { id: params.departmentId } : {}),
-      },
-      include: {
-        employees: {
-          where: {
-            status: 'ACTIVE',
-            ...(search
-              ? {
-                  OR: [
-                    { fullName: { contains: search, mode: 'insensitive' } },
-                    { employeeCode: { contains: search, mode: 'insensitive' } },
-                    { caddieNumber: { contains: search, mode: 'insensitive' } },
-                    { position: { contains: search, mode: 'insensitive' } },
-                  ],
-                }
-              : {}),
-          },
-          select: {
-            id: true,
-            employeeCode: true,
-            caddieNumber: true,
-            fullName: true,
-            position: true,
-            teamName: true,
-            sortOrder: true,
-            compOffBalance: true,
-          },
-          orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
+  const [lock, departments, otRecords, nbgLeaves, nbgSchedules, carryOvers, priorOtRecords, priorNbgLeaves] =
+    await Promise.all([
+      prisma.overtimePeriodLock.findUnique({
+        where: { uq_overtime_period_lock: { year: params.year, month: params.month } },
+        include: { updatedBy: { select: { fullName: true } } },
+      }),
+      prisma.department.findMany({
+        where: {
+          isActive: true,
+          ...(params.departmentId ? { id: params.departmentId } : {}),
         },
-      },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    }),
-    prisma.overtimeRecord.findMany({
-      where: {
-        workDate: { gte: startDt, lte: endDt },
-        status: 'APPROVED',
-        ...(params.departmentId ? { departmentId: params.departmentId } : {}),
-      },
-      select: {
-        employeeId: true,
-        workDate: true,
-        startTime: true,
-        endTime: true,
-        hours: true,
-        entryType: true,
-        reason: true,
-      },
-    }),
-    prisma.leaveRequest.findMany({
-      where: {
-        workDate: { gte: startDt, lte: endDt },
-        requestedShiftCode: 'NBG',
-        status: 'APPROVED',
-        ...(params.departmentId ? { departmentId: params.departmentId } : {}),
-      },
-      select: {
-        employeeId: true,
-        workDate: true,
-        compOffHours: true,
-        reason: true,
-      },
-    }),
-    prisma.dailySchedule.findMany({
-      where: {
-        workDate: { gte: startDt, lte: endDt },
-        shiftCode: 'NBG',
-        ...(params.departmentId ? { employee: { departmentId: params.departmentId } } : {}),
-      },
-      select: {
-        employeeId: true,
-        workDate: true,
-      },
-    }),
-    prisma.employeeOvertimeCarryOver.findMany({
-      where: {
-        year: params.year,
-        ...(params.departmentId ? { employee: { departmentId: params.departmentId } } : {}),
-      },
-      select: { employeeId: true, carryOverHours: true, note: true },
-    }),
-  ]);
+        include: {
+          employees: {
+            where: {
+              status: 'ACTIVE',
+              ...(search
+                ? {
+                    OR: [
+                      { fullName: { contains: search, mode: 'insensitive' } },
+                      { employeeCode: { contains: search, mode: 'insensitive' } },
+                      { caddieNumber: { contains: search, mode: 'insensitive' } },
+                      { position: { contains: search, mode: 'insensitive' } },
+                    ],
+                  }
+                : {}),
+            },
+            select: {
+              id: true,
+              employeeCode: true,
+              caddieNumber: true,
+              fullName: true,
+              position: true,
+              teamName: true,
+              sortOrder: true,
+              compOffBalance: true,
+            },
+            orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
+          },
+        },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      }),
+      prisma.overtimeRecord.findMany({
+        where: {
+          workDate: { gte: startDt, lte: endDt },
+          status: 'APPROVED',
+          ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+        },
+        select: {
+          employeeId: true,
+          workDate: true,
+          startTime: true,
+          endTime: true,
+          hours: true,
+          entryType: true,
+          reason: true,
+        },
+      }),
+      prisma.leaveRequest.findMany({
+        where: {
+          workDate: { gte: startDt, lte: endDt },
+          requestedShiftCode: 'NBG',
+          status: 'APPROVED',
+          ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+        },
+        select: {
+          employeeId: true,
+          workDate: true,
+          compOffHours: true,
+          reason: true,
+        },
+      }),
+      prisma.dailySchedule.findMany({
+        where: {
+          workDate: { gte: startDt, lte: endDt },
+          shiftCode: 'NBG',
+          ...(params.departmentId ? { employee: { departmentId: params.departmentId } } : {}),
+        },
+        select: {
+          employeeId: true,
+          workDate: true,
+        },
+      }),
+      prisma.employeeOvertimeCarryOver.findMany({
+        where: {
+          year: params.year,
+          ...(params.departmentId ? { employee: { departmentId: params.departmentId } } : {}),
+        },
+        select: { employeeId: true, carryOverHours: true, note: true },
+      }),
+      needsPriorBalance
+        ? prisma.overtimeRecord.findMany({
+            where: {
+              workDate: { gte: cycleStartDt, lt: startDt },
+              status: 'APPROVED',
+              ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+            },
+            select: { employeeId: true, hours: true, entryType: true },
+          })
+        : Promise.resolve([]),
+      needsPriorBalance
+        ? prisma.leaveRequest.findMany({
+            where: {
+              workDate: { gte: cycleStartDt, lt: startDt },
+              requestedShiftCode: 'NBG',
+              status: 'APPROVED',
+              ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+            },
+            select: { employeeId: true, compOffHours: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+  const priorOtByEmp = new Map<string, number>();
+  const priorDeductByEmp = new Map<string, number>();
+  for (const r of priorOtRecords) {
+    const h = Number(r.hours);
+    if (r.entryType === 'COMP_OFF_DEDUCT') {
+      priorDeductByEmp.set(r.employeeId, round2((priorDeductByEmp.get(r.employeeId) ?? 0) + h));
+    } else {
+      priorOtByEmp.set(r.employeeId, round2((priorOtByEmp.get(r.employeeId) ?? 0) + h));
+    }
+  }
+  const priorNbgByEmp = new Map<string, number>();
+  for (const lr of priorNbgLeaves) {
+    const h = lr.compOffHours ? Number(lr.compOffHours) : 0;
+    if (h > 0) {
+      priorNbgByEmp.set(lr.employeeId, round2((priorNbgByEmp.get(lr.employeeId) ?? 0) + h));
+    }
+  }
 
   const carryOverByEmp = new Map<string, { hours: number; note: string | null }>();
   for (const co of carryOvers) {
@@ -774,14 +869,20 @@ async function buildOvertimeCalendarData(params: {
         const cells = cellMap.get(emp.id) ?? {};
         const co = carryOverByEmp.get(emp.id);
         const carryOverHours = co?.hours ?? 0;
+        const openingBalanceHours = computePeriodOpeningBalance({
+          carryOverHours,
+          priorOvertimeApprovedHours: priorOtByEmp.get(emp.id) ?? 0,
+          priorDeductApprovedHours: priorDeductByEmp.get(emp.id) ?? 0,
+          priorNbgApprovedHours: priorNbgByEmp.get(emp.id) ?? 0,
+        });
         let empOt = 0;
         let empComp = 0;
         for (const c of Object.values(cells)) {
           empOt = round2(empOt + c.overtimeHours);
           empComp = round2(empComp + c.compOffHours);
         }
-        const rem = round2(carryOverHours + empOt - empComp);
-        deptCarry = round2(deptCarry + carryOverHours);
+        const rem = round2(openingBalanceHours + empOt - empComp);
+        deptCarry = round2(deptCarry + openingBalanceHours);
         deptOt = round2(deptOt + empOt);
         deptComp = round2(deptComp + empComp);
 
@@ -794,6 +895,7 @@ async function buildOvertimeCalendarData(params: {
           departmentCode: dept.code,
           compOffBalance: round2(Number(emp.compOffBalance)),
           carryOverHours,
+          openingBalanceHours,
           carryOverNote: co?.note ?? null,
           cells,
           totalOvertimeHours: empOt,
@@ -900,25 +1002,29 @@ router.put(
     resolveOvertimeDeptScope(req, employee.departmentId);
 
     const roundedHours = round2(body.carryOverHours);
-    const upserted = await prisma.employeeOvertimeCarryOver.upsert({
-      where: {
-        uq_emp_ot_carryover_year: {
+    const { upserted, breakdown } = await prisma.$transaction(async (tx) => {
+      const saved = await tx.employeeOvertimeCarryOver.upsert({
+        where: {
+          uq_emp_ot_carryover_year: {
+            employeeId: body.employeeId,
+            year: body.year,
+          },
+        },
+        create: {
           employeeId: body.employeeId,
           year: body.year,
+          carryOverHours: roundedHours,
+          note: body.note?.trim() || null,
+          updatedById: req.user!.id,
         },
-      },
-      create: {
-        employeeId: body.employeeId,
-        year: body.year,
-        carryOverHours: roundedHours,
-        note: body.note?.trim() || null,
-        updatedById: req.user!.id,
-      },
-      update: {
-        carryOverHours: roundedHours,
-        note: body.note !== undefined ? body.note?.trim() || null : undefined,
-        updatedById: req.user!.id,
-      },
+        update: {
+          carryOverHours: roundedHours,
+          note: body.note !== undefined ? body.note?.trim() || null : undefined,
+          updatedById: req.user!.id,
+        },
+      });
+      const bal = await recomputeEmployeeCompOffBalance(tx, body.employeeId);
+      return { upserted: saved, breakdown: bal };
     });
 
     await recordSystemLog({
@@ -928,7 +1034,7 @@ router.put(
       targetType: 'EmployeeOvertimeCarryOver',
       targetId: upserted.id,
       targetLabel: `${employee.fullName} (${body.year})`,
-      summary: `Cập nhật TC tồn năm trước cho ${employee.fullName} (${employee.employeeCode}) năm ${body.year}: ${roundedHours}h`,
+      summary: `Cập nhật TC tồn năm trước cho ${employee.fullName} (${employee.employeeCode}) năm ${body.year}: ${roundedHours}h (Quỹ bù mới: ${breakdown.currentBalance}h)`,
     });
 
     res.json({
@@ -937,6 +1043,8 @@ router.put(
         employeeId: upserted.employeeId,
         year: upserted.year,
         carryOverHours: Number(upserted.carryOverHours),
+        compOffBalance: breakdown.currentBalance,
+        availableHours: breakdown.availableHours,
         note: upserted.note,
       },
     });
@@ -1250,56 +1358,13 @@ router.get(
         employeeCode: true,
         fullName: true,
         departmentId: true,
-        compOffBalance: true,
       },
     });
     if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
 
-    resolveScopedDepartmentId(req, employee.departmentId);
+    resolveOvertimeDeptScope(req, employee.departmentId);
 
-    const [otRows, nbgRequests] = await Promise.all([
-      prisma.overtimeRecord.findMany({
-        where: {
-          employeeId,
-          status: { in: ['APPROVED', 'PENDING_HR'] },
-        },
-        select: { hours: true, status: true, entryType: true },
-      }),
-      prisma.leaveRequest.findMany({
-        where: {
-          employeeId,
-          requestedShiftCode: 'NBG',
-          status: { in: ['APPROVED', 'PENDING_DEPT_MANAGER', 'PENDING_HR'] },
-        },
-        select: { compOffHours: true, status: true },
-      }),
-    ]);
-
-    let earnedApprovedHours = 0;
-    let earnedPendingHours = 0;
-    let deductedApprovedHours = 0;
-    let deductedPendingHours = 0;
-    for (const r of otRows) {
-      const h = Number(r.hours);
-      if (r.entryType === 'COMP_OFF_DEDUCT') {
-        if (r.status === 'APPROVED') deductedApprovedHours += h;
-        else deductedPendingHours += h;
-      } else {
-        if (r.status === 'APPROVED') earnedApprovedHours += h;
-        else earnedPendingHours += h;
-      }
-    }
-
-    let usedApprovedHours = deductedApprovedHours;
-    let usedPendingHours = deductedPendingHours;
-    for (const lr of nbgRequests) {
-      const h = lr.compOffHours ? Number(lr.compOffHours) : 0;
-      if (lr.status === 'APPROVED') usedApprovedHours += h;
-      else usedPendingHours += h;
-    }
-
-    const currentBalance = round2(Number(employee.compOffBalance));
-    const availableHours = Math.max(0, round2(currentBalance - usedPendingHours));
+    const breakdown = await getEmployeeCompOffBreakdown(prisma, employeeId);
 
     res.json({
       success: true,
@@ -1307,12 +1372,13 @@ router.get(
         employeeId: employee.id,
         employeeCode: employee.employeeCode,
         fullName: employee.fullName,
-        currentBalance,
-        earnedApprovedHours: round2(earnedApprovedHours),
-        earnedPendingHours: round2(earnedPendingHours),
-        usedApprovedHours: round2(usedApprovedHours),
-        usedPendingHours: round2(usedPendingHours),
-        availableHours,
+        carryOverHours: breakdown.carryOverHours,
+        currentBalance: breakdown.currentBalance,
+        earnedApprovedHours: breakdown.earnedApprovedHours,
+        earnedPendingHours: breakdown.earnedPendingHours,
+        usedApprovedHours: breakdown.usedApprovedHours,
+        usedPendingHours: breakdown.usedPendingHours,
+        availableHours: breakdown.availableHours,
       },
     });
   })
@@ -1349,19 +1415,34 @@ router.post(
     }
 
     const validIds = records.map((r) => r.id);
-    const compIncrements = groupCompOffIncrements(
-      records.map((r) => ({
-        employeeId: r.employeeId,
-        hours: Number(r.hours),
-        compensationType: r.compensationType,
-        entryType: r.entryType,
-      }))
-    );
-
+    const affectedEmpIds = Array.from(new Set(records.map((r) => r.employeeId)));
     const totalHoursApproved = round2(records.reduce((s, r) => s + Number(r.hours), 0));
     const isDeptMgr = !isAdminOrHR(req.user!.role);
 
     await prisma.$transaction(async (tx) => {
+      if (req.user!.role !== 'ADMIN') {
+        const deductByEmp = new Map<string, number>();
+        const otByEmp = new Map<string, number>();
+        for (const rec of records) {
+          const h = Number(rec.hours);
+          if (rec.entryType === 'COMP_OFF_DEDUCT') {
+            deductByEmp.set(rec.employeeId, round2((deductByEmp.get(rec.employeeId) ?? 0) + h));
+          } else {
+            otByEmp.set(rec.employeeId, round2((otByEmp.get(rec.employeeId) ?? 0) + h));
+          }
+        }
+        for (const [empId, deductTotal] of deductByEmp.entries()) {
+          const bal = await getEmployeeCompOffBreakdown(tx, empId);
+          const projected = round2(bal.currentBalance + (otByEmp.get(empId) ?? 0) - deductTotal);
+          if (projected < 0) {
+            const empName = records.find((r) => r.employeeId === empId)?.employee.fullName ?? '';
+            throw Errors.validation(
+              `Không đủ quỹ bù giờ để duyệt trừ bù cho ${empName} (hiện còn ${bal.currentBalance}h).`
+            );
+          }
+        }
+      }
+
       await tx.overtimeRecord.updateMany({
         where: { id: { in: validIds } },
         data: {
@@ -1374,52 +1455,29 @@ router.post(
         },
       });
 
-      for (const [empId, deltaHours] of compIncrements.entries()) {
-        if (deltaHours > 0) {
-          await tx.employee.update({
-            where: { id: empId },
-            data: { compOffBalance: { increment: new Prisma.Decimal(deltaHours) } },
-          });
-        } else if (deltaHours < 0) {
-          await tx.employee.update({
-            where: { id: empId },
-            data: { compOffBalance: { decrement: new Prisma.Decimal(Math.abs(deltaHours)) } },
-          });
-        }
-      }
-
-      if (isDeptMgr) {
-        for (const rec of records) {
-          const isDeduct = rec.entryType === 'COMP_OFF_DEDUCT';
-          await createHrNotification({
-            db: tx,
-            skipPush: true,
-            category: 'OVERTIME',
-            eventType: 'OVERTIME_APPROVED_BY_MANAGER',
-            referenceType: 'OvertimeRecord',
-            referenceId: rec.id,
-            departmentId: rec.departmentId,
-            departmentCode: rec.department.code,
-            actorId: req.user!.id,
-            actorName: req.user!.nickname || req.user!.fullName,
-            employeeName: rec.employee.fullName,
-            employeeCode: rec.employee.employeeCode,
-            workDate: rec.workDate,
-            shiftCode: isDeduct ? `-${Number(rec.hours)}h` : `+${Number(rec.hours)}h`,
-            title: `${rec.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(rec.hours)}h cho ${rec.employee.fullName}`,
-            message: `Ngày ${formatYMD(rec.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
-          });
-        }
+      for (const empId of affectedEmpIds) {
+        await recomputeEmployeeCompOffBalance(tx, empId);
       }
     });
 
-    if (isDeptMgr && records.length > 0) {
-      await dispatchPushForNotification({
+    const actorLabel = req.user!.nickname || req.user!.fullName;
+    for (const rec of records) {
+      const isDeduct = rec.entryType === 'COMP_OFF_DEDUCT';
+      await createHrNotification({
         category: 'OVERTIME',
-        departmentId: records[0].departmentId,
+        eventType: 'OVERTIME_APPROVED_BY_MANAGER',
+        referenceType: 'OvertimeRecord',
+        referenceId: rec.id,
+        departmentId: rec.departmentId,
+        departmentCode: rec.department.code,
         actorId: req.user!.id,
-        title: `${req.user!.nickname || req.user!.fullName} đã duyệt hàng loạt ${records.length} phiếu tăng ca/trừ bù`,
-        message: `Tổng cộng ${totalHoursApproved}h.`,
+        actorName: actorLabel,
+        employeeName: rec.employee.fullName,
+        employeeCode: rec.employee.employeeCode,
+        workDate: rec.workDate,
+        shiftCode: isDeduct ? `-${Number(rec.hours)}h` : `+${Number(rec.hours)}h`,
+        title: `${rec.department.code}: ${actorLabel} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(rec.hours)}h cho ${rec.employee.fullName}`,
+        message: `Ngày ${formatYMD(rec.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
       });
     }
 
@@ -1526,7 +1584,7 @@ router.post(
     }
 
     for (const emp of employees) {
-      resolveScopedDepartmentId(req, emp.departmentId);
+      resolveOvertimeDeptScope(req, emp.departmentId);
     }
 
     const workDateObj = parseYMD(body.workDate);
@@ -1589,31 +1647,7 @@ router.post(
         });
 
         if (autoApprove) {
-          await tx.employee.update({
-            where: { id: emp.id },
-            data: { compOffBalance: { increment: new Prisma.Decimal(hours) } },
-          });
-        }
-
-        if (autoApprove && isDeptMgr) {
-          await createHrNotification({
-            db: tx,
-            skipPush: true,
-            category: 'OVERTIME',
-            eventType: 'OVERTIME_APPROVED_BY_MANAGER',
-            referenceType: 'OvertimeRecord',
-            referenceId: created.id,
-            departmentId: emp.departmentId,
-            departmentCode: emp.department.code,
-            actorId: req.user!.id,
-            actorName: req.user!.nickname || req.user!.fullName,
-            employeeName: emp.fullName,
-            employeeCode: emp.employeeCode,
-            workDate: workDateObj,
-            shiftCode: `+${hours}h`,
-            title: `${emp.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt tăng ca ${hours}h cho ${emp.fullName}`,
-            message: `Ngày ${body.workDate} (${body.startTime}–${body.endTime}) · Cộng quỹ bù giờ · ${body.reason.trim()}`,
-          });
+          await recomputeEmployeeCompOffBalance(tx, emp.id);
         }
 
         results.push(created);
@@ -1621,13 +1655,23 @@ router.post(
       return results;
     });
 
-    if (autoApprove && isDeptMgr && createdRecords.length > 0) {
-      await dispatchPushForNotification({
+    const otActorLabel = req.user!.nickname || req.user!.fullName;
+    for (const created of createdRecords) {
+      await createHrNotification({
         category: 'OVERTIME',
-        departmentId: createdRecords[0].departmentId,
+        eventType: autoApprove ? 'OVERTIME_APPROVED_BY_MANAGER' : 'OVERTIME_SUBMITTED',
+        referenceType: 'OvertimeRecord',
+        referenceId: created.id,
+        departmentId: created.departmentId,
+        departmentCode: created.department.code,
         actorId: req.user!.id,
-        title: `${req.user!.nickname || req.user!.fullName} đã duyệt tăng ca ${hours}h (${createdRecords.length} NV)`,
-        message: `Ngày ${body.workDate} (${body.startTime}–${body.endTime}) · ${body.reason.trim()}`,
+        actorName: otActorLabel,
+        employeeName: created.employee.fullName,
+        employeeCode: created.employee.employeeCode,
+        workDate: workDateObj,
+        shiftCode: `+${hours}h`,
+        title: `${created.department.code}: ${otActorLabel} ${autoApprove ? 'đã ghi nhận tăng ca' : 'đã gửi phiếu tăng ca'} ${hours}h cho ${created.employee.fullName}`,
+        message: `Ngày ${body.workDate} (${body.startTime}–${body.endTime}) · Cộng quỹ bù giờ · ${body.reason.trim()}`,
       });
     }
 
@@ -1680,12 +1724,14 @@ router.post(
 
     const canOverrideNegative = req.user!.role === 'ADMIN' && body.allowNegative;
     for (const emp of employees) {
-      resolveScopedDepartmentId(req, emp.departmentId);
-      const bal = Number(emp.compOffBalance);
-      if (!canOverrideNegative && hours > bal) {
-        throw Errors.validation(
-          `Quỹ bù giờ của ${emp.fullName} chỉ còn ${round2(bal)}h, không đủ để trừ ${hours}h.`
-        );
+      resolveOvertimeDeptScope(req, emp.departmentId);
+      if (!canOverrideNegative) {
+        const bal = await getEmployeeCompOffBreakdown(prisma, emp.id);
+        if (hours > bal.availableHours) {
+          throw Errors.validation(
+            `Quỹ bù giờ khả dụng của ${emp.fullName} chỉ còn ${bal.availableHours}h (TC tồn ${bal.carryOverHours}h + TC duyệt ${bal.earnedApprovedHours}h − Đã dùng/chờ ${round2(bal.usedApprovedHours + bal.usedPendingHours)}h), không đủ để trừ ${hours}h.`
+          );
+        }
       }
     }
 
@@ -1730,31 +1776,7 @@ router.post(
         });
 
         if (autoApprove) {
-          await tx.employee.update({
-            where: { id: emp.id },
-            data: { compOffBalance: { decrement: new Prisma.Decimal(hours) } },
-          });
-        }
-
-        if (autoApprove && isDeptMgr) {
-          await createHrNotification({
-            db: tx,
-            skipPush: true,
-            category: 'OVERTIME',
-            eventType: 'OVERTIME_APPROVED_BY_MANAGER',
-            referenceType: 'OvertimeRecord',
-            referenceId: created.id,
-            departmentId: emp.departmentId,
-            departmentCode: emp.department.code,
-            actorId: req.user!.id,
-            actorName: req.user!.nickname || req.user!.fullName,
-            employeeName: emp.fullName,
-            employeeCode: emp.employeeCode,
-            workDate: workDateObj,
-            shiftCode: `-${hours}h`,
-            title: `${emp.department.code}: ${req.user!.nickname || req.user!.fullName} đã trừ bù ${hours}h cho ${emp.fullName}`,
-            message: `Ngày ${body.workDate} · Lý do: ${body.reason.trim()}`,
-          });
+          await recomputeEmployeeCompOffBalance(tx, emp.id);
         }
 
         results.push(created);
@@ -1762,13 +1784,23 @@ router.post(
       return results;
     });
 
-    if (autoApprove && isDeptMgr && createdRecords.length > 0) {
-      await dispatchPushForNotification({
+    const deductActorLabel = req.user!.nickname || req.user!.fullName;
+    for (const created of createdRecords) {
+      await createHrNotification({
         category: 'OVERTIME',
-        departmentId: createdRecords[0].departmentId,
+        eventType: autoApprove ? 'OVERTIME_APPROVED_BY_MANAGER' : 'OVERTIME_SUBMITTED',
+        referenceType: 'OvertimeRecord',
+        referenceId: created.id,
+        departmentId: created.departmentId,
+        departmentCode: created.department.code,
         actorId: req.user!.id,
-        title: `${req.user!.nickname || req.user!.fullName} đã trừ bù ${hours}h (${createdRecords.length} NV)`,
-        message: `Ngày ${body.workDate} · ${body.reason.trim()}`,
+        actorName: deductActorLabel,
+        employeeName: created.employee.fullName,
+        employeeCode: created.employee.employeeCode,
+        workDate: workDateObj,
+        shiftCode: `-${hours}h`,
+        title: `${created.department.code}: ${deductActorLabel} ${autoApprove ? 'đã trừ bù' : 'đã tạo phiếu trừ bù'} ${hours}h cho ${created.employee.fullName}`,
+        message: `Ngày ${body.workDate} · Lý do: ${body.reason.trim()}`,
       });
     }
 
@@ -1802,7 +1834,7 @@ router.patch(
     if (!existing) throw Errors.notFound('Không tìm thấy phiếu.');
 
     await assertOvertimePeriodUnlocked(formatYMD(existing.workDate));
-    resolveScopedDepartmentId(req, existing.departmentId);
+    resolveOvertimeDeptScope(req, existing.departmentId);
     const isPrivileged = isAdminOrHR(req.user!.role);
 
     if (!isPrivileged && existing.status !== 'PENDING_HR') {
@@ -1848,13 +1880,7 @@ router.patch(
     const compDelta = round2(newSigned - oldSigned);
 
     const updated = await prisma.$transaction(async (tx) => {
-      if (compDelta !== 0) {
-        await tx.employee.update({
-          where: { id: existing.employeeId },
-          data: { compOffBalance: { increment: new Prisma.Decimal(compDelta) } },
-        });
-      }
-      return tx.overtimeRecord.update({
+      const rec = await tx.overtimeRecord.update({
         where: { id },
         data: {
           startTime: nextStart,
@@ -1871,6 +1897,10 @@ router.patch(
           reviewedBy: { select: { id: true, fullName: true, role: true } },
         },
       });
+      if (compDelta !== 0) {
+        await recomputeEmployeeCompOffBalance(tx, existing.employeeId);
+      }
+      return rec;
     });
 
     res.json({ success: true, data: serializeOvertime(updated) });
@@ -1885,7 +1915,7 @@ router.delete(
     if (!existing) throw Errors.notFound('Không tìm thấy phiếu.');
 
     await assertOvertimePeriodUnlocked(formatYMD(existing.workDate));
-    resolveScopedDepartmentId(req, existing.departmentId);
+    resolveOvertimeDeptScope(req, existing.departmentId);
     const isPrivileged = isAdminOrHR(req.user!.role);
 
     if (!isPrivileged && existing.status !== 'PENDING_HR') {
@@ -1893,20 +1923,10 @@ router.delete(
     }
 
     await prisma.$transaction(async (tx) => {
-      if (existing.status === 'APPROVED') {
-        if (existing.entryType === 'COMP_OFF_DEDUCT') {
-          await tx.employee.update({
-            where: { id: existing.employeeId },
-            data: { compOffBalance: { increment: existing.hours } },
-          });
-        } else {
-          await tx.employee.update({
-            where: { id: existing.employeeId },
-            data: { compOffBalance: { decrement: existing.hours } },
-          });
-        }
-      }
       await tx.overtimeRecord.delete({ where: { id } });
+      if (existing.status === 'APPROVED') {
+        await recomputeEmployeeCompOffBalance(tx, existing.employeeId);
+      }
     });
 
     res.json({ success: true, data: { deletedId: id } });
@@ -1945,6 +1965,15 @@ router.patch(
     const isDeptMgr = !isAdminOrHR(req.user!.role);
 
     const updated = await prisma.$transaction(async (tx) => {
+      if (isDeduct && req.user!.role !== 'ADMIN') {
+        const bal = await getEmployeeCompOffBreakdown(tx, existing.employeeId);
+        if (Number(existing.hours) > bal.currentBalance) {
+          throw Errors.validation(
+            `Không đủ quỹ bù giờ để duyệt trừ bù cho ${existing.employee.fullName} (hiện còn ${bal.currentBalance}h).`
+          );
+        }
+      }
+
       const rec = await tx.overtimeRecord.update({
         where: { id },
         data: {
@@ -1962,52 +1991,27 @@ router.patch(
         },
       });
 
-      if (isDeduct) {
-        await tx.employee.update({
-          where: { id: existing.employeeId },
-          data: { compOffBalance: { decrement: existing.hours } },
-        });
-      } else {
-        await tx.employee.update({
-          where: { id: existing.employeeId },
-          data: { compOffBalance: { increment: existing.hours } },
-        });
-      }
-
-      if (isDeptMgr) {
-        await createHrNotification({
-          db: tx,
-          skipPush: true,
-          category: 'OVERTIME',
-          eventType: 'OVERTIME_APPROVED_BY_MANAGER',
-          referenceType: 'OvertimeRecord',
-          referenceId: rec.id,
-          departmentId: existing.departmentId,
-          departmentCode: existing.department.code,
-          actorId: req.user!.id,
-          actorName: req.user!.nickname || req.user!.fullName,
-          employeeName: existing.employee.fullName,
-          employeeCode: existing.employee.employeeCode,
-          workDate: existing.workDate,
-          shiftCode: isDeduct ? `-${Number(existing.hours)}h` : `+${Number(existing.hours)}h`,
-          title: `${existing.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
-          message: `Ngày ${formatYMD(existing.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
-        });
-      }
-
+      await recomputeEmployeeCompOffBalance(tx, existing.employeeId);
       return rec;
     });
 
-    if (isDeptMgr) {
-      await dispatchPushForNotification({
-        notificationId: updated.id,
-        category: 'OVERTIME',
-        departmentId: existing.departmentId,
-        actorId: req.user!.id,
-        title: `${existing.department.code}: ${req.user!.nickname || req.user!.fullName} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
-        message: `Ngày ${formatYMD(existing.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
-      });
-    }
+    const singleActorLabel = req.user!.nickname || req.user!.fullName;
+    await createHrNotification({
+      category: 'OVERTIME',
+      eventType: 'OVERTIME_APPROVED_BY_MANAGER',
+      referenceType: 'OvertimeRecord',
+      referenceId: updated.id,
+      departmentId: existing.departmentId,
+      departmentCode: existing.department.code,
+      actorId: req.user!.id,
+      actorName: singleActorLabel,
+      employeeName: existing.employee.fullName,
+      employeeCode: existing.employee.employeeCode,
+      workDate: existing.workDate,
+      shiftCode: isDeduct ? `-${Number(existing.hours)}h` : `+${Number(existing.hours)}h`,
+      title: `${existing.department.code}: ${singleActorLabel} đã duyệt ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h cho ${existing.employee.fullName}`,
+      message: `Ngày ${formatYMD(existing.workDate)} · ${isDeduct ? 'Trừ quỹ bù giờ' : 'Cộng quỹ bù giờ'}.`,
+    });
 
     await recordSystemLog({
       req,

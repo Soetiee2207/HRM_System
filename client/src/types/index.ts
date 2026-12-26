@@ -39,6 +39,7 @@ export interface AuthUser {
   useCustomPermissions?: boolean;
   permissions?: string[];
   effectivePermissions?: string[];
+  viewableDepartmentIds?: string[];
   employeeId?: string | null;
   employee?: {
     id: string;
@@ -252,6 +253,7 @@ export interface SystemUser {
   useCustomPermissions: boolean;
   permissions: string[];
   effectivePermissions: string[];
+  viewableDepartmentIds?: string[];
   lastLoginAt: string | null;
   createdAt: string;
   department: DepartmentLite | null;
@@ -297,6 +299,7 @@ export interface EmployeeCompOffBalance {
   employeeId: string;
   employeeCode: string;
   fullName: string;
+  carryOverHours?: number;
   currentBalance: number;
   earnedApprovedHours: number;
   earnedPendingHours: number;
@@ -528,6 +531,7 @@ export interface OvertimeSummaryRow {
   compOffHours: number;
   paidOtHours: number;
   carryOverHours?: number;
+  openingBalanceHours?: number;
   carryOverNote?: string | null;
   totalApprovedHours: number;
   pendingHours: number;
@@ -598,6 +602,7 @@ export interface OvertimeCalendarEmployeeRow {
   departmentCode: string;
   compOffBalance: number;
   carryOverHours?: number;
+  openingBalanceHours?: number;
   carryOverNote?: string | null;
   cells: Record<string, OvertimeCalendarCell>;
   totalOvertimeHours: number;

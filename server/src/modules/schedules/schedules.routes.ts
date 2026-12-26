@@ -166,6 +166,53 @@ router.get(
   })
 );
 
+function getAllowedScheduleDeptIds(req: { user?: Express.Request['user'] }): string[] | null {
+  const user = req.user;
+  if (!user) throw Errors.unauthorized();
+  if (user.role === 'CADDIE') {
+    throw Errors.forbiddenRole('Tài khoản Caddie không có quyền truy cập dữ liệu phòng ban.');
+  }
+  if (isAdminOrHR(user.role) || hasPermission(user, 'schedules.view_all_depts')) {
+    return null; // null = được xem tất cả bộ phận
+  }
+  const set = new Set<string>();
+  if (user.departmentId) set.add(user.departmentId);
+  if (hasPermission(user, 'schedules.view_other_depts')) {
+    for (const id of user.viewableDepartmentIds ?? []) {
+      if (id) set.add(id);
+    }
+  }
+  if (set.size === 0) {
+    throw Errors.forbiddenDepartment('Tài khoản của bạn chưa được gán bộ phận quản lý.');
+  }
+  return Array.from(set);
+}
+
+router.get(
+  '/viewable-departments',
+  asyncHandler(async (req, res) => {
+    const allowedIds = getAllowedScheduleDeptIds(req);
+    const departments = await prisma.department.findMany({
+      where: {
+        isActive: true,
+        ...(allowedIds ? { id: { in: allowedIds } } : {}),
+      },
+      select: { id: true, code: true, name: true, sortOrder: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    });
+
+    const canEditAll = hasPermission(req.user, 'schedules.edit_all_depts');
+    res.json({
+      success: true,
+      data: departments.map((d) => ({
+        ...d,
+        isOwnDepartment: d.id === req.user!.departmentId,
+        isReadOnly: !(canEditAll || d.id === req.user!.departmentId),
+      })),
+    });
+  })
+);
+
 router.get(
   '/weekly',
   asyncHandler(async (req, res) => {
@@ -176,7 +223,20 @@ router.get(
     if (!week) throw Errors.validation(`Tuần ${requestedWeek} không tồn tại trong năm ${year}.`);
 
     const requestedDeptId = typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
-    const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
+    const allowedDeptIds = getAllowedScheduleDeptIds(req);
+    if (requestedDeptId && allowedDeptIds && !allowedDeptIds.includes(requestedDeptId)) {
+      throw Errors.forbiddenDepartment('Bạn không có quyền xem lịch của bộ phận này.');
+    }
+    const deptFilterWhere = requestedDeptId
+      ? { id: requestedDeptId }
+      : allowedDeptIds
+        ? { id: { in: allowedDeptIds } }
+        : {};
+    const deptScopeRelWhere = requestedDeptId
+      ? { departmentId: requestedDeptId }
+      : allowedDeptIds
+        ? { departmentId: { in: allowedDeptIds } }
+        : {};
     const employmentType =
       typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
@@ -184,7 +244,7 @@ router.get(
     const candidateDepts = await prisma.department.findMany({
       where: {
         isActive: true,
-        ...(scopedDeptId ? { id: scopedDeptId } : {}),
+        ...deptFilterWhere,
       },
       select: { id: true },
     });
@@ -202,7 +262,7 @@ router.get(
       prisma.department.findMany({
         where: {
           isActive: true,
-          ...(scopedDeptId ? { id: scopedDeptId } : {}),
+          ...deptFilterWhere,
         },
         include: {
           shiftRules: {
@@ -275,7 +335,7 @@ router.get(
         where: {
           year,
           weekNumber: week.weekNumber,
-          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+          ...deptScopeRelWhere,
         },
       }),
       prisma.leaveRequest.findMany({
@@ -283,7 +343,7 @@ router.get(
           year,
           weekNumber: week.weekNumber,
           status: { in: ['PENDING_DEPT_MANAGER', 'PENDING_HR', 'APPROVED'] },
-          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+          ...deptScopeRelWhere,
         },
         select: {
           id: true,
@@ -304,7 +364,7 @@ router.get(
           year,
           weekNumber: week.weekNumber,
           status: { in: ['PENDING_HR', 'APPROVED'] },
-          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+          ...deptScopeRelWhere,
         },
         select: {
           id: true,
@@ -699,7 +759,10 @@ router.get(
     const weekNumber = req.query.week ? Number(req.query.week) : undefined;
     const requestedDeptId =
       typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
-    const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
+    const allowedDeptIds = getAllowedScheduleDeptIds(req);
+    if (requestedDeptId && allowedDeptIds && !allowedDeptIds.includes(requestedDeptId)) {
+      throw Errors.forbiddenDepartment('Bạn không có quyền xem lịch sử sửa của bộ phận này.');
+    }
     const employeeId = typeof req.query.employeeId === 'string' ? req.query.employeeId : undefined;
     const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
 
@@ -708,7 +771,11 @@ router.get(
         year,
         ...(weekNumber ? { weekNumber } : {}),
         ...(employeeId ? { employeeId } : {}),
-        ...(scopedDeptId ? { employee: { departmentId: scopedDeptId } } : {}),
+        ...(requestedDeptId
+          ? { employee: { departmentId: requestedDeptId } }
+          : allowedDeptIds
+            ? { employee: { departmentId: { in: allowedDeptIds } } }
+            : {}),
       },
       include: {
         employee: {

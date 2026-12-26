@@ -254,6 +254,11 @@ export function LeaveReasonModal({
               {balanceData && (
                 <div className="grid grid-cols-2 gap-1.5 rounded bg-white/80 px-2.5 py-1.5 text-[11px] text-zinc-700 border border-violet-100">
                   <div>
+                    {(balanceData.carryOverHours ?? 0) !== 0 && (
+                      <div className="text-indigo-800">
+                        TC tồn năm trước: <strong>{balanceData.carryOverHours}h</strong>
+                      </div>
+                    )}
                     Tích lũy tăng ca (duyệt): <strong>{balanceData.earnedApprovedHours}h</strong>
                     {balanceData.earnedPendingHours > 0 && (
                       <span className="text-zinc-400"> (+{balanceData.earnedPendingHours}h chờ)</span>
