@@ -345,6 +345,7 @@ model LeaveRequest {
   hrReviewedById String?   @map("hr_reviewed_by_id") @db.Uuid
   hrReviewedAt   DateTime? @map("hr_reviewed_at")
   hrReviewNote   String?   @map("hr_review_note") @db.VarChar(255)
+  externalSyncId String?   @unique @map("external_sync_id") @db.VarChar(120)
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -398,10 +399,11 @@ model OvertimeRecord {
   reason           String                   @db.Text
   status           OvertimeStatus           @default(PENDING_HR)
 
-  createdById  String    @map("created_by_id") @db.Uuid
-  reviewedById String?   @map("reviewed_by_id") @db.Uuid
-  reviewedAt   DateTime? @map("reviewed_at")
-  reviewNote   String?   @map("review_note") @db.VarChar(255)
+  createdById    String    @map("created_by_id") @db.Uuid
+  reviewedById   String?   @map("reviewed_by_id") @db.Uuid
+  reviewedAt     DateTime? @map("reviewed_at")
+  reviewNote     String?   @map("review_note") @db.VarChar(255)
+  externalSyncId String?   @unique @map("external_sync_id") @db.VarChar(120)
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -723,4 +725,30 @@ model CompanyCalendarEventDepartment {
   @@unique([eventId, departmentId], name: "uq_calendar_event_dept")
   @@index([departmentId])
   @@map("company_calendar_event_departments")
+}
+
+model SyncOutboxEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  eventId     String    @unique @map("event_id") @db.VarChar(120)
+  topic       String    @db.VarChar(40)
+  payloadJson String    @map("payload_json") @db.Text
+  status      String    @default("PENDING") @db.VarChar(20)
+  attempts    Int       @default(0)
+  nextRetryAt DateTime? @map("next_retry_at")
+  lastError   String?   @map("last_error") @db.Text
+  createdAt   DateTime  @default(now()) @map("created_at")
+  processedAt DateTime? @map("processed_at")
+
+  @@index([status, nextRetryAt], map: "idx_sync_outbox_status_retry")
+  @@map("sync_outbox_events")
+}
+
+model SyncInboxEvent {
+  eventId    String   @id @map("event_id") @db.VarChar(120)
+  origin     String   @db.VarChar(40)
+  topic      String   @db.VarChar(40)
+  receivedAt DateTime @default(now()) @map("received_at")
+
+  @@index([receivedAt], map: "idx_sync_inbox_received_at")
+  @@map("sync_inbox_events")
 }
