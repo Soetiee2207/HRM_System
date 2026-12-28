@@ -61,9 +61,11 @@ const createDeductSchema = z.object({
 });
 
 const updateOvertimeSchema = z.object({
+  employeeId: z.string().uuid('Nhân sự không hợp lệ.').optional(),
+  workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày không đúng định dạng YYYY-MM-DD.').optional(),
   startTime: hhmmSchema.optional(),
   endTime: hhmmSchema.optional(),
-  hours: z.coerce.number().min(0.5).max(24).optional(),
+  hours: z.coerce.number().min(0.5, 'Tối thiểu 0.5 giờ.').max(24, 'Tối đa 24 giờ.').optional(),
   reason: z.string().trim().min(3, 'Lý do tối thiểu 3 ký tự.').max(500).optional(),
 });
 
@@ -1830,24 +1832,74 @@ router.patch(
     const id = String(req.params.id);
     const body = updateOvertimeSchema.parse(req.body);
 
-    const existing = await prisma.overtimeRecord.findUnique({ where: { id } });
+    const existing = await prisma.overtimeRecord.findUnique({
+      where: { id },
+      include: {
+        employee: { select: { id: true, employeeCode: true, fullName: true } },
+        department: { select: { id: true, code: true } },
+      },
+    });
     if (!existing) throw Errors.notFound('Không tìm thấy phiếu.');
 
-    await assertOvertimePeriodUnlocked(formatYMD(existing.workDate));
+    const oldWorkDateYMD = formatYMD(existing.workDate);
+    await assertOvertimePeriodUnlocked(oldWorkDateYMD);
     resolveOvertimeDeptScope(req, existing.departmentId);
-    const isPrivileged = isAdminOrHR(req.user!.role);
 
-    if (!isPrivileged && existing.status !== 'PENDING_HR') {
-      throw Errors.forbiddenRole('Chỉ sửa được phiếu khi đang chờ duyệt.');
-    }
     if (existing.status === 'REJECTED' || existing.status === 'CANCELLED') {
       throw Errors.validation('Không thể sửa phiếu đã bị từ chối hoặc hủy.');
+    }
+
+    // Resolve target employee (if changed)
+    let nextEmployeeId = existing.employeeId;
+    let nextDepartmentId = existing.departmentId;
+    let nextEmpName = existing.employee.fullName;
+    let nextEmpCode = existing.employee.employeeCode;
+    let nextDeptCode = existing.department.code;
+    const isEmployeeChanged = Boolean(body.employeeId && body.employeeId !== existing.employeeId);
+
+    if (isEmployeeChanged && body.employeeId) {
+      const targetEmp = await prisma.employee.findUnique({
+        where: { id: body.employeeId },
+        select: {
+          id: true,
+          employeeCode: true,
+          fullName: true,
+          status: true,
+          departmentId: true,
+          department: { select: { id: true, code: true } },
+        },
+      });
+      if (!targetEmp || targetEmp.status !== 'ACTIVE') {
+        throw Errors.validation('Nhân sự mới không tồn tại hoặc đã nghỉ việc.');
+      }
+      resolveOvertimeDeptScope(req, targetEmp.departmentId);
+      nextEmployeeId = targetEmp.id;
+      nextDepartmentId = targetEmp.departmentId;
+      nextEmpName = targetEmp.fullName;
+      nextEmpCode = targetEmp.employeeCode;
+      nextDeptCode = targetEmp.department.code;
+    }
+
+    // Resolve target work date (if changed)
+    const nextWorkDateYMD = body.workDate ?? oldWorkDateYMD;
+    const isDateChanged = nextWorkDateYMD !== oldWorkDateYMD;
+    let nextWorkDate = existing.workDate;
+    let nextYear = existing.year;
+    let nextWeekNumber = existing.weekNumber;
+    if (isDateChanged) {
+      await assertOvertimePeriodUnlocked(nextWorkDateYMD);
+      nextWorkDate = parseYMD(nextWorkDateYMD);
+      const targetYear = Number(nextWorkDateYMD.slice(0, 4)) || existing.year;
+      const week = getWeekByDate(nextWorkDateYMD, targetYear);
+      nextYear = week?.year ?? targetYear;
+      nextWeekNumber = week?.weekNumber ?? existing.weekNumber;
     }
 
     const isDeduct = existing.entryType === 'COMP_OFF_DEDUCT';
     let nextStart = existing.startTime;
     let nextEnd = existing.endTime;
     let nextHours = Number(existing.hours);
+    const oldHours = Number(existing.hours);
 
     if (isDeduct) {
       if (body.hours !== undefined) nextHours = round2(body.hours);
@@ -1862,8 +1914,8 @@ router.patch(
       const otherSameDay = await prisma.overtimeRecord.findMany({
         where: {
           id: { not: existing.id },
-          employeeId: existing.employeeId,
-          workDate: existing.workDate,
+          employeeId: nextEmployeeId,
+          workDate: nextWorkDate,
           entryType: 'OVERTIME',
           status: { in: ['PENDING_HR', 'APPROVED'] },
         },
@@ -1874,15 +1926,34 @@ router.patch(
       }
     }
 
-    const oldSigned =
-      existing.status === 'APPROVED' ? (isDeduct ? -Number(existing.hours) : Number(existing.hours)) : 0;
-    const newSigned = existing.status === 'APPROVED' ? (isDeduct ? -nextHours : nextHours) : 0;
-    const compDelta = round2(newSigned - oldSigned);
+    const needsBalanceCheck =
+      isDeduct &&
+      existing.status === 'APPROVED' &&
+      req.user!.role !== 'ADMIN' &&
+      (isEmployeeChanged || nextHours > oldHours);
 
     const updated = await prisma.$transaction(async (tx) => {
+      if (needsBalanceCheck) {
+        const bd = await getEmployeeCompOffBreakdown(tx, nextEmployeeId);
+        // When staying on the same employee, add back the old approved deduction before checking the new amount
+        const baseAvailable = isEmployeeChanged
+          ? bd.currentBalance
+          : round2(bd.currentBalance + oldHours);
+        if (nextHours > baseAvailable) {
+          throw Errors.validation(
+            `Nhân viên ${nextEmpName} (${nextEmpCode}) chỉ còn ${baseAvailable}h quỹ bù giờ, không đủ để trừ ${nextHours}h.`
+          );
+        }
+      }
+
       const rec = await tx.overtimeRecord.update({
         where: { id },
         data: {
+          employeeId: nextEmployeeId,
+          departmentId: nextDepartmentId,
+          workDate: nextWorkDate,
+          year: nextYear,
+          weekNumber: nextWeekNumber,
           startTime: nextStart,
           endTime: nextEnd,
           hours: new Prisma.Decimal(nextHours),
@@ -1897,11 +1968,83 @@ router.patch(
           reviewedBy: { select: { id: true, fullName: true, role: true } },
         },
       });
-      if (compDelta !== 0) {
+
+      if (existing.status === 'APPROVED') {
         await recomputeEmployeeCompOffBalance(tx, existing.employeeId);
+        if (isEmployeeChanged) {
+          await recomputeEmployeeCompOffBalance(tx, nextEmployeeId);
+        }
       }
       return rec;
     });
+
+    const actorLabel = req.user!.nickname || req.user!.fullName;
+    const typeLabel = isDeduct ? 'trừ bù giờ' : 'tăng ca';
+    const nextReason = body.reason !== undefined ? body.reason.trim() : existing.reason;
+    const changeParts: string[] = [];
+    if (isEmployeeChanged) {
+      changeParts.push(`NV: ${existing.employee.fullName} → ${nextEmpName}`);
+    }
+    if (isDateChanged) {
+      changeParts.push(`Ngày: ${oldWorkDateYMD} → ${nextWorkDateYMD}`);
+    }
+    if (isDeduct) {
+      if (nextHours !== oldHours) changeParts.push(`Giờ: ${oldHours}h → ${nextHours}h`);
+    } else if (nextStart !== existing.startTime || nextEnd !== existing.endTime) {
+      changeParts.push(`Khung giờ: ${existing.startTime}–${existing.endTime} → ${nextStart}–${nextEnd} (${nextHours}h)`);
+    }
+    if (nextReason !== existing.reason) {
+      changeParts.push(`Lý do: ${nextReason}`);
+    }
+    const changeSummary = changeParts.length > 0 ? changeParts.join(' · ') : `Cập nhật phiếu ${typeLabel}`;
+
+    await Promise.allSettled([
+      createHrNotification({
+        category: 'OVERTIME',
+        eventType: 'OVERTIME_UPDATED',
+        referenceType: 'OvertimeRecord',
+        referenceId: updated.id,
+        departmentId: updated.departmentId,
+        departmentCode: nextDeptCode,
+        actorId: req.user!.id,
+        actorName: actorLabel,
+        employeeName: updated.employee.fullName,
+        employeeCode: updated.employee.employeeCode,
+        workDate: nextWorkDate,
+        shiftCode: isDeduct ? `-${nextHours}h` : `+${nextHours}h`,
+        title: `${nextDeptCode}: ${actorLabel} đã sửa phiếu ${typeLabel} của ${updated.employee.fullName}`,
+        message: `${changeSummary}`,
+      }),
+      recordSystemLog({
+        req,
+        module: 'OVERTIME',
+        action: isDeduct ? 'UPDATE_COMP_OFF_DEDUCT' : 'UPDATE_OVERTIME',
+        targetType: 'OvertimeRecord',
+        targetId: updated.id,
+        targetLabel: `${nextEmpCode} — ${nextWorkDateYMD}`,
+        summary: `Sửa phiếu ${typeLabel}: ${changeSummary}`,
+        metadata: {
+          before: {
+            employeeId: existing.employeeId,
+            employeeName: existing.employee.fullName,
+            workDate: oldWorkDateYMD,
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+            hours: oldHours,
+            reason: existing.reason,
+          },
+          after: {
+            employeeId: nextEmployeeId,
+            employeeName: nextEmpName,
+            workDate: nextWorkDateYMD,
+            startTime: nextStart,
+            endTime: nextEnd,
+            hours: nextHours,
+            reason: nextReason,
+          },
+        },
+      }),
+    ]);
 
     res.json({ success: true, data: serializeOvertime(updated) });
   })
@@ -1911,16 +2054,18 @@ router.delete(
   '/:id',
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
-    const existing = await prisma.overtimeRecord.findUnique({ where: { id } });
+    const existing = await prisma.overtimeRecord.findUnique({
+      where: { id },
+      include: {
+        employee: { select: { id: true, employeeCode: true, fullName: true } },
+        department: { select: { id: true, code: true } },
+      },
+    });
     if (!existing) throw Errors.notFound('Không tìm thấy phiếu.');
 
-    await assertOvertimePeriodUnlocked(formatYMD(existing.workDate));
+    const workDateYMD = formatYMD(existing.workDate);
+    await assertOvertimePeriodUnlocked(workDateYMD);
     resolveOvertimeDeptScope(req, existing.departmentId);
-    const isPrivileged = isAdminOrHR(req.user!.role);
-
-    if (!isPrivileged && existing.status !== 'PENDING_HR') {
-      throw Errors.forbiddenRole('Bộ phận chỉ được xóa phiếu khi đang chờ duyệt.');
-    }
 
     await prisma.$transaction(async (tx) => {
       await tx.overtimeRecord.delete({ where: { id } });
@@ -1928,6 +2073,48 @@ router.delete(
         await recomputeEmployeeCompOffBalance(tx, existing.employeeId);
       }
     });
+
+    const actorLabel = req.user!.nickname || req.user!.fullName;
+    const isDeduct = existing.entryType === 'COMP_OFF_DEDUCT';
+    const typeLabel = isDeduct ? 'trừ bù giờ' : 'tăng ca';
+    const hoursNum = Number(existing.hours);
+
+    await Promise.allSettled([
+      createHrNotification({
+        category: 'OVERTIME',
+        eventType: 'OVERTIME_DELETED',
+        referenceType: 'OvertimeRecord',
+        referenceId: existing.id,
+        departmentId: existing.departmentId,
+        departmentCode: existing.department.code,
+        actorId: req.user!.id,
+        actorName: actorLabel,
+        employeeName: existing.employee.fullName,
+        employeeCode: existing.employee.employeeCode,
+        workDate: existing.workDate,
+        shiftCode: isDeduct ? `-${hoursNum}h` : `+${hoursNum}h`,
+        title: `${existing.department.code}: ${actorLabel} đã xóa phiếu ${typeLabel} (${hoursNum}h) của ${existing.employee.fullName}`,
+        message: `Ngày ${workDateYMD} · Trạng thái cũ: ${existing.status} · Lý do cũ: ${existing.reason}`,
+      }),
+      recordSystemLog({
+        req,
+        module: 'OVERTIME',
+        action: isDeduct ? 'DELETE_COMP_OFF_DEDUCT' : 'DELETE_OVERTIME',
+        targetType: 'OvertimeRecord',
+        targetId: existing.id,
+        targetLabel: `${existing.employee.employeeCode} — ${workDateYMD}`,
+        summary: `Xóa phiếu ${typeLabel} ${hoursNum}h của ${existing.employee.fullName} (${workDateYMD})`,
+        metadata: {
+          entryType: existing.entryType,
+          status: existing.status,
+          hours: hoursNum,
+          workDate: workDateYMD,
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+          reason: existing.reason,
+        },
+      }),
+    ]);
 
     res.json({ success: true, data: { deletedId: id } });
   })

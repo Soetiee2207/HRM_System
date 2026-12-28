@@ -177,6 +177,7 @@ export function OvertimePage() {
   const [otFormOpen, setOtFormOpen] = useState(false);
   const [deductFormOpen, setDeductFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<OvertimeRecordItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<OvertimeRecordItem | null>(null);
   const [rejectTarget, setRejectTarget] = useState<OvertimeRecordItem | null>(null);
   const [batchRejectOpen, setBatchRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
@@ -323,7 +324,8 @@ export function OvertimePage() {
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => http.delete(`/overtime/${id}`),
     onSuccess: () => {
-      toast.success('Đã xóa phiếu và hoàn lại quỹ bù giờ (nếu đã duyệt).');
+      toast.success('Đã xóa phiếu và tính lại quỹ bù giờ.');
+      setDeleteTarget(null);
       invalidateAll();
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
@@ -891,7 +893,7 @@ export function OvertimePage() {
                                 variant="ghost"
                                 className="h-7 w-7 text-zinc-400 hover:text-rose-600"
                                 title="Xóa"
-                                onClick={() => deleteMutation.mutate(item.id)}
+                                onClick={() => setDeleteTarget(item)}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
@@ -1434,6 +1436,7 @@ export function OvertimePage() {
         open={otFormOpen}
         editingItem={editingItem}
         canApproveOt={canApproveOt}
+        defaultDepartmentId={departmentId}
         onClose={() => {
           setOtFormOpen(false);
           setEditingItem(null);
@@ -1451,6 +1454,7 @@ export function OvertimePage() {
         editingItem={editingItem?.entryType === 'COMP_OFF_DEDUCT' ? editingItem : null}
         canApproveOt={canApproveOt}
         isAdmin={user?.role === 'ADMIN'}
+        defaultDepartmentId={departmentId}
         onClose={() => {
           setDeductFormOpen(false);
           setEditingItem(null);
@@ -1461,6 +1465,65 @@ export function OvertimePage() {
           invalidateAll();
         }}
       />
+
+      {/* Delete confirm modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Xác nhận xóa phiếu"
+        maxWidth="max-w-md"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-3 text-xs space-y-1 text-zinc-800">
+              <div>
+                Loại phiếu:{' '}
+                <strong>
+                  {deleteTarget.entryType === 'COMP_OFF_DEDUCT' ? 'Trừ bù giờ' : 'Tăng ca'}
+                </strong>
+              </div>
+              <div>
+                Nhân sự:{' '}
+                <strong>
+                  {deleteTarget.employee.fullName} ({deleteTarget.employee.employeeCode})
+                </strong>{' '}
+                · {deleteTarget.department.code}
+              </div>
+              <div>
+                Ngày: <strong>{deleteTarget.workDate}</strong> · Số giờ:{' '}
+                <strong>
+                  {deleteTarget.entryType === 'COMP_OFF_DEDUCT' ? '-' : '+'}
+                  {fmtHours(deleteTarget.hours)}h
+                </strong>
+              </div>
+              {deleteTarget.reason && (
+                <div className="text-zinc-600">Lý do: {deleteTarget.reason}</div>
+              )}
+            </div>
+            <p className="text-xs text-zinc-600">
+              Sau khi xóa, quỹ bù giờ của nhân sự sẽ được tự động tính lại ngay lập tức.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleteMutation.isPending}
+              >
+                Hủy
+              </Button>
+              <Button
+                size="sm"
+                className="bg-rose-600 hover:bg-rose-700"
+                disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate(deleteTarget.id)}
+              >
+                {deleteMutation.isPending ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Reject single modal */}
       <Modal
@@ -1547,20 +1610,208 @@ function normalizeSearchVi(input: string): string {
     .trim();
 }
 
+function OvertimeEmployeePicker({
+  empList,
+  loading,
+  selectedEmpIds,
+  onChangeSelected,
+  mode = 'multiple',
+  defaultDepartmentId = '',
+  showCompOffBalance = false,
+  accent = 'emerald',
+  resetKey,
+}: {
+  empList: Employee[];
+  loading: boolean;
+  selectedEmpIds: string[];
+  onChangeSelected: React.Dispatch<React.SetStateAction<string[]>>;
+  mode?: 'multiple' | 'single';
+  defaultDepartmentId?: string;
+  showCompOffBalance?: boolean;
+  accent?: 'emerald' | 'amber';
+  resetKey: string | boolean;
+}) {
+  const [empSearch, setEmpSearch] = useState('');
+  const [selectedDeptId, setSelectedDeptId] = useState(defaultDepartmentId);
+
+  useEffect(() => {
+    setEmpSearch('');
+    setSelectedDeptId(defaultDepartmentId);
+  }, [resetKey, defaultDepartmentId]);
+
+  const deptOptions = useMemo(() => {
+    const map = new Map<string, { id: string; code: string; name: string; count: number }>();
+    for (const e of empList) {
+      const id = e.departmentId || e.department?.id || '';
+      if (!id) continue;
+      const code = e.department?.code || 'Khác';
+      const name = e.department?.name || code;
+      const prev = map.get(id);
+      if (prev) prev.count += 1;
+      else map.set(id, { id, code, name, count: 1 });
+    }
+    return Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code, 'vi'));
+  }, [empList]);
+
+  // If inherited defaultDepartmentId isn't present in empList once loaded, reset to all
+  useEffect(() => {
+    if (!selectedDeptId || loading || deptOptions.length === 0) return;
+    if (!deptOptions.some((d) => d.id === selectedDeptId)) {
+      setSelectedDeptId('');
+    }
+  }, [deptOptions, loading, selectedDeptId]);
+
+  const filteredEmps = useMemo(() => {
+    const byDept = selectedDeptId
+      ? empList.filter((e) => (e.departmentId || e.department?.id) === selectedDeptId)
+      : empList;
+    const q = normalizeSearchVi(empSearch);
+    if (!q) return byDept;
+    return byDept.filter((e) => {
+      const hay = normalizeSearchVi(
+        `${e.fullName} ${e.employeeCode} ${e.caddieNumber ?? ''} ${e.department?.code ?? ''} ${e.position ?? ''}`
+      );
+      return hay.includes(q);
+    });
+  }, [empList, selectedDeptId, empSearch]);
+
+  const allVisiblePicked =
+    filteredEmps.length > 0 && filteredEmps.every((e) => selectedEmpIds.includes(e.id));
+
+  const checkedBg = accent === 'amber' ? 'bg-amber-50/70' : 'bg-emerald-50/70';
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Label className="mb-0">
+            {mode === 'single' ? 'Nhân sự *' : `Chọn nhân sự (${selectedEmpIds.length})`}
+          </Label>
+          {mode === 'multiple' && filteredEmps.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const ids = filteredEmps.map((e) => e.id);
+                onChangeSelected((prev) =>
+                  allVisiblePicked
+                    ? prev.filter((id) => !ids.includes(id))
+                    : Array.from(new Set([...prev, ...ids]))
+                );
+              }}
+              className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+            >
+              {allVisiblePicked ? 'Bỏ chọn nhóm này' : `Chọn tất cả (${filteredEmps.length})`}
+            </button>
+          )}
+          {mode === 'multiple' && selectedEmpIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onChangeSelected([])}
+              className="text-[11px] font-medium text-rose-600 hover:underline cursor-pointer"
+            >
+              Xóa chọn
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {deptOptions.length > 1 && (
+          <Select
+            className="h-8 w-full sm:w-48 text-xs"
+            value={selectedDeptId}
+            onChange={(e) => setSelectedDeptId(e.target.value)}
+            aria-label="Lọc bộ phận"
+          >
+            <option value="">Tất cả bộ phận ({empList.length})</option>
+            {deptOptions.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.code} ({d.count})
+              </option>
+            ))}
+          </Select>
+        )}
+        <Input
+          className="h-8 flex-1 min-w-[160px] text-xs"
+          placeholder="Tìm tên, mã NV, #caddie..."
+          value={empSearch}
+          onChange={(e) => setEmpSearch(e.target.value)}
+        />
+      </div>
+
+      <div className="max-h-48 overflow-auto rounded-lg border border-zinc-200 divide-y divide-zinc-100">
+        {loading && (
+          <div className="px-3 py-4 text-center text-xs text-zinc-500">
+            Đang tải danh sách nhân sự...
+          </div>
+        )}
+        {!loading && filteredEmps.length === 0 && (
+          <div className="px-3 py-4 text-center text-xs text-zinc-500">
+            Không tìm thấy nhân sự phù hợp.
+          </div>
+        )}
+        {filteredEmps.map((emp) => {
+          const checked = selectedEmpIds.includes(emp.id);
+          const bal = Number((emp as Employee & { compOffBalance?: number }).compOffBalance ?? 0);
+          return (
+            <label
+              key={emp.id}
+              className={cn(
+                'flex items-center justify-between gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-zinc-50',
+                checked && checkedBg
+              )}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <input
+                  type={mode === 'single' ? 'radio' : 'checkbox'}
+                  name={mode === 'single' ? 'ot-single-employee' : undefined}
+                  checked={checked}
+                  onChange={() => {
+                    if (mode === 'single') {
+                      onChangeSelected([emp.id]);
+                    } else {
+                      onChangeSelected((prev) =>
+                        prev.includes(emp.id)
+                          ? prev.filter((id) => id !== emp.id)
+                          : [...prev, emp.id]
+                      );
+                    }
+                  }}
+                />
+                <span className="font-medium text-zinc-900 truncate">{emp.fullName}</span>
+                <span className="text-[11px] font-mono text-zinc-400">{emp.employeeCode}</span>
+              </span>
+              <span className="flex items-center gap-2 shrink-0">
+                {showCompOffBalance && (
+                  <span className="text-[10px] font-semibold text-emerald-700 tabular-nums">
+                    Quỹ: {fmtHours(bal)}h
+                  </span>
+                )}
+                <span className="text-[10px] text-zinc-500 shrink-0">{emp.department?.code}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function OvertimeFormModal({
   open,
   editingItem,
   canApproveOt,
+  defaultDepartmentId,
   onClose,
   onSaved,
 }: {
   open: boolean;
   editingItem: OvertimeRecordItem | null;
   canApproveOt: boolean;
+  defaultDepartmentId: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [empSearch, setEmpSearch] = useState('');
   const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
   const [workDate, setWorkDate] = useState('2027-01-05');
   const [startTime, setStartTime] = useState('17:30');
@@ -1577,7 +1828,7 @@ function OvertimeFormModal({
       if (payload && Array.isArray(payload.items)) return payload.items as Employee[];
       return [];
     },
-    enabled: open && !editingItem,
+    enabled: open,
     staleTime: 0,
     refetchOnMount: 'always',
   });
@@ -1596,20 +1847,8 @@ function OvertimeFormModal({
       setEndTime('19:30');
       setReason('');
       setApproveImmediately(canApproveOt);
-      setEmpSearch('');
     }
   }, [open, editingItem, canApproveOt]);
-
-  const filteredEmps = useMemo(() => {
-    const q = normalizeSearchVi(empSearch);
-    if (!q) return empList;
-    return empList.filter((e) => {
-      const hay = normalizeSearchVi(
-        `${e.fullName} ${e.employeeCode} ${e.caddieNumber ?? ''} ${e.department?.code ?? ''} ${e.position ?? ''}`
-      );
-      return hay.includes(q);
-    });
-  }, [empList, empSearch]);
 
   const preview = calcDurationPreview(startTime, endTime);
 
@@ -1623,7 +1862,7 @@ function OvertimeFormModal({
       toast.error('Vui lòng nhập lý do tăng ca.');
       return;
     }
-    if (!editingItem && selectedEmpIds.length === 0) {
+    if (selectedEmpIds.length === 0) {
       toast.error('Vui lòng chọn ít nhất 1 nhân sự.');
       return;
     }
@@ -1631,6 +1870,8 @@ function OvertimeFormModal({
     try {
       if (editingItem) {
         await http.patch(`/overtime/${editingItem.id}`, {
+          employeeId: selectedEmpIds[0],
+          workDate,
           startTime,
           endTime,
           reason: reason.trim(),
@@ -1663,86 +1904,16 @@ function OvertimeFormModal({
       maxWidth="max-w-xl"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        {!editingItem ? (
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Label className="mb-0">Chọn nhân sự ({selectedEmpIds.length})</Label>
-                {filteredEmps.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const ids = filteredEmps.map((e) => e.id);
-                      const allPicked = ids.every((id) => selectedEmpIds.includes(id));
-                      setSelectedEmpIds((prev) =>
-                        allPicked
-                          ? prev.filter((id) => !ids.includes(id))
-                          : Array.from(new Set([...prev, ...ids]))
-                      );
-                    }}
-                    className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    {filteredEmps.every((e) => selectedEmpIds.includes(e.id))
-                      ? 'Bỏ chọn'
-                      : `Chọn tất cả (${filteredEmps.length})`}
-                  </button>
-                )}
-              </div>
-              <Input
-                className="h-7 w-48 text-xs"
-                placeholder="Tìm tên, mã NV, #caddie..."
-                value={empSearch}
-                onChange={(e) => setEmpSearch(e.target.value)}
-              />
-            </div>
-            <div className="max-h-44 overflow-auto rounded-lg border border-zinc-200 divide-y divide-zinc-100">
-              {loadingEmps && (
-                <div className="px-3 py-4 text-center text-xs text-zinc-500">
-                  Đang tải danh sách nhân sự...
-                </div>
-              )}
-              {!loadingEmps && filteredEmps.length === 0 && (
-                <div className="px-3 py-4 text-center text-xs text-zinc-500">
-                  Không tìm thấy nhân sự phù hợp.
-                </div>
-              )}
-              {filteredEmps.map((emp) => {
-                const checked = selectedEmpIds.includes(emp.id);
-                return (
-                  <label
-                    key={emp.id}
-                    className={cn(
-                      'flex items-center justify-between gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-zinc-50',
-                      checked && 'bg-emerald-50/70'
-                    )}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setSelectedEmpIds((prev) =>
-                            prev.includes(emp.id)
-                              ? prev.filter((id) => id !== emp.id)
-                              : [...prev, emp.id]
-                          )
-                        }
-                      />
-                      <span className="font-medium text-zinc-900 truncate">{emp.fullName}</span>
-                      <span className="text-[11px] font-mono text-zinc-400">{emp.employeeCode}</span>
-                    </span>
-                    <span className="text-[10px] text-zinc-500 shrink-0">{emp.department?.code}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div className="rounded-lg bg-zinc-50 border border-zinc-200 px-3 py-2 text-xs">
-            <strong>{editingItem.employee.fullName}</strong> ({editingItem.employee.employeeCode}) ·{' '}
-            {editingItem.workDate}
-          </div>
-        )}
+        <OvertimeEmployeePicker
+          empList={empList}
+          loading={loadingEmps}
+          selectedEmpIds={selectedEmpIds}
+          onChangeSelected={setSelectedEmpIds}
+          mode={editingItem ? 'single' : 'multiple'}
+          defaultDepartmentId={editingItem ? editingItem.departmentId : defaultDepartmentId}
+          accent="emerald"
+          resetKey={`${open}-${editingItem?.id ?? 'new'}`}
+        />
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
@@ -1750,7 +1921,6 @@ function OvertimeFormModal({
             <Input
               type="date"
               value={workDate}
-              disabled={Boolean(editingItem)}
               onChange={(e) => setWorkDate(e.target.value)}
             />
           </div>
@@ -1811,6 +1981,7 @@ function DeductCompOffModal({
   editingItem,
   canApproveOt,
   isAdmin,
+  defaultDepartmentId,
   onClose,
   onSaved,
 }: {
@@ -1818,10 +1989,10 @@ function DeductCompOffModal({
   editingItem: OvertimeRecordItem | null;
   canApproveOt: boolean;
   isAdmin: boolean;
+  defaultDepartmentId: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [empSearch, setEmpSearch] = useState('');
   const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
   const [workDate, setWorkDate] = useState('2027-01-05');
   const [hours, setHours] = useState('4');
@@ -1838,7 +2009,7 @@ function DeductCompOffModal({
       if (payload && Array.isArray(payload.items)) return payload.items as Employee[];
       return [];
     },
-    enabled: open && !editingItem,
+    enabled: open,
     staleTime: 0,
     refetchOnMount: 'always',
   });
@@ -1856,20 +2027,8 @@ function DeductCompOffModal({
       setReason('');
       setApproveImmediately(canApproveOt);
       setAllowNegative(false);
-      setEmpSearch('');
     }
   }, [open, editingItem, canApproveOt]);
-
-  const filteredEmps = useMemo(() => {
-    const q = normalizeSearchVi(empSearch);
-    if (!q) return empList;
-    return empList.filter((e) => {
-      const hay = normalizeSearchVi(
-        `${e.fullName} ${e.employeeCode} ${e.caddieNumber ?? ''} ${e.department?.code ?? ''} ${e.position ?? ''}`
-      );
-      return hay.includes(q);
-    });
-  }, [empList, empSearch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1882,7 +2041,7 @@ function DeductCompOffModal({
       toast.error('Vui lòng nhập lý do trừ bù giờ.');
       return;
     }
-    if (!editingItem && selectedEmpIds.length === 0) {
+    if (selectedEmpIds.length === 0) {
       toast.error('Vui lòng chọn ít nhất 1 nhân sự.');
       return;
     }
@@ -1890,6 +2049,8 @@ function DeductCompOffModal({
     try {
       if (editingItem) {
         await http.patch(`/overtime/${editingItem.id}`, {
+          employeeId: selectedEmpIds[0],
+          workDate,
           hours: h,
           reason: reason.trim(),
         });
@@ -1921,92 +2082,17 @@ function DeductCompOffModal({
       maxWidth="max-w-xl"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        {!editingItem ? (
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Label className="mb-0">Chọn nhân sự ({selectedEmpIds.length})</Label>
-                {filteredEmps.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const ids = filteredEmps.map((e) => e.id);
-                      const allPicked = ids.every((id) => selectedEmpIds.includes(id));
-                      setSelectedEmpIds((prev) =>
-                        allPicked
-                          ? prev.filter((id) => !ids.includes(id))
-                          : Array.from(new Set([...prev, ...ids]))
-                      );
-                    }}
-                    className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    {filteredEmps.every((e) => selectedEmpIds.includes(e.id))
-                      ? 'Bỏ chọn'
-                      : `Chọn tất cả (${filteredEmps.length})`}
-                  </button>
-                )}
-              </div>
-              <Input
-                className="h-7 w-48 text-xs"
-                placeholder="Tìm tên, mã NV, #caddie..."
-                value={empSearch}
-                onChange={(e) => setEmpSearch(e.target.value)}
-              />
-            </div>
-            <div className="max-h-44 overflow-auto rounded-lg border border-zinc-200 divide-y divide-zinc-100">
-              {loadingEmps && (
-                <div className="px-3 py-4 text-center text-xs text-zinc-500">
-                  Đang tải danh sách nhân sự...
-                </div>
-              )}
-              {!loadingEmps && filteredEmps.length === 0 && (
-                <div className="px-3 py-4 text-center text-xs text-zinc-500">
-                  Không tìm thấy nhân sự phù hợp.
-                </div>
-              )}
-              {filteredEmps.map((emp) => {
-                const checked = selectedEmpIds.includes(emp.id);
-                const bal = Number((emp as Employee & { compOffBalance?: number }).compOffBalance ?? 0);
-                return (
-                  <label
-                    key={emp.id}
-                    className={cn(
-                      'flex items-center justify-between gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-zinc-50',
-                      checked && 'bg-amber-50/70'
-                    )}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setSelectedEmpIds((prev) =>
-                            prev.includes(emp.id)
-                              ? prev.filter((id) => id !== emp.id)
-                              : [...prev, emp.id]
-                          )
-                        }
-                      />
-                      <span className="font-medium text-zinc-900 truncate">{emp.fullName}</span>
-                      <span className="text-[11px] font-mono text-zinc-400">{emp.employeeCode}</span>
-                    </span>
-                    <span className="flex items-center gap-2 shrink-0">
-                      <span className="text-[10px] font-semibold text-emerald-700 tabular-nums">
-                        Quỹ: {fmtHours(bal)}h
-                      </span>
-                      <span className="text-[10px] text-zinc-400">{emp.department?.code}</span>
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div className="rounded-lg bg-zinc-50 border border-zinc-200 px-3 py-2 text-xs">
-            <strong>{editingItem.employee.fullName}</strong> ({editingItem.employee.employeeCode}) ·{' '}
-            {editingItem.workDate}
-          </div>
-        )}
+        <OvertimeEmployeePicker
+          empList={empList}
+          loading={loadingEmps}
+          selectedEmpIds={selectedEmpIds}
+          onChangeSelected={setSelectedEmpIds}
+          mode={editingItem ? 'single' : 'multiple'}
+          defaultDepartmentId={editingItem ? editingItem.departmentId : defaultDepartmentId}
+          showCompOffBalance
+          accent="amber"
+          resetKey={`${open}-${editingItem?.id ?? 'new'}`}
+        />
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
@@ -2014,7 +2100,6 @@ function DeductCompOffModal({
             <Input
               type="date"
               value={workDate}
-              disabled={Boolean(editingItem)}
               onChange={(e) => setWorkDate(e.target.value)}
             />
           </div>

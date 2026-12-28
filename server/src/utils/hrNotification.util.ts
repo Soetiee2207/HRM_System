@@ -28,7 +28,9 @@ export type HrNotificationEventType =
   | 'WORK_SHIFT_BULK_FILLED'
   | 'WORK_SHIFT_BATCH_UPDATED'
   | 'OVERTIME_APPROVED_BY_MANAGER'
-  | 'OVERTIME_SUBMITTED';
+  | 'OVERTIME_SUBMITTED'
+  | 'OVERTIME_UPDATED'
+  | 'OVERTIME_DELETED';
 
 export interface CreateHrNotificationInput {
   db?: DbLike;
