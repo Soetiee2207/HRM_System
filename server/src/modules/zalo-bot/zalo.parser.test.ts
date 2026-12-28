@@ -293,3 +293,27 @@ test('parseCaddieCommandLine supports new caddie-first syntax without reason', (
   });
   assert.equal(multiNew.length, 3);
 });
+
+test('parseCaddieMessage matches bot mention identically in Unicode NFC and NFD (iOS/macOS)', () => {
+  const nfc = '@Bot quản lý lịch nghỉ 214 xnp 3/1'.normalize('NFC');
+  const nfd = '@Bot quản lý lịch nghỉ 214 xnp 3/1'.normalize('NFD');
+  const expected = [
+    {
+      kind: 'LEAVE',
+      command: 'xnp',
+      shiftCode: 'NP',
+      isHalfDay: false,
+      caddieNumber: '214',
+      dates: ['2027-01-03'],
+      reason: null,
+    },
+  ];
+  assert.deepEqual(
+    parseCaddieMessage(nfc, { refYMD: '2026-12-28', botNames: ['Bot quản lý lịch nghỉ'] }),
+    expected
+  );
+  assert.deepEqual(
+    parseCaddieMessage(nfd, { refYMD: '2026-12-28', botNames: ['Bot quản lý lịch nghỉ'] }),
+    expected
+  );
+});

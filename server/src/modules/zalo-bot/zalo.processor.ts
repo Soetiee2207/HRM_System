@@ -23,7 +23,10 @@ import {
   renderReplyTemplate,
 } from './zalo.templates';
 import { bumpRealtimeTopics } from '../realtime/realtime.service';
-import { createHrNotification } from '../../utils/hrNotification.util';
+import {
+  createHrNotification,
+  type CreateHrNotificationInput,
+} from '../../utils/hrNotification.util';
 import type { ZaloWebhookEvent } from './zalo.client';
 
 function formatNowVN(): string {
@@ -232,46 +235,57 @@ export async function processZaloIncomingMessage(
     return { outcome: 'IGNORED', parsedCommand: null, replyText: null, shouldSendReply: false };
   }
 
-  // Deduplication in DB for real events
+  // Deduplication + group authorization in parallel to cut cold-start round-trips
+  const isGroupChat = String(params.chatType || '').toUpperCase() === 'GROUP';
+  let existingGroupIdToTouch: string | null = null;
   if (!params.dryRun) {
-    const exists = await prisma.zaloInboxEvent.findUnique({
-      where: { messageId: params.messageId },
-      select: { id: true },
-    });
+    const [exists, group] = await Promise.all([
+      prisma.zaloInboxEvent.findUnique({
+        where: { messageId: params.messageId },
+        select: { id: true },
+      }),
+      isGroupChat
+        ? prisma.zaloGroup.findUnique({
+            where: { chatId: params.chatId },
+            select: { id: true, isActive: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
     if (exists) {
       return { outcome: 'DUPLICATE', parsedCommand: null, replyText: null, shouldSendReply: false };
     }
-  }
 
-  // Ensure group is authorized (case-insensitive chatType check)
-  const isGroupChat = String(params.chatType || '').toUpperCase() === 'GROUP';
-  if (!params.dryRun && isGroupChat) {
-    const group = await prisma.zaloGroup.findUnique({
-      where: { chatId: params.chatId },
-    });
-    if (!group) {
-      if (params.autoRegisterGroups) {
-        await prisma.zaloGroup.create({
-          data: {
-            botId: params.botId,
-            chatId: params.chatId,
-            name: `Nhóm Zalo ${params.chatId.slice(-6)}`,
-            isActive: true,
-            lastMessageAt: new Date(),
-          },
-        });
-      } else {
+    if (isGroupChat) {
+      if (!group) {
+        if (params.autoRegisterGroups) {
+          await prisma.zaloGroup.create({
+            data: {
+              botId: params.botId,
+              chatId: params.chatId,
+              name: `Nhóm Zalo ${params.chatId.slice(-6)}`,
+              isActive: true,
+              lastMessageAt: new Date(),
+            },
+          });
+        } else {
+          return { outcome: 'IGNORED', parsedCommand: null, replyText: null, shouldSendReply: false };
+        }
+      } else if (!group.isActive) {
         return { outcome: 'IGNORED', parsedCommand: null, replyText: null, shouldSendReply: false };
+      } else {
+        existingGroupIdToTouch = group.id;
       }
-    } else if (!group.isActive) {
-      return { outcome: 'IGNORED', parsedCommand: null, replyText: null, shouldSendReply: false };
-    } else {
-      await prisma.zaloGroup.update({
-        where: { id: group.id },
-        data: { lastMessageAt: new Date() },
-      });
     }
   }
+
+  const touchGroup = () =>
+    existingGroupIdToTouch
+      ? prisma.zaloGroup.update({
+          where: { id: existingGroupIdToTouch },
+          data: { lastMessageAt: new Date() },
+        })
+      : Promise.resolve(null);
 
   const todayYMD = getTodayVN();
   const botNames = params.botDisplayName ? [params.botDisplayName] : [];
@@ -307,7 +321,10 @@ export async function processZaloIncomingMessage(
             replySent: false,
           },
         });
-        await bumpRealtimeTopics(['zalo_bot'], { actorId: null, summary: null });
+        await Promise.allSettled([
+          touchGroup(),
+          bumpRealtimeTopics(['zalo_bot'], { actorId: null, summary: null }),
+        ]);
       }
 
       return {
@@ -318,6 +335,10 @@ export async function processZaloIncomingMessage(
         digestLines: [],
         digestQueued: false,
       };
+    }
+
+    if (!params.dryRun && existingGroupIdToTouch) {
+      await touchGroup().catch(() => null);
     }
 
     return {
@@ -332,6 +353,7 @@ export async function processZaloIncomingMessage(
 
   const immediateReplies: string[] = [];
   const queuedDigestLines: string[] = [];
+  const pendingNotifications: CreateHrNotificationInput[] = [];
   let finalOutcome: ProcessZaloMessageResult['outcome'] = 'IGNORED';
   const parsedCommandNames = commands
     .filter((c): c is Exclude<typeof c, { kind: 'NOT_A_COMMAND' }> => c.kind !== 'NOT_A_COMMAND')
@@ -340,7 +362,7 @@ export async function processZaloIncomingMessage(
 
   for (const cmd of commands) {
     try {
-      const res = await handleSingleCommand(cmd, params, todayYMD);
+      const res = await handleSingleCommand(cmd, params, todayYMD, pendingNotifications);
       if (res.outcome !== 'IGNORED') finalOutcome = res.outcome;
 
       const isConfirmableAction =
@@ -387,6 +409,7 @@ export async function processZaloIncomingMessage(
       : immediateReplyText ?? (hasQueuedDigest ? queuedDigestLines.join('\n') : null);
 
   if (!params.dryRun) {
+    // Persist inbox log immediately so Vercel timeouts never lose the audit record
     await prisma.zaloInboxEvent.create({
       data: {
         botId: params.botId,
@@ -412,26 +435,29 @@ export async function processZaloIncomingMessage(
       finalOutcome === 'LEAVE_RECORDED' ||
       finalOutcome === 'LEAVE_CANCELLED' ||
       finalOutcome === 'LEAVE_AMENDED';
-    if (isLeaveChange) {
-      const actionLabel =
-        finalOutcome === 'LEAVE_RECORDED'
-          ? 'báo nghỉ'
-          : finalOutcome === 'LEAVE_CANCELLED'
-            ? 'hủy lịch nghỉ'
-            : 'đổi ngày nghỉ';
-      await bumpRealtimeTopics(
-        ['schedules', 'leave_ledger', 'leave_requests', 'timesheets', 'notifications', 'zalo_bot'],
-        {
-          actorId: null,
-          summary: `Zalo Bot: ${params.zaloDisplayName || 'Quản lý'} vừa ${actionLabel} (${rawText.slice(0, 60)})`,
-        }
-      );
-    } else {
-      await bumpRealtimeTopics(['zalo_bot'], {
-        actorId: null,
-        summary: null,
-      });
-    }
+
+    await Promise.allSettled([
+      touchGroup(),
+      ...pendingNotifications.map((n) => createHrNotification(n)),
+      isLeaveChange
+        ? bumpRealtimeTopics(
+            ['schedules', 'leave_ledger', 'leave_requests', 'timesheets', 'notifications', 'zalo_bot'],
+            {
+              actorId: null,
+              summary: `Zalo Bot: ${params.zaloDisplayName || 'Quản lý'} vừa ${
+                finalOutcome === 'LEAVE_RECORDED'
+                  ? 'báo nghỉ'
+                  : finalOutcome === 'LEAVE_CANCELLED'
+                    ? 'hủy lịch nghỉ'
+                    : 'đổi ngày nghỉ'
+              } (${rawText.slice(0, 60)})`,
+            }
+          )
+        : bumpRealtimeTopics(['zalo_bot'], {
+            actorId: null,
+            summary: null,
+          }),
+    ]);
   }
 
   return {
@@ -447,7 +473,8 @@ export async function processZaloIncomingMessage(
 async function handleSingleCommand(
   cmd: ParsedCaddieCommand,
   params: ProcessZaloMessageParams,
-  todayYMD: string
+  todayYMD: string,
+  pendingNotifications: CreateHrNotificationInput[]
 ): Promise<{
   outcome: ProcessZaloMessageResult['outcome'];
   reply: string | null;
@@ -615,7 +642,7 @@ async function handleSingleCommand(
             });
             refCodes.push(`#${lr.id.slice(0, 6).toUpperCase()}`);
 
-            await createHrNotification({
+            pendingNotifications.push({
               category: 'LEAVE',
               eventType: needsApproval ? 'LEAVE_REQUESTED' : 'LEAVE_AUTO_APPROVED',
               referenceType: 'LeaveRequest',
@@ -646,8 +673,11 @@ async function handleSingleCommand(
       };
     }
 
+    const templateKey = needsApproval ? 'LEAVE_PENDING' : 'LEAVE_AUTO_APPROVED';
+    const isDailyDigest = (params.replyMode ?? 'DAILY_DIGEST') === 'DAILY_DIGEST';
+    const templateNeedsBalance = /\{\{\s*balanceLine\s*\}\}/.test(templates[templateKey] ?? '');
     let balanceLine = '';
-    if (cmd.shiftCode === 'NP' || cmd.shiftCode === '1/2P') {
+    if (!isDailyDigest && templateNeedsBalance && (cmd.shiftCode === 'NP' || cmd.shiftCode === '1/2P')) {
       const targetYear = Number(cmd.dates[0].slice(0, 4));
       const sum = await computeCaddieLeaveSummary(emp.id, targetYear, cmd.dates[0]);
       if (sum) {
@@ -663,7 +693,6 @@ async function handleSingleCommand(
     const daysCount = `${String(totalDays).replace('.', ',')} ngày`;
     const firstDateDM = processedDates[0].slice(0, 5);
 
-    const templateKey = needsApproval ? 'LEAVE_PENDING' : 'LEAVE_AUTO_APPROVED';
     const reply = renderReplyTemplate(templates[templateKey], {
       status,
       caddieNumber: emp.caddieNumber ?? '',
@@ -719,7 +748,7 @@ async function handleSingleCommand(
           },
           data: { status: 'CANCELLED' },
         });
-        await createHrNotification({
+        pendingNotifications.push({
           category: 'LEAVE',
           eventType: 'CADDIE_LEAVE_CANCELLED',
           referenceType: 'DailySchedule',
@@ -812,7 +841,7 @@ async function handleSingleCommand(
           cellNote: `[Zalo] Đổi từ ${formatDMY(cmd.oldDate)}`,
         },
       });
-      await createHrNotification({
+      pendingNotifications.push({
         category: 'LEAVE',
         eventType: 'CADDIE_LEAVE_AMENDED',
         referenceType: 'DailySchedule',

@@ -79,8 +79,9 @@ function buildAliasLookup(rawAliases?: Record<string, unknown> | null) {
 }
 
 function normalizeIncomingText(rawText: string): string {
-  // Remove zero-width characters & normalize non-breaking spaces from Zalo mobile/desktop
+  // Normalize Unicode NFC (iOS/macOS often send NFD) & strip zero-width / NBSP chars from Zalo
   return rawText
+    .normalize('NFC')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\u00A0/g, ' ')
     .trim();

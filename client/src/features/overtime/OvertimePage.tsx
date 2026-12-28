@@ -30,6 +30,7 @@ import type {
   OvertimeSummaryResponse,
 } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select } from '@/components/ui/primitives';
+import { TimeInput24h } from '@/components/ui/TimeInput24h';
 import { MobileFilterSheet } from '@/components/ui/MobileFilterSheet';
 import { cn } from '@/lib/utils';
 
@@ -1926,11 +1927,11 @@ function OvertimeFormModal({
           </div>
           <div>
             <Label>Từ giờ *</Label>
-            <Input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
+            <TimeInput24h value={startTime} onChange={setStartTime} ariaLabel="Từ giờ" />
           </div>
           <div>
             <Label>Đến giờ *</Label>
-            <Input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
+            <TimeInput24h value={endTime} onChange={setEndTime} ariaLabel="Đến giờ" />
           </div>
         </div>
 

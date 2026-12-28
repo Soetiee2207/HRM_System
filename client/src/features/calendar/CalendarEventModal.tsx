@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Building2, Check, Globe2, MapPin, Pin, Sparkles } from 'lucide-react';
 import { Button, Input, Label, Modal } from '@/components/ui/primitives';
+import { TimeInput24h } from '@/components/ui/TimeInput24h';
 import { cn } from '@/lib/utils';
 import type {
   CalendarEventColor,
@@ -302,18 +303,20 @@ export function CalendarEventModal({
 
           {!isAllDay && (
             <div className="flex items-center gap-2">
-              <Input
-                type="time"
+              <TimeInput24h
                 value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-                className="h-8 w-28 text-xs"
+                onChange={setStartTime}
+                allowEmpty
+                className="h-8 w-[108px] text-xs px-2"
+                ariaLabel="Giờ bắt đầu"
               />
               <span className="text-xs text-zinc-400">→</span>
-              <Input
-                type="time"
+              <TimeInput24h
                 value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-                className="h-8 w-28 text-xs"
+                onChange={setEndTime}
+                allowEmpty
+                className="h-8 w-[108px] text-xs px-2"
+                ariaLabel="Giờ kết thúc"
               />
             </div>
           )}
