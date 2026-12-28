@@ -10,6 +10,7 @@ import { ZaloBotClient, splitZaloMessageChunks, type ZaloWebhookEvent } from './
 import { decryptZaloSecret, encryptZaloSecret, maskZaloSecret } from './zalo.crypto';
 import { restartZaloPolling } from './zalo.polling';
 import { extractIncomingEvent, processZaloIncomingMessage } from './zalo.processor';
+import { getPendingDigestSummary, sendDailyZaloDigest } from './zalo.digest';
 import {
   buildDynamicCommandGuide,
   DEFAULT_ZALO_COMMAND_ALIASES,
@@ -34,6 +35,8 @@ async function getOrCreateBotConfig() {
       name: 'Bot Zalo Nghỉ phép Caddie',
       mode: 'WEBHOOK',
       approvalMode: 'AUTO_APPROVE',
+      replyMode: 'DAILY_DIGEST',
+      digestHour: 18,
       isActive: false,
       autoRegisterGroups: true,
     },
@@ -117,6 +120,8 @@ zaloWebhookRouter.post(
       botId: config.id,
       botDisplayName: config.botDisplayName,
       approvalMode: config.approvalMode,
+      replyMode: config.replyMode,
+      digestHour: config.digestHour,
       autoRegisterGroups: config.autoRegisterGroups,
       replyTemplates: (config.replyTemplates as Record<string, unknown> | null) ?? null,
       commandAliases: (config.commandAliases as Record<string, unknown> | null) ?? null,
@@ -144,6 +149,24 @@ zaloWebhookRouter.post(
   })
 );
 
+// ---------- Public Cron Router (Vercel Cron) ----------
+export const zaloCronRouter = Router();
+
+async function handleDailyDigestCron(req: import('express').Request, res: import('express').Response) {
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (cronSecret) {
+    const authHeader = String(req.headers.authorization ?? '');
+    if (authHeader !== `Bearer ${cronSecret}`) {
+      return res.status(401).json({ ok: false, error: 'Unauthorized cron request' });
+    }
+  }
+  const result = await sendDailyZaloDigest();
+  res.json({ ok: true, data: result });
+}
+
+zaloCronRouter.get('/daily-digest', asyncHandler(handleDailyDigestCron));
+zaloCronRouter.post('/daily-digest', asyncHandler(handleDailyDigestCron));
+
 // ---------- Admin Management Router ----------
 export const zaloBotRouter = Router();
 zaloBotRouter.use(authenticate, requireNonCaddie, requirePermission('zalo_bot.manage'));
@@ -155,6 +178,8 @@ const updateConfigSchema = z.object({
   webhookSecret: z.string().trim().max(200).optional(),
   mode: z.enum(['WEBHOOK', 'POLLING']).optional(),
   approvalMode: z.enum(['AUTO_APPROVE', 'REQUIRE_APPROVAL']).optional(),
+  replyMode: z.enum(['DAILY_DIGEST', 'IMMEDIATE']).optional(),
+  digestHour: z.coerce.number().int().min(0).max(23).optional(),
   isActive: z.boolean().optional(),
   autoRegisterGroups: z.boolean().optional(),
   replyTemplates: z.record(z.string(), z.string().max(2000)).nullable().optional(),
@@ -192,6 +217,9 @@ zaloBotRouter.get(
         webhookPath: `/api/v1/integrations/zalo/webhook/${config.code}`,
         mode: config.mode,
         approvalMode: config.approvalMode,
+        replyMode: config.replyMode,
+        digestHour: config.digestHour,
+        lastDigestSentAt: config.lastDigestSentAt,
         isActive: config.isActive,
         autoRegisterGroups: config.autoRegisterGroups,
         replyTemplates: mergedTemplates,
@@ -253,6 +281,8 @@ zaloBotRouter.put(
           : {}),
         ...(body.mode !== undefined ? { mode: body.mode } : {}),
         ...(body.approvalMode !== undefined ? { approvalMode: body.approvalMode } : {}),
+        ...(body.replyMode !== undefined ? { replyMode: body.replyMode } : {}),
+        ...(body.digestHour !== undefined ? { digestHour: body.digestHour } : {}),
         ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
         ...(body.autoRegisterGroups !== undefined
           ? { autoRegisterGroups: body.autoRegisterGroups }
@@ -280,6 +310,9 @@ zaloBotRouter.put(
         webhookPath: `/api/v1/integrations/zalo/webhook/${updated.code}`,
         mode: updated.mode,
         approvalMode: updated.approvalMode,
+        replyMode: updated.replyMode,
+        digestHour: updated.digestHour,
+        lastDigestSentAt: updated.lastDigestSentAt,
         isActive: updated.isActive,
         autoRegisterGroups: updated.autoRegisterGroups,
         replyTemplates: mergeReplyTemplates(
@@ -358,6 +391,8 @@ zaloBotRouter.post(
       botId: config.id,
       botDisplayName: config.botDisplayName,
       approvalMode: config.approvalMode,
+      replyMode: config.replyMode,
+      digestHour: config.digestHour,
       autoRegisterGroups: true,
       replyTemplates:
         body.replyTemplates ?? ((config.replyTemplates as Record<string, unknown> | null) ?? null),
@@ -431,6 +466,49 @@ zaloBotRouter.delete(
   asyncHandler(async (req, res) => {
     await prisma.zaloGroup.delete({ where: { id: String(req.params.id) } });
     res.json({ success: true, data: { deleted: true } });
+  })
+);
+
+zaloBotRouter.get(
+  '/digest-queue',
+  asyncHandler(async (_req, res) => {
+    const config = await getOrCreateBotConfig();
+    const groups = await getPendingDigestSummary(config.id, config.digestHour);
+    const totalLines = groups.reduce((s, g) => s + g.lineCount, 0);
+    const totalEvents = groups.reduce((s, g) => s + g.eventCount, 0);
+    res.json({
+      success: true,
+      data: {
+        replyMode: config.replyMode,
+        digestHour: config.digestHour,
+        lastDigestSentAt: config.lastDigestSentAt,
+        totalGroups: groups.length,
+        totalEvents,
+        totalLines,
+        groups,
+      },
+    });
+  })
+);
+
+zaloBotRouter.post(
+  '/send-digest',
+  asyncHandler(async (req, res) => {
+    const body = z
+      .object({ chatId: z.string().trim().min(1).optional() })
+      .parse(req.body ?? {});
+    const config = await getOrCreateBotConfig();
+    if (!config.isActive) {
+      throw Errors.validation('Bot đang tắt. Vui lòng bật Bot trước khi gửi tổng hợp.');
+    }
+    if (!config.botTokenEnc) {
+      throw Errors.validation('Chưa cấu hình Bot Token.');
+    }
+    const result = await sendDailyZaloDigest({
+      botId: config.id,
+      chatId: body.chatId,
+    });
+    res.json({ success: true, data: result });
   })
 );
 

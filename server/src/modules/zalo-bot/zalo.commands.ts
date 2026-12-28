@@ -134,9 +134,6 @@ export function validateCommandAliases(
     }
 
     for (const tok of list) {
-      if (tok === 'dk') {
-        return { ok: false, error: 'Từ khóa "dk" được dành riêng (thông báo bỏ lệnh dk).' };
-      }
       const prevOwner = used.get(tok);
       if (prevOwner && prevOwner !== key) {
         return {

@@ -36,7 +36,7 @@ export const ZALO_COMMAND_GUIDE: ZaloCommandGuideItem[] = [
     name: 'Xem hướng dẫn cú pháp',
     syntax: 'hd',
     example: 'hd',
-    note: 'Bot gửi lại bảng hướng dẫn báo nghỉ dành cho nhóm Quản lý (không cần lệnh dk).',
+    note: 'Bot gửi lại bảng hướng dẫn báo nghỉ cho nhóm Quản lý.',
   },
   {
     group: 'Báo nghỉ',
@@ -172,8 +172,8 @@ export const DEFAULT_ZALO_REPLY_TEMPLATES: Record<ZaloReplyTemplateKey, string> 
   HELP: [
     '📋 HƯỚNG DẪN BÁO NGHỈ CADDIE (BP.HCNS)',
     'Cú pháp: <Số caddie> <Lệnh> <Ngày> (KHÔNG cần lý do)',
-    '• Nghỉ tuần: 03 xnt 24/12',
-    '• Nghỉ phép: 03 xnp 24/12 (nửa ngày: 03 xnp 24/12 0,5)',
+    '• Nghỉ tuần: 03 xnt 24/12  (hoặc 03 nt 24/12)',
+    '• Nghỉ phép: 03 xnp 24/12  (nửa ngày: 03 xnp 24/12 0,5)',
     '• Nhiều ngày: 03 xnp 24/12-26/12 hoặc 03 xnp 24/12, 26/12',
     '• Loại khác: xnkl / xnb / xnl / xnbl / xnbt / xno / xnco / xnbh / xnts',
     '• Hủy nghỉ: 03 huy 24/12 hoặc 03 huy xnp 24/12',

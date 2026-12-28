@@ -7,12 +7,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   MessageSquareText,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
+  Send,
   Settings,
   Trash2,
   Users,
@@ -61,6 +63,9 @@ interface ZaloBotConfigDto {
   webhookPath: string;
   mode: 'WEBHOOK' | 'POLLING';
   approvalMode: 'AUTO_APPROVE' | 'REQUIRE_APPROVAL';
+  replyMode: 'DAILY_DIGEST' | 'IMMEDIATE';
+  digestHour: number;
+  lastDigestSentAt: string | null;
   isActive: boolean;
   autoRegisterGroups: boolean;
   replyTemplates: Record<string, string>;
@@ -90,7 +95,29 @@ interface ZaloLogDto {
   outcome: string;
   replyText: string | null;
   replySent: boolean;
+  digestStatus?: string | null;
+  digestSentAt?: string | null;
   createdAt: string;
+}
+
+interface ZaloDigestQueueGroupDto {
+  chatId: string;
+  groupName: string;
+  isActive: boolean;
+  eventCount: number;
+  lineCount: number;
+  lines: string[];
+  previewText: string;
+}
+
+interface ZaloDigestQueueDto {
+  replyMode: 'DAILY_DIGEST' | 'IMMEDIATE';
+  digestHour: number;
+  lastDigestSentAt: string | null;
+  totalGroups: number;
+  totalEvents: number;
+  totalLines: number;
+  groups: ZaloDigestQueueGroupDto[];
 }
 
 function previewReplyTemplate(template: string, variables: ZaloTemplateVariableMeta[]): string {
@@ -123,6 +150,8 @@ export function ZaloBotPage() {
   const [webhookSecret, setWebhookSecret] = useState('');
   const [mode, setMode] = useState<'WEBHOOK' | 'POLLING'>('WEBHOOK');
   const [approvalMode, setApprovalMode] = useState<'AUTO_APPROVE' | 'REQUIRE_APPROVAL'>('AUTO_APPROVE');
+  const [replyMode, setReplyMode] = useState<'DAILY_DIGEST' | 'IMMEDIATE'>('DAILY_DIGEST');
+  const [digestHour, setDigestHour] = useState<number>(18);
   const [isActive, setIsActive] = useState(false);
   const [autoRegisterGroups, setAutoRegisterGroups] = useState(true);
   const [publicBaseUrl, setPublicBaseUrl] = useState(() => window.location.origin);
@@ -139,7 +168,13 @@ export function ZaloBotPage() {
 
   // Simulator state
   const [simText, setSimText] = useState('03 xnp 24/12');
-  const [simReply, setSimReply] = useState<{ outcome: string; replyText: string | null } | null>(null);
+  const [simReply, setSimReply] = useState<{
+    outcome: string;
+    replyText: string | null;
+    shouldSendReply?: boolean;
+    digestQueued?: boolean;
+    digestLines?: string[];
+  } | null>(null);
   const simBoxRef = useRef<HTMLDivElement | null>(null);
 
   const { data: config, isLoading: loadingConfig } = useQuery<ZaloBotConfigDto>({
@@ -153,6 +188,8 @@ export function ZaloBotPage() {
     setBotDisplayName(config.botDisplayName ?? '');
     setMode(config.mode);
     setApprovalMode(config.approvalMode);
+    setReplyMode(config.replyMode ?? 'DAILY_DIGEST');
+    setDigestHour(config.digestHour ?? 18);
     setIsActive(config.isActive);
     setAutoRegisterGroups(config.autoRegisterGroups);
     setReplyTemplates(config.replyTemplates ?? {});
@@ -205,6 +242,30 @@ export function ZaloBotPage() {
     enabled: tab === 'LOGS',
   });
 
+  const { data: digestQueue, refetch: refetchDigestQueue } = useQuery<ZaloDigestQueueDto>({
+    queryKey: ['zalo-bot-digest-queue'],
+    queryFn: async () => (await http.get('/zalo-bot/digest-queue')).data.data,
+    enabled: tab === 'CONFIG' || tab === 'LOGS',
+  });
+
+  const sendDigestMutation = useMutation({
+    mutationFn: async (chatId?: string) =>
+      (await http.post('/zalo-bot/send-digest', chatId ? { chatId } : {})).data.data,
+    onSuccess: (res: { sentGroups: number; sentLines: number; errors: Array<{ chatId: string; error: string }> }) => {
+      queryClient.invalidateQueries({ queryKey: ['zalo-bot-digest-queue'] });
+      queryClient.invalidateQueries({ queryKey: ['zalo-bot-logs'] });
+      queryClient.invalidateQueries({ queryKey: ['zalo-bot-config'] });
+      if (res.sentGroups > 0) {
+        toast.success(`Đã gửi tổng hợp ${res.sentLines} lượt tới ${res.sentGroups} nhóm.`);
+      } else if (res.errors?.length) {
+        toast.error(`Lỗi gửi tổng hợp: ${res.errors[0].error}`);
+      } else {
+        toast.info('Không có tin nhắn nào đang chờ gửi tổng hợp.');
+      }
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err)),
+  });
+
   const saveConfigMutation = useMutation({
     mutationFn: async () => {
       await http.put('/zalo-bot/config', {
@@ -214,6 +275,8 @@ export function ZaloBotPage() {
         ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}),
         mode,
         approvalMode,
+        replyMode,
+        digestHour,
         isActive,
         autoRegisterGroups,
       });
@@ -310,7 +373,13 @@ export function ZaloBotPage() {
         })
       ).data.data;
     },
-    onSuccess: (data: { outcome: string; replyText: string | null }) => {
+    onSuccess: (data: {
+      outcome: string;
+      replyText: string | null;
+      shouldSendReply?: boolean;
+      digestQueued?: boolean;
+      digestLines?: string[];
+    }) => {
       setSimReply(data);
     },
     onError: (err) => toast.error(getApiErrorMessage(err)),
@@ -371,7 +440,7 @@ export function ZaloBotPage() {
           Test thử cú pháp trực tiếp (không ghi dữ liệu thật)
         </div>
         <div className="text-xs text-zinc-600">
-          Không cần lệnh <code>dk</code>. Luôn nhập <strong>Mã Caddie</strong> (VD: <code>03</code>, <code>137</code>), không nhập Mã nhân viên (<code>9xxx</code>). Hỗ trợ test cả mẫu phản hồi chưa lưu.
+          Nhập trực tiếp <strong>Mã Caddie</strong> (VD: <code>03 xnp 24/12</code>, <code>03 nt 24/12</code>, <code>caddie 03 xnp 24.12</code>). Không nhập Mã nhân viên (<code>9xxx</code>).
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -393,17 +462,25 @@ export function ZaloBotPage() {
       </div>
       {simReply && (
         <div className="rounded-lg border border-zinc-200 bg-white p-3.5 text-xs space-y-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-zinc-700">Kết quả:</span>
             <Badge
               tone={
-                simReply.outcome === 'ERROR' || simReply.outcome === 'REJECTED_NON_CADDIE'
+                simReply.outcome === 'ERROR' ||
+                simReply.outcome === 'REJECTED_NON_CADDIE' ||
+                simReply.outcome === 'UNRECOGNIZED'
                   ? 'danger'
                   : 'success'
               }
             >
               {simReply.outcome}
             </Badge>
+            {simReply.shouldSendReply && <Badge tone="info">Trả lời ngay</Badge>}
+            {simReply.digestQueued && (
+              <Badge tone="warning">
+                Chờ gửi {String(digestHour).padStart(2, '0')}:00
+              </Badge>
+            )}
           </div>
           <pre className="whitespace-pre-wrap font-sans text-zinc-800 leading-relaxed">
             {simReply.replyText || '(Bot bỏ qua tin nhắn này)'}
@@ -552,6 +629,32 @@ export function ZaloBotPage() {
                       <option value="REQUIRE_APPROVAL">Tạo đơn chờ HCNS/Quản lý duyệt</option>
                     </Select>
                   </div>
+                  <div>
+                    <Label>Chế độ xác nhận trên nhóm</Label>
+                    <Select
+                      value={replyMode}
+                      onChange={(e) => setReplyMode(e.target.value as 'DAILY_DIGEST' | 'IMMEDIATE')}
+                    >
+                      <option value="DAILY_DIGEST">
+                        Gom 1 tin nhắn lúc {String(digestHour).padStart(2, '0')}:00 hằng ngày (lỗi báo ngay)
+                      </option>
+                      <option value="IMMEDIATE">Trả lời xác nhận ngay từng tin nhắn</option>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label>Giờ gửi tổng hợp hằng ngày (giờ VN)</Label>
+                    <Select
+                      value={String(digestHour)}
+                      disabled={replyMode !== 'DAILY_DIGEST'}
+                      onChange={(e) => setDigestHour(Number(e.target.value))}
+                    >
+                      {[17, 18, 19, 20, 21].map((h) => (
+                        <option key={h} value={String(h)}>
+                          {String(h).padStart(2, '0')}:00
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-6 pt-1 text-xs">
@@ -621,6 +724,79 @@ export function ZaloBotPage() {
                   </div>
                 </div>
               )}
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-950">
+                    <Clock className="h-4 w-4 text-amber-700" />
+                    <span>
+                      Hàng chờ xác nhận {String(digestQueue?.digestHour ?? digestHour).padStart(2, '0')}:00 hôm nay
+                    </span>
+                    <Badge tone={digestQueue && digestQueue.totalLines > 0 ? 'warning' : 'neutral'}>
+                      {digestQueue?.totalLines ?? 0} lượt / {digestQueue?.totalGroups ?? 0} nhóm
+                    </Badge>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => refetchDigestQueue()}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Làm mới</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="bg-amber-600 hover:bg-amber-700"
+                      disabled={
+                        sendDigestMutation.isPending ||
+                        !digestQueue ||
+                        digestQueue.totalLines === 0 ||
+                        !config?.isActive
+                      }
+                      onClick={() => sendDigestMutation.mutate(undefined)}
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>{sendDigestMutation.isPending ? 'Đang gửi...' : 'Gửi tổng hợp ngay'}</span>
+                    </Button>
+                  </div>
+                </div>
+                {digestQueue?.lastDigestSentAt && (
+                  <div className="text-[11px] text-zinc-600">
+                    Lần gửi gần nhất: {new Date(digestQueue.lastDigestSentAt).toLocaleString('vi-VN')}
+                  </div>
+                )}
+                {!digestQueue || digestQueue.groups.length === 0 ? (
+                  <div className="text-xs text-zinc-500">
+                    Hiện chưa có lượt báo nghỉ nào đang chờ gửi tổng hợp.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {digestQueue.groups.map((grp) => (
+                      <div
+                        key={grp.chatId}
+                        className="rounded-lg border border-amber-200/80 bg-white p-3 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-zinc-900">{grp.groupName}</span>
+                            <span className="font-mono text-[10px] text-zinc-400">{grp.chatId}</span>
+                            {!grp.isActive && <Badge tone="neutral">Nhóm đang tắt</Badge>}
+                          </div>
+                          <span className="text-[11px] font-medium text-amber-800">
+                            {grp.lineCount} lượt ({grp.eventCount} tin)
+                          </span>
+                        </div>
+                        <pre className="whitespace-pre-wrap rounded bg-zinc-50 p-2.5 text-[11px] font-sans text-zinc-800 leading-relaxed">
+                          {grp.previewText}
+                        </pre>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {renderSimulatorBox()}
             </>
@@ -1044,17 +1220,36 @@ export function ZaloBotPage() {
                               {log.rawText}
                             </td>
                             <td className="px-3 py-2 whitespace-nowrap">
-                              <Badge
-                                tone={
-                                  log.outcome === 'ERROR' || log.outcome === 'REJECTED_NON_CADDIE'
-                                    ? 'danger'
-                                    : log.outcome === 'LEAVE_RECORDED' || log.outcome === 'REGISTERED'
-                                      ? 'success'
-                                      : 'neutral'
-                                }
-                              >
-                                {log.outcome}
-                              </Badge>
+                              <div className="flex flex-col items-start gap-1">
+                                <Badge
+                                  tone={
+                                    log.outcome === 'ERROR' ||
+                                    log.outcome === 'REJECTED_NON_CADDIE' ||
+                                    log.outcome === 'UNRECOGNIZED'
+                                      ? 'danger'
+                                      : log.outcome === 'LEAVE_RECORDED' ||
+                                          log.outcome === 'LEAVE_CANCELLED' ||
+                                          log.outcome === 'LEAVE_AMENDED' ||
+                                          log.outcome === 'REGISTERED'
+                                        ? 'success'
+                                        : 'neutral'
+                                  }
+                                >
+                                  {log.outcome === 'UNRECOGNIZED'
+                                    ? 'Không nhận diện'
+                                    : log.outcome}
+                                </Badge>
+                                {log.digestStatus === 'PENDING' && (
+                                  <Badge tone="warning">
+                                    Chờ gửi {String(digestHour).padStart(2, '0')}:00
+                                  </Badge>
+                                )}
+                                {log.digestStatus === 'SENT' && (
+                                  <Badge tone="info">
+                                    Đã gửi {String(digestHour).padStart(2, '0')}:00
+                                  </Badge>
+                                )}
+                              </div>
                             </td>
                             <td className="px-3 py-2 text-[11px] text-zinc-600 max-w-[320px] whitespace-pre-wrap">
                               {log.replyText || '—'}

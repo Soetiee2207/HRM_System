@@ -582,10 +582,13 @@ model ZaloBotConfig {
   approvalMode       String   @default("AUTO_APPROVE") @map("approval_mode") @db.VarChar(30)
   isActive           Boolean  @default(false) @map("is_active")
   autoRegisterGroups Boolean  @default(true) @map("auto_register_groups")
-  replyTemplates     Json?    @map("reply_templates")
-  commandAliases     Json?    @map("command_aliases")
-  createdAt          DateTime @default(now()) @map("created_at")
-  updatedAt          DateTime @updatedAt @map("updated_at")
+  replyTemplates     Json?     @map("reply_templates")
+  commandAliases     Json?     @map("command_aliases")
+  replyMode          String    @default("DAILY_DIGEST") @map("reply_mode") @db.VarChar(30)
+  digestHour         Int       @default(18) @map("digest_hour")
+  lastDigestSentAt   DateTime? @map("last_digest_sent_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
 
   groups      ZaloGroup[]
   inboxEvents ZaloInboxEvent[]
@@ -632,13 +635,17 @@ model ZaloInboxEvent {
   rawText         String   @map("raw_text") @db.Text
   parsedCommand   String?  @map("parsed_command") @db.VarChar(50)
   outcome         String   @db.VarChar(50)
-  replyText       String?  @map("reply_text") @db.Text
-  replySent       Boolean  @default(false) @map("reply_sent")
-  createdAt       DateTime @default(now()) @map("created_at")
+  replyText       String?   @map("reply_text") @db.Text
+  replySent       Boolean   @default(false) @map("reply_sent")
+  digestLines     Json?     @map("digest_lines")
+  digestStatus    String?   @map("digest_status") @db.VarChar(20)
+  digestSentAt    DateTime? @map("digest_sent_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
 
   bot ZaloBotConfig @relation(fields: [botId], references: [id], onDelete: Cascade)
 
   @@index([botId, createdAt])
+  @@index([botId, digestStatus])
   @@index([outcome])
   @@map("zalo_inbox_events")
 }

@@ -1,24 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCaddieCommandLine, parseCaddieMessage } from './zalo.parser';
+import { looksLikeBotAttempt, parseCaddieCommandLine, parseCaddieMessage } from './zalo.parser';
 
 const REF = '2026-12-22';
 
-test('parseCaddieCommandLine rejects dk with manager group guidance and parses hd & tracuu with required caddieNumber', () => {
+test('parseCaddieCommandLine parses hd & tracuu with required caddieNumber and does not treat dk as a special command', () => {
   assert.deepEqual(parseCaddieCommandLine('hd', { refYMD: REF }), { kind: 'HELP', command: 'hd' });
 
-  const dkRes = parseCaddieCommandLine('dk 03 Trần Thị Hồng Nhung', { refYMD: REF });
-  assert.equal(dkRes.kind, 'INVALID_SYNTAX');
-  if (dkRes.kind === 'INVALID_SYNTAX') {
-    assert.equal(dkRes.command, 'dk');
-    assert.match(dkRes.message, /không cần dùng lệnh "dk"/i);
-  }
-
-  const dkMention = parseCaddieCommandLine('@BotCaddie dk 03 Trần Thị Hồng Nhung', {
-    refYMD: REF,
-    botNames: ['BotCaddie'],
-  });
-  assert.equal(dkMention.kind, 'INVALID_SYNTAX');
+  assert.equal(parseCaddieCommandLine('dk 03 Trần Thị Hồng Nhung', { refYMD: REF }).kind, 'NOT_A_COMMAND');
 
   assert.equal(parseCaddieCommandLine('tracuu', { refYMD: REF }).kind, 'INVALID_SYNTAX');
   assert.deepEqual(parseCaddieCommandLine('tracuu 246', { refYMD: REF }), {
@@ -31,6 +20,60 @@ test('parseCaddieCommandLine rejects dk with manager group guidance and parses h
     command: 'tracuu',
     caddieNumber: '03',
   });
+});
+
+test('parseCaddieCommandLine handles natural variants, short codes, dot dates, and standalone @bot lines', () => {
+  assert.deepEqual(parseCaddieCommandLine('03 np 28/12', { refYMD: REF }), {
+    kind: 'LEAVE',
+    command: 'np',
+    shiftCode: 'NP',
+    isHalfDay: false,
+    caddieNumber: '03',
+    dates: ['2026-12-28'],
+    reason: null,
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('03 - xnp 28.12', { refYMD: REF }), {
+    kind: 'LEAVE',
+    command: 'xnp',
+    shiftCode: 'NP',
+    isHalfDay: false,
+    caddieNumber: '03',
+    dates: ['2026-12-28'],
+    reason: null,
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('caddie 03 xnp ngày 28/12', { refYMD: REF }), {
+    kind: 'LEAVE',
+    command: 'xnp',
+    shiftCode: 'NP',
+    isHalfDay: false,
+    caddieNumber: '03',
+    dates: ['2026-12-28'],
+    reason: null,
+  });
+
+  assert.deepEqual(parseCaddieCommandLine('12 nt 28.12-29.12', { refYMD: REF }), {
+    kind: 'LEAVE',
+    command: 'nt',
+    shiftCode: 'NT',
+    isHalfDay: false,
+    caddieNumber: '12',
+    dates: ['2026-12-28', '2026-12-29'],
+    reason: null,
+  });
+
+  const multiWithTagLine = parseCaddieMessage(
+    '@Bot quản lý lịch nghỉ\n03 xnp 28/12\n12 nt 29/12',
+    { refYMD: REF, botNames: ['Bot quản lý lịch nghỉ'] }
+  );
+  assert.equal(multiWithTagLine.length, 2);
+
+  assert.equal(looksLikeBotAttempt('@Bot quản lý lịch nghỉ xin phép', ['Bot quản lý lịch nghỉ']), true);
+  assert.equal(looksLikeBotAttempt('03 nghỉ phép ngày mai', ['Bot quản lý lịch nghỉ']), true);
+  assert.equal(looksLikeBotAttempt('caddie 12 xin nghỉ', ['Bot quản lý lịch nghỉ']), true);
+  assert.equal(looksLikeBotAttempt('chào cả nhà sáng nay trời đẹp', ['Bot quản lý lịch nghỉ']), false);
+  assert.equal(looksLikeBotAttempt('03 đang ở hố 5', ['Bot quản lý lịch nghỉ']), false);
 });
 
 test('parseCaddieCommandLine requires caddieNumber for leave, cancel, and amend commands', () => {

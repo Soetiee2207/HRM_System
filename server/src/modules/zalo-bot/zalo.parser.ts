@@ -86,22 +86,40 @@ function normalizeIncomingText(rawText: string): string {
     .trim();
 }
 
-export function stripBotMentionPrefix(rawText: string, botNames: string[] = []): string {
-  let text = normalizeIncomingText(rawText);
-  if (!text) return '';
-
-  // Remove configured @BotName mentions at BOTH start and end of the message
+export function hasBotMentionInText(rawText: string, botNames: string[] = []): boolean {
+  const text = normalizeIncomingText(rawText);
+  if (!text) return false;
   for (const name of botNames) {
     const clean = normalizeIncomingText(name);
     if (!clean) continue;
     const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    if (new RegExp(`@${escaped}(?=$|[\\s,:-])`, 'i').test(text)) {
+      return true;
+    }
+  }
+  // Also catch explicit @bot mention tokens (e.g. "@bot", "@BotCaddie", "@Bot quản lý...")
+  if (/(?:^|\s)@bot\b/i.test(text)) return true;
+  return false;
+}
+
+export function stripBotMentionPrefix(rawText: string, botNames: string[] = []): string {
+  let text = normalizeIncomingText(rawText);
+  if (!text) return '';
+
+  // Remove configured @BotName mentions anywhere as standalone prefix/suffix or entire line
+  for (const name of botNames) {
+    const clean = normalizeIncomingText(name);
+    if (!clean) continue;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const exactRe = new RegExp(`^@${escaped}\\s*[,:-]?\\s*$`, 'i');
+    if (exactRe.test(text)) return '';
     const startRe = new RegExp(`^@${escaped}\\s*[,:-]?\\s*`, 'i');
     const endRe = new RegExp(`\\s*[,:-]?\\s*@${escaped}\\s*$`, 'i');
     text = text.replace(startRe, '').replace(endRe, '').trim();
   }
 
   // Fallback: remove generic single-token leading @mention if followed by text
-  text = text.replace(/^@[^\s@]+\s+(?=[/\!a-zA-Z0-9])/i, '').trim();
+  text = text.replace(/^@[^\s@]+\s+(?=[/\!a-zA-Z0-9#])/i, '').trim();
   // Fallback: remove generic trailing single-token @mention (e.g. "hd @mybot")
   text = text.replace(/\s+@[^\s@]+$/i, '').trim();
 
@@ -123,7 +141,7 @@ function parseSingleDateToken(token: string, refYMD: string): string | null {
   const refYear = Number(refYMD.slice(0, 4));
   const refMonth = Number(refYMD.slice(5, 7));
 
-  let m = clean.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  let m = clean.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
   if (m) {
     const day = Number(m[1]);
     const month = Number(m[2]);
@@ -132,7 +150,7 @@ function parseSingleDateToken(token: string, refYMD: string): string | null {
     return `${year}-${pad2(month)}-${pad2(day)}`;
   }
 
-  m = clean.match(/^(\d{1,2})[/-](\d{1,2})$/);
+  m = clean.match(/^(\d{1,2})[./-](\d{1,2})$/);
   if (m) {
     const day = Number(m[1]);
     const month = Number(m[2]);
@@ -169,7 +187,7 @@ function parseDateExpression(expr: string, refYMD: string): string[] | null {
   const result = new Set<string>();
   for (const part of parts) {
     const rangeMatch = part.match(
-      /^(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)\s*[-–~]\s*(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)$/
+      /^(\d{1,2}[./-]\d{1,2}(?:[./-]\d{4})?)\s*[-–~]\s*(\d{1,2}[./-]\d{1,2}(?:[./-]\d{4})?)$/
     );
     if (rangeMatch) {
       const start = parseSingleDateToken(rangeMatch[1], refYMD);
@@ -188,7 +206,7 @@ function parseDateExpression(expr: string, refYMD: string): string[] | null {
 }
 
 function isDateLikeToken(tok: string): boolean {
-  return /^\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?(?:[-–~]\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)?$/.test(
+  return /^\d{1,2}[./-]\d{1,2}(?:[./-]\d{4})?(?:[-–~]\d{1,2}[./-]\d{1,2}(?:[./-]\d{4})?)?$/.test(
     tok.replace(/,+$/, '')
   );
 }
@@ -202,6 +220,24 @@ function cleanCaddieNumber(tok: string): string {
   return digits.length === 1 ? digits.padStart(2, '0') : digits;
 }
 
+const SHORT_LEAVE_CODE_MAP: Record<string, string> = {
+  nt: 'NT',
+  np: 'NP',
+  nkl: 'NKL',
+  nol: 'NKL',
+  nbg: 'NBG',
+  nb: 'NBG',
+  nl: 'NL',
+  nbl: 'NBL',
+  nbt: 'NBT',
+  no: 'NỐ',
+  'nố': 'NỐ',
+  nco: 'NCỐ',
+  'ncố': 'NCỐ',
+  nbh: 'NBH',
+  nts: 'NTS',
+};
+
 function resolveLeaveCodeToken(
   tok: string,
   aliasToKey: Map<string, ZaloCommandKey>
@@ -211,17 +247,56 @@ function resolveLeaveCodeToken(
   if (mappedKey && mappedKey in COMMAND_KEY_TO_SHIFT) {
     return COMMAND_KEY_TO_SHIFT[mappedKey] ?? null;
   }
-  const upper = tok.toUpperCase();
-  if (
-    ['NT', 'NP', 'NKL', 'NBG', 'NL', 'NBL', 'NBT', 'NỐ', 'NO', 'NCỐ', 'NCO', 'NBH', 'NTS'].includes(
-      upper
-    )
-  ) {
-    if (upper === 'NO') return 'NỐ';
-    if (upper === 'NCO') return 'NCỐ';
-    return upper;
+  if (lower in SHORT_LEAVE_CODE_MAP) {
+    return SHORT_LEAVE_CODE_MAP[lower];
   }
   return null;
+}
+
+function normalizeNaturalLine(stripped: string): string {
+  let s = stripped.trim();
+  // Remove optional leading prefix like "caddie 03 ...", "cd 03 ...", "số 03 ...", "so 03 ..."
+  s = s.replace(/^(?:caddie|cadi|cd|số|so)\s+(?=#?\d{1,4}(?:[\s,.:-]|$))/i, '');
+  // Normalize separator right after caddie number: "03 - xnp 28/12" or "03: xnp 28/12" or "03. xnp 28/12"
+  s = s.replace(/^(#?\d{1,4})\s*[:;.,-]\s+(?=[a-zA-ZđĐ/!])/i, '$1 ');
+  return s.trim();
+}
+
+function skipOptionalNgayToken(tokens: string[], startIdx: number): number {
+  let idx = startIdx;
+  if (idx < tokens.length) {
+    const t = tokens[idx].toLowerCase().replace(/[:.,]/g, '');
+    if (t === 'ngày' || t === 'ngay') idx += 1;
+  }
+  return idx;
+}
+
+export function looksLikeBotAttempt(rawText: string, botNames: string[] = []): boolean {
+  const normalized = normalizeIncomingText(rawText);
+  if (!normalized) return false;
+  if (hasBotMentionInText(normalized, botNames)) return true;
+
+  const lines = normalized
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const dateRe = /\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b/;
+  const leaveKeywordRe =
+    /\b(?:nghỉ|nghi|phép|phep|ốm|om|bù|bu|lễ|le|thai\s*sản|thai\s*san|bảo\s*hiểm|bao\s*hiem|xnt|xnp|xnkl|xnol|xnb|xnl|xnbl|xnbt|xno|xnco|xnbh|xnts|nt|np|nkl|nbg|nl|nbl|nbt|huy|hủy|doi|đổi|dc|tracuu)\b/i;
+
+  for (const line of lines) {
+    const cleaned = normalizeNaturalLine(stripBotMentionPrefix(line, botNames));
+    if (!cleaned) continue;
+    const startsWithCaddie = /^#?\d{1,4}(?:\s|$)/.test(cleaned);
+    if (startsWithCaddie && (dateRe.test(cleaned) || leaveKeywordRe.test(cleaned))) {
+      return true;
+    }
+    if (/^(?:caddie|cadi|cd)\s+#?\d{1,4}\b/i.test(line)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function parseCaddieCommandLine(
@@ -233,7 +308,7 @@ export function parseCaddieCommandLine(
   }
 ): ParsedCaddieCommand {
   const refYMD = opts?.refYMD ?? getTodayVN();
-  const stripped = stripBotMentionPrefix(rawLine, opts?.botNames ?? []);
+  const stripped = normalizeNaturalLine(stripBotMentionPrefix(rawLine, opts?.botNames ?? []));
   if (!stripped) return { kind: 'NOT_A_COMMAND' };
 
   const tokens = stripped.split(/\s+/).filter(Boolean);
@@ -246,7 +321,8 @@ export function parseCaddieCommandLine(
   if (tokens.length >= 2 && isCaddieNumberToken(tokens[0]) && !isDateLikeToken(tokens[0])) {
     const secondCmd = tokens[1].toLowerCase().replace(/^[/!]/, '');
     const secondKey = aliasToKey.get(secondCmd);
-    if (secondKey) {
+    const secondShortShift = SHORT_LEAVE_CODE_MAP[secondCmd] ?? null;
+    if (secondKey || secondShortShift) {
       const caddieNumber = cleanCaddieNumber(tokens[0]);
 
       if (secondKey === 'LOOKUP') {
@@ -255,7 +331,8 @@ export function parseCaddieCommandLine(
 
       if (secondKey === 'CANCEL') {
         const ex = `${caddieNumber} ${secondCmd} ${merged.NP[0]} 24/12`;
-        if (tokens.length < 3) {
+        const argStart = skipOptionalNgayToken(tokens, 2);
+        if (argStart >= tokens.length) {
           return {
             kind: 'INVALID_SYNTAX',
             command: secondCmd,
@@ -263,8 +340,8 @@ export function parseCaddieCommandLine(
           };
         }
         // Shorthand: "03 huy 24/12" (without leave code)
-        if (isDateLikeToken(tokens[2])) {
-          const dates = parseDateExpression(tokens.slice(2).join(' '), refYMD);
+        if (isDateLikeToken(tokens[argStart])) {
+          const dates = parseDateExpression(tokens.slice(argStart).join(' '), refYMD);
           if (!dates || dates.length === 0) {
             return {
               kind: 'INVALID_SYNTAX',
@@ -274,7 +351,7 @@ export function parseCaddieCommandLine(
           }
           return { kind: 'CANCEL', command: secondCmd, shiftCode: 'ANY', caddieNumber, dates };
         }
-        const shiftCode = resolveLeaveCodeToken(tokens[2], aliasToKey);
+        const shiftCode = resolveLeaveCodeToken(tokens[argStart], aliasToKey);
         if (!shiftCode) {
           return {
             kind: 'INVALID_SYNTAX',
@@ -282,14 +359,15 @@ export function parseCaddieCommandLine(
             message: `Không nhận diện được loại nghỉ cần hủy. Ví dụ đúng: ${ex}`,
           };
         }
-        if (tokens.length < 4) {
+        const dateStart = skipOptionalNgayToken(tokens, argStart + 1);
+        if (dateStart >= tokens.length) {
           return {
             kind: 'INVALID_SYNTAX',
             command: secondCmd,
             message: `Thiếu ngày cần hủy. Ví dụ đúng: ${ex}`,
           };
         }
-        const dates = parseDateExpression(tokens.slice(3).join(' '), refYMD);
+        const dates = parseDateExpression(tokens.slice(dateStart).join(' '), refYMD);
         if (!dates || dates.length === 0) {
           return {
             kind: 'INVALID_SYNTAX',
@@ -317,9 +395,9 @@ export function parseCaddieCommandLine(
             message: `Không nhận diện được loại nghỉ cần đổi. Ví dụ đúng: ${ex}`,
           };
         }
-        const rest = tokens.slice(3).join(' ');
+        const rest = tokens.slice(3).join(' ').replace(/\bngày\s+/gi, '');
         const m = rest.match(
-          /^(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)\s+(?:sang|->|=>)\s+(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)$/i
+          /^(\d{1,2}[./-]\d{1,2}(?:[./-]\d{4})?)\s+(?:sang|->|=>)\s+(\d{1,2}[./-]\d{1,2}(?:[./-]\d{4})?)$/i
         );
         if (!m) {
           return {
@@ -340,9 +418,10 @@ export function parseCaddieCommandLine(
         return { kind: 'AMEND', command: secondCmd, shiftCode, caddieNumber, oldDate, newDate };
       }
 
-      const baseShiftFirst = COMMAND_KEY_TO_SHIFT[secondKey];
+      const baseShiftFirst =
+        (secondKey ? COMMAND_KEY_TO_SHIFT[secondKey] : undefined) ?? secondShortShift;
       if (baseShiftFirst) {
-        let idx = 2;
+        let idx = skipOptionalNgayToken(tokens, 2);
         const dateTokens: string[] = [];
         while (idx < tokens.length) {
           const tok = tokens[idx];
@@ -385,16 +464,6 @@ export function parseCaddieCommandLine(
         };
       }
     }
-  }
-
-  // dk is no longer needed in manager group chat
-  if (cmd === 'dk') {
-    const npCmd = merged.NP[0];
-    return {
-      kind: 'INVALID_SYNTAX',
-      command: 'dk',
-      message: `Nhóm quản lý không cần dùng lệnh "dk". Vui lòng nhắn trực tiếp theo cú pháp: 03 ${npCmd} 24/12`,
-    };
   }
 
   const matchedKey = aliasToKey.get(cmd);
@@ -601,21 +670,21 @@ export function buildCaddieHelpText(): string {
   return [
     '📋 HƯỚNG DẪN BÁO NGHỈ CADDIE — NHÓM QUẢN LÝ (BOT ZALO)',
     '────────────────────────',
-    'Không cần lệnh dk. Nhắn trực tiếp kèm Mã Caddie (03, 05, 137... — KHÔNG dùng Mã NV 9xxx).',
+    'Nhắn trực tiếp kèm Mã Caddie (03, 05, 137... — KHÔNG dùng Mã NV 9xxx).',
     'Có thể nhắn nhiều dòng trong cùng 1 tin nhắn để báo nghỉ cho nhiều Caddie.',
     '',
     '1. Báo nghỉ:',
-    '   • Nghỉ tuần:  xnt 03 25/12',
-    '   • Nghỉ phép:  xnp 03 25/12 việc gia đình',
-    '   • Nửa phép:   xnp 03 25/12 0,5 khám bệnh',
-    '   • Nhiều ngày: xnp 03 25/12-27/12  hoặc  xnp 03 25/12, 27/12',
+    '   • Nghỉ tuần:  03 xnt 25/12  (hoặc 03 nt 25/12)',
+    '   • Nghỉ phép:  03 xnp 25/12  (hoặc 03 np 25/12)',
+    '   • Nửa phép:   03 xnp 25/12 0,5',
+    '   • Nhiều ngày: 03 xnp 25/12-27/12  hoặc  03 xnp 25/12, 27/12',
     '   • Loại khác:  xnkl, xnb, xnl, xnbl, xnbt, xno, xnco, xnbh, xnts',
     '',
     '2. Đổi / Hủy ngày nghỉ:',
-    '   • huy xnp 03 25/12',
-    '   • dc xnp 03 25/12 sang 27/12',
+    '   • 03 huy 25/12  hoặc  03 huy xnp 25/12',
+    '   • 03 dc xnp 25/12 sang 27/12',
     '',
     '3. Tra cứu phép còn lại:',
-    '   • tracuu 03',
+    '   • 03 tracuu',
   ].join('\n');
 }

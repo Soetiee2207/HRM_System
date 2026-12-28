@@ -13,6 +13,7 @@ import { evaluateShift, requiresLeaveApprovalCode, type ShiftRuleInput } from '.
 import { formatDMY, formatYMD, getTodayVN, getWeekByDate, parseYMD } from '../../utils/week2027.util';
 import { assertMaxOneWeeklyOffPerWeek } from '../../utils/weeklyOffGuard.util';
 import {
+  looksLikeBotAttempt,
   parseCaddieMessage,
   SHIFT_TO_LABEL,
   type ParsedCaddieCommand,
@@ -43,6 +44,8 @@ export interface ProcessZaloMessageParams {
   botId: string;
   botDisplayName?: string | null;
   approvalMode: string; // 'AUTO_APPROVE' | 'REQUIRE_APPROVAL'
+  replyMode?: string; // 'DAILY_DIGEST' | 'IMMEDIATE'
+  digestHour?: number;
   autoRegisterGroups: boolean;
   replyTemplates?: Record<string, unknown> | null;
   commandAliases?: Record<string, unknown> | null;
@@ -64,12 +67,15 @@ export interface ProcessZaloMessageResult {
     | 'LOOKUP'
     | 'HELP'
     | 'REJECTED_NON_CADDIE'
+    | 'UNRECOGNIZED'
     | 'ERROR'
     | 'IGNORED'
     | 'DUPLICATE';
   parsedCommand: string | null;
   replyText: string | null;
   shouldSendReply: boolean;
+  digestLines?: string[];
+  digestQueued?: boolean;
 }
 
 const NON_CADDIE_REJECTION_TEXT =
@@ -269,6 +275,9 @@ export async function processZaloIncomingMessage(
 
   const todayYMD = getTodayVN();
   const botNames = params.botDisplayName ? [params.botDisplayName] : [];
+  const effectiveReplyMode = params.replyMode ?? 'DAILY_DIGEST';
+  const isDailyDigest = effectiveReplyMode === 'DAILY_DIGEST';
+  const digestHour = params.digestHour ?? 18;
   const commands = parseCaddieMessage(rawText, {
     refYMD: todayYMD,
     botNames,
@@ -276,10 +285,53 @@ export async function processZaloIncomingMessage(
   });
 
   if (commands.length === 0) {
-    return { outcome: 'IGNORED', parsedCommand: null, replyText: null, shouldSendReply: false };
+    if (looksLikeBotAttempt(rawText, botNames)) {
+      const unrecognizedReply = [
+        '⚠ BP.HCNS chưa nhận diện được tin nhắn báo nghỉ của bạn.',
+        'Vui lòng nhắn theo cú pháp: <Số caddie> <Loại nghỉ> <Ngày>',
+        'VD: 03 xnp 28/12 hoặc 03 xnt 28/12 (nhắn "hd" để xem hướng dẫn).',
+      ].join('\n');
+
+      if (!params.dryRun) {
+        await prisma.zaloInboxEvent.create({
+          data: {
+            botId: params.botId,
+            messageId: params.messageId,
+            chatId: params.chatId,
+            zaloUserId: params.zaloUserId,
+            zaloDisplayName: params.zaloDisplayName ?? null,
+            rawText,
+            parsedCommand: null,
+            outcome: 'UNRECOGNIZED',
+            replyText: unrecognizedReply,
+            replySent: false,
+          },
+        });
+        await bumpRealtimeTopics(['zalo_bot'], { actorId: null, summary: null });
+      }
+
+      return {
+        outcome: 'UNRECOGNIZED',
+        parsedCommand: null,
+        replyText: unrecognizedReply,
+        shouldSendReply: true,
+        digestLines: [],
+        digestQueued: false,
+      };
+    }
+
+    return {
+      outcome: 'IGNORED',
+      parsedCommand: null,
+      replyText: null,
+      shouldSendReply: false,
+      digestLines: [],
+      digestQueued: false,
+    };
   }
 
-  const replies: string[] = [];
+  const immediateReplies: string[] = [];
+  const queuedDigestLines: string[] = [];
   let finalOutcome: ProcessZaloMessageResult['outcome'] = 'IGNORED';
   const parsedCommandNames = commands
     .filter((c): c is Exclude<typeof c, { kind: 'NOT_A_COMMAND' }> => c.kind !== 'NOT_A_COMMAND')
@@ -289,34 +341,50 @@ export async function processZaloIncomingMessage(
   for (const cmd of commands) {
     try {
       const res = await handleSingleCommand(cmd, params, todayYMD);
-      if (res.reply) replies.push(res.reply);
       if (res.outcome !== 'IGNORED') finalOutcome = res.outcome;
+
+      const isConfirmableAction =
+        res.outcome === 'LEAVE_RECORDED' ||
+        res.outcome === 'LEAVE_CANCELLED' ||
+        res.outcome === 'LEAVE_AMENDED';
+
+      if (isDailyDigest && isConfirmableAction && res.digestLine) {
+        queuedDigestLines.push(res.digestLine);
+      } else if (res.reply) {
+        immediateReplies.push(res.reply);
+      }
     } catch (err) {
       finalOutcome = 'ERROR';
       const msg = err instanceof Error ? err.message : 'Lỗi xử lý lệnh.';
-      replies.push(`❌ ${msg}`);
+      immediateReplies.push(`❌ ${msg}`);
     }
   }
 
-  // Group consecutive replies sharing the same short header (e.g. "BP.HCNS xác nhận:")
-  const groupedReplies: string[] = [];
-  for (const r of replies) {
+  // Group consecutive immediate replies sharing the same short header (e.g. "BP.HCNS xác nhận:")
+  const groupedImmediate: string[] = [];
+  for (const r of immediateReplies) {
     const firstNl = r.indexOf('\n');
-    if (firstNl > 0 && groupedReplies.length > 0) {
+    if (firstNl > 0 && groupedImmediate.length > 0) {
       const hdr = r.slice(0, firstNl).trim();
       const body = r.slice(firstNl + 1).trim();
-      const prevIdx = groupedReplies.length - 1;
-      const prevFirstNl = groupedReplies[prevIdx].indexOf('\n');
+      const prevIdx = groupedImmediate.length - 1;
+      const prevFirstNl = groupedImmediate[prevIdx].indexOf('\n');
       const prevHdr =
-        prevFirstNl > 0 ? groupedReplies[prevIdx].slice(0, prevFirstNl).trim() : '';
+        prevFirstNl > 0 ? groupedImmediate[prevIdx].slice(0, prevFirstNl).trim() : '';
       if (hdr.endsWith(':') && hdr === prevHdr && body) {
-        groupedReplies[prevIdx] = `${groupedReplies[prevIdx]}\n${body}`;
+        groupedImmediate[prevIdx] = `${groupedImmediate[prevIdx]}\n${body}`;
         continue;
       }
     }
-    groupedReplies.push(r);
+    groupedImmediate.push(r);
   }
-  const replyText = groupedReplies.length > 0 ? groupedReplies.join('\n\n') : null;
+
+  const immediateReplyText = groupedImmediate.length > 0 ? groupedImmediate.join('\n\n') : null;
+  const hasQueuedDigest = queuedDigestLines.length > 0;
+  const storedReplyText =
+    immediateReplyText && hasQueuedDigest
+      ? `${immediateReplyText}\n\n[Chờ gửi tổng hợp ${String(digestHour).padStart(2, '0')}:00]\n${queuedDigestLines.join('\n')}`
+      : immediateReplyText ?? (hasQueuedDigest ? queuedDigestLines.join('\n') : null);
 
   if (!params.dryRun) {
     await prisma.zaloInboxEvent.create({
@@ -329,8 +397,14 @@ export async function processZaloIncomingMessage(
         rawText,
         parsedCommand: parsedCommandNames.slice(0, 50),
         outcome: finalOutcome,
-        replyText,
+        replyText: storedReplyText,
         replySent: false,
+        ...(hasQueuedDigest
+          ? {
+              digestLines: queuedDigestLines,
+              digestStatus: 'PENDING',
+            }
+          : {}),
       },
     });
 
@@ -363,8 +437,10 @@ export async function processZaloIncomingMessage(
   return {
     outcome: finalOutcome,
     parsedCommand: parsedCommandNames,
-    replyText,
-    shouldSendReply: Boolean(replyText),
+    replyText: immediateReplyText ?? (params.dryRun && hasQueuedDigest ? storedReplyText : null),
+    shouldSendReply: Boolean(immediateReplyText),
+    digestLines: queuedDigestLines,
+    digestQueued: hasQueuedDigest,
   };
 }
 
@@ -372,7 +448,11 @@ async function handleSingleCommand(
   cmd: ParsedCaddieCommand,
   params: ProcessZaloMessageParams,
   todayYMD: string
-): Promise<{ outcome: ProcessZaloMessageResult['outcome']; reply: string | null }> {
+): Promise<{
+  outcome: ProcessZaloMessageResult['outcome'];
+  reply: string | null;
+  digestLine?: string | null;
+}> {
   const templates = mergeReplyTemplates(params.replyTemplates);
   const recordedAt = formatNowVN();
   const simSuffix = params.dryRun ? ' (Chế độ mô phỏng)' : '';
@@ -606,7 +686,9 @@ async function handleSingleCommand(
       simSuffix,
     });
 
-    return { outcome: 'LEAVE_RECORDED', reply };
+    const datesJoined = processedDates.join(', ') || dateLabels;
+    const digestLine = `${emp.fullName} - #${emp.caddieNumber ?? ''} - ${label} (${cmd.shiftCode}) - ${datesJoined}${needsApproval ? ' [chờ duyệt]' : ''}`;
+    return { outcome: 'LEAVE_RECORDED', reply, digestLine };
   }
 
   if (cmd.kind === 'CANCEL') {
@@ -661,6 +743,7 @@ async function handleSingleCommand(
         : cmd.shiftCode === 'ANY'
           ? 'Lịch nghỉ'
           : (SHIFT_TO_LABEL[cmd.shiftCode] ?? cmd.shiftCode);
+    const cancelDatesJoined = cmd.dates.map(formatDMY).join(', ');
     return {
       outcome: 'LEAVE_CANCELLED',
       reply: renderReplyTemplate(templates.CANCEL, {
@@ -671,11 +754,12 @@ async function handleSingleCommand(
         departmentCode: emp.department.code,
         leaveLabel: label,
         shiftCode: cmd.shiftCode,
-        dates: cmd.dates.map(formatDMY).join(', '),
+        dates: cancelDatesJoined,
         zaloDisplayName: senderName,
         recordedAt,
         simSuffix,
       }),
+      digestLine: `${emp.fullName} - #${emp.caddieNumber ?? ''} - Hủy ${label} - ${cancelDatesJoined}`,
     };
   }
 
@@ -762,6 +846,7 @@ async function handleSingleCommand(
         recordedAt,
         simSuffix,
       }),
+      digestLine: `${emp.fullName} - #${emp.caddieNumber ?? ''} - Đổi ${label}: ${formatDMY(cmd.oldDate)} → ${formatDMY(cmd.newDate)}`,
     };
   }
 
