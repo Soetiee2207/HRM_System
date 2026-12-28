@@ -1,5 +1,17 @@
 import { normalizeShiftCode } from '../../utils/shiftFormula.util';
-import { formatDMY, formatYMD } from '../../utils/week2027.util';
+import { formatDMY, formatYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
+
+/**
+ * Trả về ngày Chủ Nhật (YYYY-MM-DD) cuối tuần chứa `todayYMD` (tuần Thứ 2 -> Chủ Nhật).
+ * Bảng chấm công chỉ tự động ánh xạ/đồng bộ đến hết tuần hiện tại; các tuần tương lai để trống.
+ */
+export function getCurrentWeekEndYMD(todayYMD: string = getTodayVN()): string {
+  const dt = parseYMD(todayYMD);
+  const jsDay = dt.getUTCDay(); // 0=Sun..6=Sat
+  const daysUntilSunday = jsDay === 0 ? 0 : 7 - jsDay;
+  dt.setUTCDate(dt.getUTCDate() + daysUntilSunday);
+  return formatYMD(dt);
+}
 
 export interface TimesheetDayInfo {
   date: string; // YYYY-MM-DD
@@ -231,7 +243,7 @@ export function mapScheduleToTimesheetCell(schedule: {
   }
 
   if (upper === 'NBG' || upper === 'NB' || upper === 'B' || /^NB[-\s]?\d+(\.\d+)?$/i.test(upper)) {
-    return { symbol: 'B', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
+    return { symbol: 'NBG', sourceCode: raw, workValue: 1.0, leaveValue: 0, holidayValue: 0 };
   }
 
   if (UNPAID_O_CODES.has(upper)) {
@@ -282,12 +294,12 @@ export function evaluateManualTimesheetSymbol(
   if (trimmed === 'BT') {
     return { symbol: 'BT', sourceCode: cleanSource ?? 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
   }
-  if (trimmed === 'B') {
-    return { symbol: 'B', sourceCode: cleanSource ?? 'NBG', workValue: 0, leaveValue: 0, holidayValue: 0 };
+  if (trimmed === 'NBG' || trimmed === 'B') {
+    return { symbol: 'NBG', sourceCode: cleanSource ?? 'NBG', workValue: 1.0, leaveValue: 0, holidayValue: 0 };
   }
 
   throw new Error(
-    `Ký hiệu chấm công "${rawSymbol}" không hợp lệ. Chỉ chấp nhận: +, 1/2, P, 1/2P, O, L, 1/2L, BL, 1/2BL, BT, B.`
+    `Ký hiệu chấm công "${rawSymbol}" không hợp lệ. Chỉ chấp nhận: +, 1/2, P, 1/2P, O, L, 1/2L, BL, 1/2BL, BT, NBG.`
   );
 }
 
@@ -312,7 +324,7 @@ export function computeEmployeeTimesheetTotals(
     holidayDays += c.holidayValue;
     if (c.symbol === 'O') {
       unpaidOffDays += 1;
-    } else if (c.symbol === 'BT' || c.symbol === 'B') {
+    } else if (c.symbol === 'BT') {
       otherOffDays += 1;
     }
   }

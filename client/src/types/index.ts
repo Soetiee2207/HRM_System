@@ -907,6 +907,7 @@ export interface TimesheetDepartmentGroup {
 
 export interface TimesheetResponse {
   period: TimesheetPeriodInfo;
+  currentWeekEndDate?: string;
   lock: {
     isLocked: boolean;
     note: string | null;

@@ -286,7 +286,7 @@ export const TimesheetCellEditor = memo(function TimesheetCellEditor({
                 { s: 'L', src: 'NL', desc: 'Nghỉ lễ', cls: 'border-sky-300 bg-sky-200 text-sky-950 hover:bg-sky-300' },
                 { s: 'BL', src: 'NBL', desc: 'Bù lễ', cls: 'border-sky-300 bg-sky-200 text-sky-950 hover:bg-sky-300' },
                 { s: 'BT', src: 'NBT', desc: 'Bù tuần', cls: 'border-amber-300 bg-amber-200 text-amber-950 hover:bg-amber-300' },
-                { s: 'B', src: 'NBG', desc: 'Bù giờ', cls: 'border-amber-300 bg-amber-200 text-amber-950 hover:bg-amber-300' },
+                { s: 'NBG', src: 'NBG', desc: 'Nghỉ bù giờ (tính 1.0 công)', cls: 'border-amber-300 bg-amber-200 text-amber-950 hover:bg-amber-300' },
               ].map((b) => (
                 <button
                   key={b.s}

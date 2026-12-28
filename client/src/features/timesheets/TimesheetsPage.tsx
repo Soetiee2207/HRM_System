@@ -318,6 +318,7 @@ export function TimesheetsPage() {
   };
 
   const period = data?.period;
+  const currentWeekEndDate = data?.currentWeekEndDate ?? '';
   const days = period?.days ?? [];
   const isLocked = data?.lock.isLocked ?? false;
   const canEditTimesheetPerm = hasPermission(user, 'timesheets.edit');
@@ -697,7 +698,7 @@ export function TimesheetsPage() {
 
       {/* KPI Strip (desktop only; mobile uses compact 1-line summary above) */}
       {summary && period && (
-        <div className="hidden md:grid grid-cols-2 gap-2.5 border-b border-emerald-100 bg-gradient-to-r from-emerald-50/60 via-teal-50/40 to-sky-50/60 px-4 py-2.5 sm:grid-cols-6 sm:px-6 shrink-0 print:hidden">
+        <div className="hidden md:grid grid-cols-2 gap-2.5 border-b border-emerald-100 bg-gradient-to-r from-emerald-50/60 via-teal-50/40 to-sky-50/60 px-4 py-2.5 sm:grid-cols-5 sm:px-6 shrink-0 print:hidden">
           <button
             type="button"
             onClick={() => setMismatchFilter('ALL')}
@@ -752,11 +753,6 @@ export function TimesheetsPage() {
             <div className="text-[11px] font-medium opacity-75">Tổng phép đã nghỉ (P)</div>
             <div className="text-base font-bold tabular-nums">{fmtNum(summary.totalPaidLeaveDays)}</div>
           </button>
-
-          <div className="rounded-lg border border-indigo-200 bg-indigo-50/90 px-3 py-1.5 text-indigo-950">
-            <div className="text-[11px] font-medium opacity-75">Tổng giờ tăng ca</div>
-            <div className="text-base font-bold tabular-nums">{summary.totalOvertimeHours.toFixed(1)}h</div>
-          </div>
         </div>
       )}
 
@@ -839,17 +835,27 @@ export function TimesheetsPage() {
                   Loại hình
                 </th>
 
-                {days.map((d) => (
-                  <th
-                    key={`top-${d.date}`}
-                    className={cn(
-                      'w-10 min-w-[40px] border-r border-b border-zinc-200 px-0.5 py-1 text-center tabular-nums',
-                      d.isSunday ? 'bg-rose-100/80 text-rose-900' : 'bg-emerald-50 text-slate-800'
-                    )}
-                  >
-                    {String(d.dayNumber).padStart(2, '0')}/{String(d.monthNumber).padStart(2, '0')}
-                  </th>
-                ))}
+                {days.map((d) => {
+                  const isFutureWeek = Boolean(currentWeekEndDate && d.date > currentWeekEndDate);
+                  return (
+                    <th
+                      key={`top-${d.date}`}
+                      title={isFutureWeek ? 'Chưa đến tuần làm việc' : undefined}
+                      className={cn(
+                        'w-10 min-w-[40px] border-r border-b border-zinc-200 px-0.5 py-1 text-center tabular-nums',
+                        isFutureWeek
+                          ? d.isSunday
+                            ? 'bg-rose-50/60 text-rose-400'
+                            : 'bg-zinc-100/80 text-zinc-400'
+                          : d.isSunday
+                            ? 'bg-rose-100/80 text-rose-900'
+                            : 'bg-emerald-50 text-slate-800'
+                      )}
+                    >
+                      {String(d.dayNumber).padStart(2, '0')}/{String(d.monthNumber).padStart(2, '0')}
+                    </th>
+                  );
+                })}
 
                 <th
                   rowSpan={2}
@@ -895,29 +901,33 @@ export function TimesheetsPage() {
                 </th>
                 <th
                   rowSpan={2}
-                  className="w-16 border-r border-b border-zinc-300 bg-violet-50 px-1.5 py-2 text-center text-violet-950"
-                >
-                  Tăng ca (h)
-                </th>
-                <th
-                  rowSpan={2}
                   className="min-w-[160px] border-b border-zinc-300 bg-emerald-50 px-2 py-2 text-left text-slate-800"
                 >
                   Ghi chú
                 </th>
               </tr>
               <tr>
-                {days.map((d) => (
-                  <th
-                    key={`sub-${d.date}`}
-                    className={cn(
-                      'border-r border-b border-zinc-300 px-0.5 py-1 text-center text-[10px]',
-                      d.isSunday ? 'bg-rose-100 text-rose-800 font-bold' : 'bg-emerald-50/70 text-slate-600'
-                    )}
-                  >
-                    {d.dayLabel}
-                  </th>
-                ))}
+                {days.map((d) => {
+                  const isFutureWeek = Boolean(currentWeekEndDate && d.date > currentWeekEndDate);
+                  return (
+                    <th
+                      key={`sub-${d.date}`}
+                      title={isFutureWeek ? 'Chưa đến tuần làm việc' : undefined}
+                      className={cn(
+                        'border-r border-b border-zinc-300 px-0.5 py-1 text-center text-[10px]',
+                        isFutureWeek
+                          ? d.isSunday
+                            ? 'bg-rose-50/50 text-rose-400 font-semibold'
+                            : 'bg-zinc-100/70 text-zinc-400'
+                          : d.isSunday
+                            ? 'bg-rose-100 text-rose-800 font-bold'
+                            : 'bg-emerald-50/70 text-slate-600'
+                      )}
+                    >
+                      {d.dayLabel}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
 
@@ -931,7 +941,7 @@ export function TimesheetsPage() {
                   <Fragment key={dept.departmentId}>
                     <tr className="border-t-2 border-b border-zinc-300 bg-zinc-100/90">
                       <td
-                        colSpan={6 + days.length + 9}
+                        colSpan={6 + days.length + 8}
                         className="px-3 py-1.5 text-xs font-semibold text-zinc-950"
                       >
                         <button
@@ -1177,9 +1187,6 @@ const TimesheetEmployeeRowItem = memo(function TimesheetEmployeeRowItem({
         ) : (
           fmtNum(emp.totals.variance)
         )}
-      </td>
-      <td className="border-r border-zinc-200 px-1.5 py-1 text-center font-medium text-violet-800 tabular-nums">
-        {emp.totals.overtimeHours > 0 ? `${emp.totals.overtimeHours.toFixed(1)}h` : '—'}
       </td>
       <td className="p-0 align-middle">
         <InlineNoteCell

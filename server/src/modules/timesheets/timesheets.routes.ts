@@ -18,6 +18,7 @@ import { sortEmployeesByPosition } from '../../utils/employeeSort.util';
 import {
   computeEmployeeTimesheetTotals,
   evaluateManualTimesheetSymbol,
+  getCurrentWeekEndYMD,
   getTimesheetPeriod,
   mapScheduleToTimesheetCell,
 } from './timesheet.util';
@@ -82,6 +83,7 @@ async function buildTimesheetReport(params: {
   search?: string;
 }) {
   const period = getTimesheetPeriod(params.year, params.month);
+  const currentWeekEndYMD = getCurrentWeekEndYMD();
   const startDateObj = parseYMD(period.startDate);
   const endDateObj = parseYMD(period.endDate);
   const search = params.search?.trim() ?? '';
@@ -97,7 +99,7 @@ async function buildTimesheetReport(params: {
               : EmployeeStatus.ACTIVE,
         };
 
-  const [departments, lockRecord, approvedOvertimes] = await Promise.all([
+  const [departments, lockRecord] = await Promise.all([
     prisma.department.findMany({
       where: {
         isActive: true,
@@ -178,20 +180,7 @@ async function buildTimesheetReport(params: {
         updatedBy: { select: { id: true, fullName: true } },
       },
     }),
-    prisma.overtimeRecord.findMany({
-      where: {
-        status: 'APPROVED',
-        workDate: { gte: startDateObj, lte: endDateObj },
-        ...(params.departmentId ? { departmentId: params.departmentId } : {}),
-      },
-      select: { employeeId: true, hours: true },
-    }),
   ]);
-
-  const otHoursByEmp = new Map<string, number>();
-  for (const ot of approvedOvertimes) {
-    otHoursByEmp.set(ot.employeeId, (otHoursByEmp.get(ot.employeeId) ?? 0) + Number(ot.hours));
-  }
 
   let totalEmployeesAll = 0;
   let matchCount = 0;
@@ -200,7 +189,6 @@ async function buildTimesheetReport(params: {
   let overCount = 0;
   let totalActualWorkDays = 0;
   let totalPaidLeaveDays = 0;
-  let totalOvertimeHours = 0;
 
   const builtDepartments = departments
     .map((dept) => {
@@ -235,16 +223,20 @@ async function buildTimesheetReport(params: {
         }> = [];
 
         for (const d of period.days) {
+          const isFutureWeek = d.date > currentWeekEndYMD;
           const manual = manualByDate.get(d.date);
           const sched = scheduleByDate.get(d.date);
-          if (manual) {
+
+          if (manual && (manual.isManualOverride || !isFutureWeek)) {
             const isCaddieEmp = dept.code === 'BP.Caddie' || Boolean(emp.caddieNumber);
             const manualSrcUpper = (manual.sourceCode ?? '').trim().toUpperCase();
+            const manualSymUpper = (manual.symbol ?? '').trim().toUpperCase();
             const shouldCoerceCaddieO =
               isCaddieEmp &&
               !manual.isManualOverride &&
               (manualSrcUpper === 'NBT' || manualSrcUpper === 'XNBT' || manualSrcUpper === 'XNT' || manualSrcUpper === 'NT') &&
               manual.symbol !== 'O';
+            const isLegacyCompOffB = manualSymUpper === 'B';
             const cell = shouldCoerceCaddieO
               ? {
                   symbol: 'O',
@@ -256,20 +248,31 @@ async function buildTimesheetReport(params: {
                   note: manual.note,
                   scheduleCode: sched?.shiftCode ?? null,
                 }
-              : {
-                  symbol: manual.symbol,
-                  sourceCode: manual.sourceCode,
-                  workValue: Number(manual.workValue),
-                  leaveValue: Number(manual.leaveValue),
-                  holidayValue: Number(manual.holidayValue),
-                  isManualOverride: manual.isManualOverride,
-                  note: manual.note,
-                  scheduleCode: sched?.shiftCode ?? null,
-                };
+              : isLegacyCompOffB
+                ? {
+                    symbol: 'NBG',
+                    sourceCode: manual.sourceCode ?? 'NBG',
+                    workValue: 1.0,
+                    leaveValue: 0,
+                    holidayValue: 0,
+                    isManualOverride: manual.isManualOverride,
+                    note: manual.note,
+                    scheduleCode: sched?.shiftCode ?? null,
+                  }
+                : {
+                    symbol: manual.symbol,
+                    sourceCode: manual.sourceCode,
+                    workValue: Number(manual.workValue),
+                    leaveValue: Number(manual.leaveValue),
+                    holidayValue: Number(manual.holidayValue),
+                    isManualOverride: manual.isManualOverride,
+                    note: manual.note,
+                    scheduleCode: sched?.shiftCode ?? null,
+                  };
             if (manual.isManualOverride) hasManualAny = true;
             days[d.date] = cell;
             cellList.push(cell);
-          } else if (sched) {
+          } else if (sched && !isFutureWeek) {
             const isCaddieEmp = dept.code === 'BP.Caddie' || Boolean(emp.caddieNumber);
             const mapped = mapScheduleToTimesheetCell({
               shiftCode: sched.shiftCode,
@@ -289,7 +292,6 @@ async function buildTimesheetReport(params: {
         }
 
         const totals = computeEmployeeTimesheetTotals(cellList, period.standardWorkDays);
-        const overtimeHours = Math.round((otHoursByEmp.get(emp.id) ?? 0) * 100) / 100;
 
         totalEmployeesAll += 1;
         if (totals.mismatchStatus === 'MATCH') matchCount += 1;
@@ -300,7 +302,6 @@ async function buildTimesheetReport(params: {
         }
         totalActualWorkDays += totals.actualWorkDays;
         totalPaidLeaveDays += totals.paidLeaveDays;
-        totalOvertimeHours += overtimeHours;
 
         return {
           employeeId: emp.id,
@@ -323,7 +324,7 @@ async function buildTimesheetReport(params: {
           days,
           totals: {
             ...totals,
-            overtimeHours,
+            overtimeHours: 0,
           },
         };
       });
@@ -350,6 +351,7 @@ async function buildTimesheetReport(params: {
 
   return {
     period,
+    currentWeekEndDate: currentWeekEndYMD,
     lock: {
       isLocked: lockRecord?.isLocked ?? false,
       note: lockRecord?.note ?? null,
@@ -364,7 +366,7 @@ async function buildTimesheetReport(params: {
       overCount,
       totalActualWorkDays: Math.round(totalActualWorkDays * 10) / 10,
       totalPaidLeaveDays: Math.round(totalPaidLeaveDays * 10) / 10,
-      totalOvertimeHours: Math.round(totalOvertimeHours * 100) / 100,
+      totalOvertimeHours: 0,
     },
     departments: builtDepartments,
   };
@@ -611,30 +613,47 @@ router.post(
 
     const startDateObj = parseYMD(period.startDate);
     const endDateObj = parseYMD(period.endDate);
+    const currentWeekEndYMD = getCurrentWeekEndYMD();
+    const syncCutoffYMD = period.endDate < currentWeekEndYMD ? period.endDate : currentWeekEndYMD;
+    const syncEndDateObj = parseYMD(syncCutoffYMD);
 
-    const [schedules, existingEntries] = await Promise.all([
-      prisma.dailySchedule.findMany({
+    // Dọn sạch các ô tuần tương lai đã từng sync tự động (không xóa ô HCNS nhập tay)
+    if (syncCutoffYMD < period.endDate) {
+      await prisma.timesheetEntry.deleteMany({
         where: {
-          workDate: { gte: startDateObj, lte: endDateObj },
+          workDate: { gt: syncEndDateObj, lte: endDateObj },
+          isManualOverride: false,
           ...(body.departmentId ? { employee: { departmentId: body.departmentId } } : {}),
         },
-        include: {
-          employee: {
-            select: {
-              caddieNumber: true,
-              department: { select: { code: true } },
-            },
-          },
-        },
-      }),
-      prisma.timesheetEntry.findMany({
-        where: {
-          workDate: { gte: startDateObj, lte: endDateObj },
-          ...(body.departmentId ? { employee: { departmentId: body.departmentId } } : {}),
-        },
-        select: { id: true, employeeId: true, workDate: true, isManualOverride: true },
-      }),
-    ]);
+      });
+    }
+
+    const [schedules, existingEntries] =
+      syncCutoffYMD < period.startDate
+        ? [[], []]
+        : await Promise.all([
+            prisma.dailySchedule.findMany({
+              where: {
+                workDate: { gte: startDateObj, lte: syncEndDateObj },
+                ...(body.departmentId ? { employee: { departmentId: body.departmentId } } : {}),
+              },
+              include: {
+                employee: {
+                  select: {
+                    caddieNumber: true,
+                    department: { select: { code: true } },
+                  },
+                },
+              },
+            }),
+            prisma.timesheetEntry.findMany({
+              where: {
+                workDate: { gte: startDateObj, lte: syncEndDateObj },
+                ...(body.departmentId ? { employee: { departmentId: body.departmentId } } : {}),
+              },
+              select: { id: true, employeeId: true, workDate: true, isManualOverride: true },
+            }),
+          ]);
 
     const manualSet = new Set(
       existingEntries
@@ -801,8 +820,7 @@ router.get(
     const oCol = lastDayCol + 5;
     const actualCol = lastDayCol + 6;
     const varCol = lastDayCol + 7;
-    const otCol = lastDayCol + 8;
-    const noteCol = lastDayCol + 9;
+    const noteCol = lastDayCol + 8;
     const totalCols = noteCol;
 
     const stdLet = colLetter(stdCol);
@@ -878,7 +896,6 @@ router.get(
       'NGHỈ O',
       'CÔNG THỰC TẾ',
       'CHÊNH LỆCH',
-      'TĂNG CA (H)',
       'GHI CHÚ',
     ];
     summaryHeaders.forEach((h, i) => {
@@ -966,7 +983,7 @@ router.get(
         const range = `${firstDayLet}${rIdx}:${lastDayLet}${rIdx}`;
         row.getCell(stdCol).value = period.standardWorkDays;
         row.getCell(workedCol).value = {
-          formula: `COUNTIF(${range},"+")+COUNTIF(${range},"1/2")*0.5+COUNTIF(${range},"1/2P")*0.5`,
+          formula: `COUNTIF(${range},"+")+COUNTIF(${range},"NBG")+COUNTIF(${range},"1/2")*0.5+COUNTIF(${range},"1/2P")*0.5+COUNTIF(${range},"1/2L")*0.5+COUNTIF(${range},"1/2BL")*0.5`,
           result: emp.totals.workedDays,
         };
         row.getCell(pCol).value = {
@@ -974,7 +991,7 @@ router.get(
           result: emp.totals.paidLeaveDays,
         };
         row.getCell(holidayCol).value = {
-          formula: `COUNTIF(${range},"L")`,
+          formula: `COUNTIF(${range},"L")+COUNTIF(${range},"BL")+COUNTIF(${range},"1/2L")*0.5+COUNTIF(${range},"1/2BL")*0.5`,
           result: emp.totals.holidayDays,
         };
         row.getCell(oCol).value = {
@@ -989,7 +1006,6 @@ router.get(
           formula: `${actualLet}${rIdx}-${stdLet}${rIdx}`,
           result: emp.totals.variance,
         };
-        row.getCell(otCol).value = emp.totals.overtimeHours;
         row.getCell(noteCol).value = emp.rowNote ?? '';
 
         for (let c = stdCol; c <= noteCol; c++) {
@@ -997,7 +1013,6 @@ router.get(
           const highlightMismatch = isMismatch && (c === actualCol || c === varCol);
           const isPCol = c === pCol;
           const isHolCol = c === holidayCol;
-          const isOtCol = c === otCol;
           const isActualCol = c === actualCol;
 
           let fillArgb: string | null = null;
@@ -1016,15 +1031,12 @@ router.get(
             fontArgb = EXCEL_COLOR_PALETTE.sky950;
           } else if (isHolCol) {
             fillArgb = EXCEL_COLOR_PALETTE.sky50;
-          } else if (isOtCol && emp.totals.overtimeHours > 0) {
-            fillArgb = EXCEL_COLOR_PALETTE.blue100;
-            fontArgb = EXCEL_COLOR_PALETTE.blue900;
           }
 
           cell.font = {
             name: 'Times New Roman',
             size: 9.5,
-            bold: c === actualCol || c === varCol || c === pCol || (isOtCol && emp.totals.overtimeHours > 0),
+            bold: c === actualCol || c === varCol || c === pCol,
             color: { argb: fontArgb },
           };
           if (fillArgb) {
@@ -1046,7 +1058,7 @@ router.get(
     rIdx += 1;
     ws.mergeCells(rIdx, 1, rIdx, totalCols);
     ws.getCell(rIdx, 1).value =
-      'Ký hiệu: (+) Đi làm đủ công | (1/2) Nửa ngày công | (P) Nghỉ phép | (1/2P) Làm nửa ngày + Phép nửa ngày | (O) Không tính công (NT/BH/Ố/CỐ/TS/KL) | (L) Nghỉ lễ | (BL/BT/B) Nghỉ bù';
+      'Ký hiệu: (+) Đi làm đủ công | (1/2) Nửa ngày công | (NBG) Nghỉ bù giờ (tính 1 công) | (P) Nghỉ phép | (1/2P) Làm nửa ngày + Phép nửa ngày | (O) Không tính công (NT/BH/Ố/CỐ/TS/KL) | (L) Nghỉ lễ | (BL/BT) Nghỉ bù lễ/tuần';
     ws.getCell(rIdx, 1).font = { name: 'Times New Roman', size: 9, italic: true };
 
     rIdx += 2;
@@ -1060,7 +1072,7 @@ router.get(
     ws.getCell(rIdx, 12).font = { name: 'Times New Roman', size: 10, bold: true };
     ws.getCell(rIdx, 12).alignment = { horizontal: 'center' };
 
-    ws.mergeCells(rIdx, stdCol, rIdx, otCol);
+    ws.mergeCells(rIdx, stdCol, rIdx, varCol);
     ws.getCell(rIdx, stdCol).value = 'BAN GIÁM ĐỐC';
     ws.getCell(rIdx, stdCol).font = { name: 'Times New Roman', size: 10, bold: true };
     ws.getCell(rIdx, stdCol).alignment = { horizontal: 'center' };
@@ -1075,7 +1087,7 @@ router.get(
     for (let i = 0; i < dayCount; i++) {
       ws.getColumn(firstDayCol + i).width = 5.2;
     }
-    for (let c = stdCol; c <= otCol; c++) {
+    for (let c = stdCol; c <= varCol; c++) {
       ws.getColumn(c).width = 11;
     }
     ws.getColumn(noteCol).width = 24;

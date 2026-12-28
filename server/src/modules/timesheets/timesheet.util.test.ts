@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeEmployeeTimesheetTotals,
   evaluateManualTimesheetSymbol,
+  getCurrentWeekEndYMD,
   getTimesheetPeriod,
   mapScheduleToTimesheetCell,
 } from './timesheet.util';
@@ -159,5 +160,37 @@ test('Half-day off codes and NBL map to exact paid/unpaid timesheet values', () 
 
   const totals = computeEmployeeTimesheetTotals([nbl, halfNp, halfNl, halfNbl, halfNkl, halfNt, halfNbt], 4.5);
   assert.equal(totals.actualWorkDays, 4.5);
+  assert.equal(totals.mismatchStatus, 'MATCH');
+});
+
+test('getCurrentWeekEndYMD returns Sunday of current Mon-Sun week', () => {
+  assert.equal(getCurrentWeekEndYMD('2026-12-28'), '2027-01-03');
+  assert.equal(getCurrentWeekEndYMD('2026-12-30'), '2027-01-03');
+  assert.equal(getCurrentWeekEndYMD('2027-01-03'), '2027-01-03');
+  assert.equal(getCurrentWeekEndYMD('2027-01-04'), '2027-01-10');
+});
+
+test('NBG maps to NBG symbol with 1.0 full work unit and counts toward actualWorkDays', () => {
+  for (const code of ['NBG', 'NB', 'B', 'NB-4', 'NB 8']) {
+    const mapped = mapScheduleToTimesheetCell({ shiftCode: code, isWorking: false, workUnits: 0 });
+    assert.equal(mapped.symbol, 'NBG');
+    assert.equal(mapped.workValue, 1.0);
+    assert.equal(mapped.leaveValue, 0);
+    assert.equal(mapped.holidayValue, 0);
+  }
+
+  const manualNbg = evaluateManualTimesheetSymbol('NBG');
+  assert.equal(manualNbg.symbol, 'NBG');
+  assert.equal(manualNbg.workValue, 1.0);
+
+  const manualLegacyB = evaluateManualTimesheetSymbol('B');
+  assert.equal(manualLegacyB.symbol, 'NBG');
+  assert.equal(manualLegacyB.workValue, 1.0);
+
+  const plus = evaluateManualTimesheetSymbol('+');
+  const totals = computeEmployeeTimesheetTotals([plus, manualNbg], 2);
+  assert.equal(totals.workedDays, 2);
+  assert.equal(totals.actualWorkDays, 2);
+  assert.equal(totals.otherOffDays, 0);
   assert.equal(totals.mismatchStatus, 'MATCH');
 });

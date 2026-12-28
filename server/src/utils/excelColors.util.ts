@@ -194,7 +194,7 @@ export function getTimesheetExcelCellStyle(
       bold: true,
     };
   }
-  if (s === 'BT' || s === 'B') {
+  if (s === 'BT' || s === 'NBG' || s === 'B') {
     return {
       fillArgb: EXCEL_COLOR_PALETTE.amber200,
       fontArgb: EXCEL_COLOR_PALETTE.amber950,
