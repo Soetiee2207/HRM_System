@@ -44,7 +44,8 @@ export default defineConfig({
         ],
       },
       injectManifest: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        // Keep index.html out of precache so navigations always fetch the latest shell (Network-first in sw.ts)
+        globPatterns: ['**/*.{js,css,ico,png,svg,woff2}'],
       },
     }),
   ],

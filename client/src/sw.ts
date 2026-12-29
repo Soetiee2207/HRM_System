@@ -1,10 +1,6 @@
 /// <reference lib="webworker" />
 import { clientsClaim } from 'workbox-core';
-import {
-  cleanupOutdatedCaches,
-  createHandlerBoundToURL,
-  precacheAndRoute,
-} from 'workbox-precaching';
+import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 
 declare let self: ServiceWorkerGlobalScope;
@@ -13,14 +9,37 @@ declare let self: ServiceWorkerGlobalScope;
 self.skipWaiting();
 clientsClaim();
 
-// Precache Vite build assets injected by vite-plugin-pwa
+// Precache Vite static build assets injected by vite-plugin-pwa (excludes index.html)
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
 
-// SPA navigation fallback (excluding /api/*) — API requests bypass SW directly
+const HTML_CACHE_NAME = 'hrm-html-shell';
+
+// Always fetch latest index.html from network on navigation/F5 to avoid stale chunk hashes after deploy.
+// Fall back to the last cached shell only when offline.
+async function handleSpaNavigation(): Promise<Response> {
+  const cache = await caches.open(HTML_CACHE_NAME);
+  try {
+    const response = await fetch('/index.html', { cache: 'no-store' });
+    if (response && response.ok) {
+      await cache.put('/index.html', response.clone());
+      return response;
+    }
+  } catch {
+    // Offline or transient network error — try cached shell
+  }
+  const cached = await cache.match('/index.html');
+  if (cached) return cached;
+  return fetch('/index.html');
+}
+
 registerRoute(
-  new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-    denylist: [/^\/api\//],
+  new NavigationRoute(handleSpaNavigation, {
+    denylist: [
+      /^\/api\//,
+      /^\/assets\//,
+      /\.(?:js|mjs|css|json|webmanifest|png|jpg|jpeg|svg|ico|woff2?)$/i,
+    ],
   })
 );
 
