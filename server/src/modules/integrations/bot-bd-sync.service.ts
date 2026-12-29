@@ -6,12 +6,15 @@ import { formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
 import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
 import { evaluateManualTimesheetSymbol } from '../timesheets/timesheet.util';
 import { bumpRealtimeTopics } from '../realtime/realtime.service';
+import { recomputeEmployeeCompOffBalance } from '../overtime/compOffBalance.util';
 import {
   isIgnoredEmployeeCode,
   lockEventPayloadSchema,
+  overtimeBatchPayloadSchema,
   timesheetBatchPayloadSchema,
   workScheduleBatchPayloadSchema,
   type LockEventPayload,
+  type OvertimeSyncItemPayload,
   type SyncEventEnvelope,
   type TimesheetCellEventPayload,
   type WorkScheduleCellEventPayload,
@@ -147,6 +150,108 @@ export function emitTimesheetChangesToBotBd(items: TimesheetCellEventPayload[]):
     payload: { items: filtered },
   };
   void pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export function emitOvertimeChangesToBotBd(items: OvertimeSyncItemPayload[]): void {
+  if (!isBotBdSyncEnabled()) return;
+  const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+  if (filtered.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const envelope: SyncEventEnvelope = {
+    eventId: `hrm:${crypto.randomUUID()}`,
+    origin: 'HRM_SYSTEM',
+    topic: 'OVERTIME',
+    occurredAt: nowIso,
+    payload: { items: filtered },
+  };
+  void pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export function mapHrmOvertimeToSyncItem(
+  r: {
+    id: string;
+    externalSyncId?: string | null;
+    entryType: string;
+    workDate: Date;
+    startTime: string;
+    endTime: string;
+    hours: Prisma.Decimal | number;
+    reason: string;
+    status: string;
+    reviewNote: string | null;
+    updatedAt: Date;
+    employee: { employeeCode: string; fullName: string };
+    department: { code: string };
+  },
+  options?: { deleted?: boolean },
+): OvertimeSyncItemPayload | null {
+  if (r.department.code !== getBotBdDepartmentCode()) return null;
+  if (isIgnoredEmployeeCode(r.employee.employeeCode)) return null;
+  const extId = r.externalSyncId ?? `hrm-ot:${r.id}`;
+  const status: 'PENDING' | 'APPROVED' | 'REJECTED' =
+    r.status === 'PENDING_HR' ? 'PENDING' : r.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+  if (r.entryType === 'COMP_OFF_DEDUCT') {
+    return {
+      kind: 'COMP_OFF_DEDUCT',
+      externalSyncId: extId,
+      employeeCode: r.employee.employeeCode,
+      fullName: r.employee.fullName,
+      workDate: formatYMD(r.workDate),
+      hours: Number(r.hours),
+      reason: r.reason,
+      status,
+      rejectionReason: r.reviewNote,
+      deleted: options?.deleted,
+      updatedAt: options?.deleted ? new Date().toISOString() : r.updatedAt.toISOString(),
+    };
+  }
+  return {
+    kind: 'OVERTIME_RECORD',
+    externalSyncId: extId,
+    employeeCode: r.employee.employeeCode,
+    fullName: r.employee.fullName,
+    workDate: formatYMD(r.workDate),
+    startTime: r.startTime,
+    endTime: r.endTime,
+    hours: Number(r.hours),
+    workDescription: r.reason,
+    status,
+    rejectionReason: r.reviewNote,
+    deleted: options?.deleted,
+    updatedAt: options?.deleted ? new Date().toISOString() : r.updatedAt.toISOString(),
+  };
+}
+
+export function emitBdOvertimeRecordsByIds(ids: string[]): void {
+  if (!isBotBdSyncEnabled() || ids.length === 0) return;
+  void (async () => {
+    const bdDept = await resolveBdDepartment();
+    if (!bdDept) return;
+    const rows = await prisma.overtimeRecord.findMany({
+      where: { id: { in: ids }, departmentId: bdDept.id },
+      include: {
+        employee: { select: { employeeCode: true, fullName: true } },
+        department: { select: { code: true } },
+      },
+    });
+    const items = rows
+      .map((r) => mapHrmOvertimeToSyncItem(r))
+      .filter((x): x is OvertimeSyncItemPayload => Boolean(x));
+    if (items.length > 0) emitOvertimeChangesToBotBd(items);
+  })().catch(() => undefined);
+}
+
+async function resolveSystemActorUserId(): Promise<string> {
+  const admin = await prisma.user.findFirst({
+    where: { role: 'ADMIN', isActive: true },
+    select: { id: true },
+  });
+  if (admin) return admin.id;
+  const anyUser = await prisma.user.findFirst({ select: { id: true } });
+  if (!anyUser) {
+    throw new Error('Không tìm thấy tài khoản User nào trên HRM_System để gán createdById.');
+  }
+  return anyUser.id;
 }
 
 export function emitBdScheduleRangeAfterMutation(params: {
@@ -511,6 +616,128 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
           appliedCount: applied,
           ...(lockedSkipped > 0 ? { message: `Bỏ qua ${lockedSkipped} ô thuộc kỳ công đã khóa.` } : {}),
         });
+      } else if (ev.topic === 'OVERTIME') {
+        const { items } = overtimeBatchPayloadSchema.parse(ev.payload);
+        const systemUserId = await resolveSystemActorUserId();
+        let applied = 0;
+        let lockedSkipped = 0;
+
+        for (const item of items) {
+          if (isIgnoredEmployeeCode(item.employeeCode)) continue;
+          const emp = await prisma.employee.findFirst({
+            where: {
+              departmentId: bdDept.id,
+              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
+            },
+          });
+          if (!emp) continue;
+
+          if (item.kind === 'CARRYOVER') {
+            await prisma.$transaction(async (tx) => {
+              await tx.employeeOvertimeCarryOver.upsert({
+                where: { uq_emp_ot_carryover_year: { employeeId: emp.id, year: item.year } },
+                create: {
+                  employeeId: emp.id,
+                  year: item.year,
+                  carryOverHours: new Prisma.Decimal(item.carryOverHours),
+                  note: item.note ?? null,
+                  updatedById: systemUserId,
+                },
+                update: {
+                  carryOverHours: new Prisma.Decimal(item.carryOverHours),
+                  note: item.note ?? null,
+                  updatedById: systemUserId,
+                },
+              });
+              await recomputeEmployeeCompOffBalance(tx, emp.id);
+            });
+            applied += 1;
+            continue;
+          }
+
+          const y = Number(item.workDate.slice(0, 4));
+          const m = Number(item.workDate.slice(5, 7));
+          const otLock = await prisma.overtimePeriodLock.findUnique({
+            where: { uq_overtime_period_lock: { year: y, month: m } },
+          });
+          if (otLock?.isLocked) {
+            lockedSkipped += 1;
+            continue;
+          }
+
+          const existing = await prisma.overtimeRecord.findUnique({
+            where: { externalSyncId: item.externalSyncId },
+          });
+
+          if (item.deleted) {
+            if (existing) {
+              await prisma.$transaction(async (tx) => {
+                await tx.overtimeRecord.delete({ where: { id: existing.id } });
+                await recomputeEmployeeCompOffBalance(tx, emp.id);
+              });
+              applied += 1;
+            }
+            continue;
+          }
+
+          const hrmStatus =
+            item.status === 'PENDING' ? 'PENDING_HR' : item.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+          const entryType = item.kind === 'COMP_OFF_DEDUCT' ? 'COMP_OFF_DEDUCT' : 'OVERTIME';
+          const reason = item.kind === 'COMP_OFF_DEDUCT' ? item.reason : item.workDescription;
+          const startTime =
+            item.kind === 'OVERTIME_RECORD' && item.startTime ? item.startTime.slice(0, 5) : '00:00';
+          const endTime =
+            item.kind === 'OVERTIME_RECORD' && item.endTime ? item.endTime.slice(0, 5) : '00:00';
+          const week = getWeekByDate(item.workDate, y) ?? getWeekByDate(item.workDate, y + 1);
+          const workDateObj = parseYMD(item.workDate);
+
+          await prisma.$transaction(async (tx) => {
+            await tx.overtimeRecord.upsert({
+              where: { externalSyncId: item.externalSyncId },
+              create: {
+                employeeId: emp.id,
+                departmentId: bdDept.id,
+                workDate: workDateObj,
+                year: week?.year ?? y,
+                weekNumber: week?.weekNumber ?? 1,
+                startTime,
+                endTime,
+                hours: new Prisma.Decimal(item.hours),
+                multiplier: new Prisma.Decimal(1.0),
+                entryType,
+                compensationType: 'COMP_OFF',
+                reason,
+                status: hrmStatus,
+                reviewNote: item.rejectionReason ?? null,
+                externalSyncId: item.externalSyncId,
+                createdById: systemUserId,
+              },
+              update: {
+                workDate: workDateObj,
+                year: week?.year ?? y,
+                weekNumber: week?.weekNumber ?? 1,
+                startTime,
+                endTime,
+                hours: new Prisma.Decimal(item.hours),
+                entryType,
+                reason,
+                status: hrmStatus,
+                reviewNote: item.rejectionReason ?? null,
+              },
+            });
+            await recomputeEmployeeCompOffBalance(tx, emp.id);
+          });
+          applied += 1;
+        }
+
+        if (applied > 0) touchedTopics.add('overtime');
+        results.push({
+          eventId: ev.eventId,
+          topic: ev.topic,
+          status: lockedSkipped > 0 && applied === 0 ? 'LOCKED' : 'APPLIED',
+          appliedCount: applied,
+          ...(lockedSkipped > 0 ? { message: `Bỏ qua ${lockedSkipped} phiếu thuộc kỳ tăng ca đã khóa.` } : {}),
+        });
       } else {
         results.push({
           eventId: ev.eventId,
@@ -545,7 +772,7 @@ export async function getBdSnapshot(from: string, to: string) {
   const fromObj = parseYMD(from);
   const toObj = parseYMD(to);
 
-  const [weekLocksRaw, tsLocksRaw, otLocksRaw, schedulesRaw, timesheetsRaw] = await Promise.all([
+  const [weekLocksRaw, tsLocksRaw, otLocksRaw, schedulesRaw, timesheetsRaw, overtimeRaw, carryOversRaw] = await Promise.all([
     prisma.weekDepartmentLock.findMany({ where: { departmentId: bdDept.id } }),
     prisma.timesheetPeriodLock.findMany(),
     prisma.overtimePeriodLock.findMany(),
@@ -562,6 +789,17 @@ export async function getBdSnapshot(from: string, to: string) {
         workDate: { gte: fromObj, lte: toObj },
         isManualOverride: true,
       },
+      include: { employee: { select: { employeeCode: true, fullName: true } } },
+    }),
+    prisma.overtimeRecord.findMany({
+      where: {
+        departmentId: bdDept.id,
+        workDate: { gte: fromObj, lte: toObj },
+      },
+      include: { employee: { select: { employeeCode: true, fullName: true } } },
+    }),
+    prisma.employeeOvertimeCarryOver.findMany({
+      where: { employee: { departmentId: bdDept.id } },
       include: { employee: { select: { employeeCode: true, fullName: true } } },
     }),
   ]);
@@ -627,6 +865,56 @@ export async function getBdSnapshot(from: string, to: string) {
         isManualOverride: t.isManualOverride,
         updatedAt: t.updatedAt.toISOString(),
       })),
+    overtime: [
+      ...carryOversRaw
+        .filter((co) => !isIgnoredEmployeeCode(co.employee.employeeCode))
+        .map((co) => ({
+          kind: 'CARRYOVER' as const,
+          employeeCode: co.employee.employeeCode,
+          fullName: co.employee.fullName,
+          year: co.year,
+          carryOverHours: Number(co.carryOverHours),
+          note: co.note,
+          updatedAt: co.updatedAt.toISOString(),
+        })),
+      ...overtimeRaw
+        .filter((r) => !isIgnoredEmployeeCode(r.employee.employeeCode))
+        .map((r) => {
+          const extId = r.externalSyncId ?? `hrm-ot:${r.id}`;
+          const status = (r.status === 'PENDING_HR' ? 'PENDING' : r.status === 'REJECTED' ? 'REJECTED' : 'APPROVED') as
+            | 'PENDING'
+            | 'APPROVED'
+            | 'REJECTED';
+          if (r.entryType === 'COMP_OFF_DEDUCT') {
+            return {
+              kind: 'COMP_OFF_DEDUCT' as const,
+              externalSyncId: extId,
+              employeeCode: r.employee.employeeCode,
+              fullName: r.employee.fullName,
+              workDate: formatYMD(r.workDate),
+              hours: Number(r.hours),
+              reason: r.reason,
+              status,
+              rejectionReason: r.reviewNote,
+              updatedAt: r.updatedAt.toISOString(),
+            };
+          }
+          return {
+            kind: 'OVERTIME_RECORD' as const,
+            externalSyncId: extId,
+            employeeCode: r.employee.employeeCode,
+            fullName: r.employee.fullName,
+            workDate: formatYMD(r.workDate),
+            startTime: r.startTime,
+            endTime: r.endTime,
+            hours: Number(r.hours),
+            workDescription: r.reason,
+            status,
+            rejectionReason: r.reviewNote,
+            updatedAt: r.updatedAt.toISOString(),
+          };
+        }),
+    ],
   };
 }
 

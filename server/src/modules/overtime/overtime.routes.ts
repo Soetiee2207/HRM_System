@@ -998,7 +998,7 @@ router.put(
     const body = carryoverUpsertSchema.parse(req.body);
     const employee = await prisma.employee.findUnique({
       where: { id: body.employeeId },
-      select: { id: true, fullName: true, employeeCode: true, departmentId: true },
+      select: { id: true, fullName: true, employeeCode: true, departmentId: true, department: { select: { code: true } } },
     });
     if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
     resolveOvertimeDeptScope(req, employee.departmentId);
@@ -1038,6 +1038,23 @@ router.put(
       targetLabel: `${employee.fullName} (${body.year})`,
       summary: `Cập nhật TC tồn năm trước cho ${employee.fullName} (${employee.employeeCode}) năm ${body.year}: ${roundedHours}h (Quỹ bù mới: ${breakdown.currentBalance}h)`,
     });
+
+    const { emitOvertimeChangesToBotBd, getBotBdDepartmentCode } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    if (employee.department?.code === getBotBdDepartmentCode()) {
+      emitOvertimeChangesToBotBd([
+        {
+          kind: 'CARRYOVER',
+          employeeCode: employee.employeeCode,
+          fullName: employee.fullName,
+          year: body.year,
+          carryOverHours: roundedHours,
+          note: body.note?.trim() || null,
+          updatedAt: new Date().toISOString(),
+        },
+      ]);
+    }
 
     res.json({
       success: true,
@@ -1504,6 +1521,9 @@ router.post(
       metadata: { ids: validIds, totalHoursApproved },
     });
 
+    const { emitBdOvertimeRecordsByIds } = await import('../integrations/bot-bd-sync.service');
+    emitBdOvertimeRecordsByIds(validIds);
+
     res.json({
       success: true,
       data: {
@@ -1553,6 +1573,9 @@ router.post(
       summary: `Từ chối hàng loạt ${result.count} phiếu: ${body.reviewNote.trim()}`,
       metadata: { ids: uniqueIds, count: result.count },
     });
+
+    const { emitBdOvertimeRecordsByIds } = await import('../integrations/bot-bd-sync.service');
+    emitBdOvertimeRecordsByIds(uniqueIds);
 
     res.json({
       success: true,
@@ -1698,6 +1721,14 @@ router.post(
       metadata: { hours, entryType: 'OVERTIME', autoApprove },
     });
 
+    const { emitOvertimeChangesToBotBd, mapHrmOvertimeToSyncItem } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    const syncItems = createdRecords
+      .map((r) => mapHrmOvertimeToSyncItem(r))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    if (syncItems.length > 0) emitOvertimeChangesToBotBd(syncItems);
+
     res.status(201).json({
       success: true,
       data: {
@@ -1826,6 +1857,14 @@ router.post(
       summary: `${autoApprove ? 'Trừ bù ngay' : 'Tạo phiếu trừ bù'} ${hours}h cho ${createdRecords.length} nhân sự ngày ${body.workDate}`,
       metadata: { hours, entryType: 'COMP_OFF_DEDUCT', autoApprove },
     });
+
+    const { emitOvertimeChangesToBotBd, mapHrmOvertimeToSyncItem } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    const syncItems = createdRecords
+      .map((r) => mapHrmOvertimeToSyncItem(r))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    if (syncItems.length > 0) emitOvertimeChangesToBotBd(syncItems);
 
     res.status(201).json({
       success: true,
@@ -2057,6 +2096,12 @@ router.patch(
       }),
     ]);
 
+    const { emitOvertimeChangesToBotBd, mapHrmOvertimeToSyncItem } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    const syncItem = mapHrmOvertimeToSyncItem(updated);
+    if (syncItem) emitOvertimeChangesToBotBd([syncItem]);
+
     res.json({ success: true, data: serializeOvertime(updated) });
   })
 );
@@ -2084,6 +2129,12 @@ router.delete(
         await recomputeEmployeeCompOffBalance(tx, existing.employeeId);
       }
     });
+
+    const { emitOvertimeChangesToBotBd, mapHrmOvertimeToSyncItem } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    const deletedSyncItem = mapHrmOvertimeToSyncItem(existing, { deleted: true });
+    if (deletedSyncItem) emitOvertimeChangesToBotBd([deletedSyncItem]);
 
     const actorLabel = req.user!.nickname || req.user!.fullName;
     const isDeduct = existing.entryType === 'COMP_OFF_DEDUCT';
@@ -2221,6 +2272,12 @@ router.patch(
       summary: `Duyệt phiếu ${isDeduct ? 'trừ bù' : 'tăng ca'} ${Number(existing.hours)}h của ${existing.employee.fullName}`,
     });
 
+    const { emitOvertimeChangesToBotBd, mapHrmOvertimeToSyncItem } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    const approvedItem = mapHrmOvertimeToSyncItem(updated);
+    if (approvedItem) emitOvertimeChangesToBotBd([approvedItem]);
+
     res.json({ success: true, data: serializeOvertime(updated) });
   })
 );
@@ -2273,6 +2330,12 @@ router.patch(
       targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode}) — ${formatYMD(existing.workDate)}`,
       summary: `Từ chối phiếu ${Number(existing.hours)}h của ${existing.employee.fullName}: ${body.reviewNote.trim()}`,
     });
+
+    const { emitOvertimeChangesToBotBd, mapHrmOvertimeToSyncItem } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    const rejectedItem = mapHrmOvertimeToSyncItem(updated);
+    if (rejectedItem) emitOvertimeChangesToBotBd([rejectedItem]);
 
     res.json({ success: true, data: serializeOvertime(updated) });
   })
