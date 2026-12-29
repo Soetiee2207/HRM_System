@@ -137,6 +137,58 @@ export const overtimeBatchPayloadSchema = z.object({
   items: z.array(overtimeSyncItemSchema).min(1).max(500),
 });
 
+export const leaveRequestSyncItemSchema = z.object({
+  externalSyncId: z.string().trim().min(1).max(120),
+  employeeCode: z.string().trim().min(1),
+  fullName: z.string().trim().min(1).optional(),
+  workDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  requestedShiftCode: z.string().trim().min(1).max(40),
+  leaveType: z
+    .enum([
+      'WEEKLY',
+      'ANNUAL',
+      'UNPAID',
+      'COMPENSATORY',
+      'HOLIDAY_COMP',
+      'WEEKLY_COMP',
+      'INSURANCE',
+      'MATERNITY',
+      'BUSINESS_TRIP',
+      'HOLIDAY',
+    ])
+    .optional(),
+  session: z.enum(['MORNING', 'AFTERNOON', 'FULL_DAY']).optional(),
+  compOffHours: z.number().nonnegative().max(24).nullish(),
+  reason: z.string().max(1000).nullish(),
+  status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED']),
+  reviewNote: z.string().max(500).nullish(),
+  deleted: z.boolean().optional(),
+  updatedAt: z.string(),
+});
+export type LeaveRequestSyncItemPayload = z.infer<typeof leaveRequestSyncItemSchema>;
+
+export const leaveRequestBatchPayloadSchema = z.object({
+  items: z.array(leaveRequestSyncItemSchema).min(1).max(500),
+});
+
+export const leaveConfigSyncItemSchema = z.object({
+  employeeCode: z.string().trim().min(1),
+  fullName: z.string().trim().min(1).optional(),
+  year: z.number().int().min(2000).max(2100),
+  contractDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+  annualEntitlementDays: z.number().min(0).max(40).optional(),
+  seniorityDaysOverride: z.number().min(0).max(20).nullish(),
+  carryOverDays: z.number().min(0).max(10).optional(),
+  carryOverExpiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+  notes: z.string().max(500).nullish(),
+  updatedAt: z.string(),
+});
+export type LeaveConfigSyncItemPayload = z.infer<typeof leaveConfigSyncItemSchema>;
+
+export const leaveConfigBatchPayloadSchema = z.object({
+  items: z.array(leaveConfigSyncItemSchema).min(1).max(500),
+});
+
 export function isIgnoredEmployeeCode(code: string | null | undefined): boolean {
   if (!code) return true;
   const norm = code.trim().toLowerCase();

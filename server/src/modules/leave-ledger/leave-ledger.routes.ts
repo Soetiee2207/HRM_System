@@ -379,7 +379,10 @@ router.put(
     const employeeId = String(req.params.employeeId);
     const body = updateConfigSchema.parse(req.body);
 
-    const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
+    const emp = await prisma.employee.findUnique({
+      where: { id: employeeId },
+      include: { department: { select: { code: true } } },
+    });
     if (!emp) throw Errors.notFound('Không tìm thấy nhân sự.');
 
     resolveScopedDepartmentId(req, emp.departmentId);
@@ -444,6 +447,27 @@ router.put(
       },
     });
 
+    const { emitLeaveConfigChangesToBotBd, getBotBdDepartmentCode } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    if (emp.department?.code === getBotBdDepartmentCode()) {
+      emitLeaveConfigChangesToBotBd([
+        {
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          year: body.year,
+          contractDate: body.contractDate ?? (emp.contractDate ? formatYMD(emp.contractDate) : null),
+          annualEntitlementDays: Number(saved.annualEntitlement),
+          seniorityDaysOverride:
+            saved.seniorityDaysOverride !== null ? Number(saved.seniorityDaysOverride) : null,
+          carryOverDays: Number(saved.carryOverDays),
+          carryOverExpiryDate: formatYMD(saved.carryOverExpiryDate),
+          notes: saved.notes,
+          updatedAt: saved.updatedAt.toISOString(),
+        },
+      ]);
+    }
+
     res.json({
       success: true,
       data: {
@@ -465,7 +489,10 @@ router.patch(
     const employeeId = String(req.params.employeeId);
     const body = updateNoteSchema.parse(req.body);
 
-    const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
+    const emp = await prisma.employee.findUnique({
+      where: { id: employeeId },
+      include: { department: { select: { code: true } } },
+    });
     if (!emp) throw Errors.notFound('Không tìm thấy nhân sự.');
 
     resolveScopedDepartmentId(req, emp.departmentId);
@@ -503,6 +530,21 @@ router.patch(
     }).catch((err) => {
       console.error('[SystemLog] background write failed:', err);
     });
+
+    const { emitLeaveConfigChangesToBotBd, getBotBdDepartmentCode } = await import(
+      '../integrations/bot-bd-sync.service'
+    );
+    if (emp.department?.code === getBotBdDepartmentCode()) {
+      emitLeaveConfigChangesToBotBd([
+        {
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          year: body.year,
+          notes: saved.notes,
+          updatedAt: saved.updatedAt.toISOString(),
+        },
+      ]);
+    }
 
     res.json({
       success: true,

@@ -835,6 +835,9 @@ router.post(
       isPastWeekEdit: pastWeekEdit,
     });
 
+    const { emitBdLeaveRequestsByIds } = await import('../integrations/bot-bd-sync.service');
+    emitBdLeaveRequestsByIds([created.id]);
+
     res.status(201).json({
       success: true,
       data: {
@@ -1080,6 +1083,9 @@ async function approveLeaveToOfficial(req: Request, res: Response) {
     metadata: { shiftCode: evaluated.normalizedCode, reviewNote: body.reviewNote ?? null },
   });
 
+  const { emitBdLeaveRequestsByIds } = await import('../integrations/bot-bd-sync.service');
+  emitBdLeaveRequestsByIds([updated.id]);
+
   res.json({ success: true, data: serializeLeaveRequest(updated) });
 }
 
@@ -1309,6 +1315,11 @@ router.post(
       metadata: { requested: uniqueIds.length, approvedCount, skipped },
     });
 
+    if (approvedCount > 0) {
+      const { emitBdLeaveRequestsByIds } = await import('../integrations/bot-bd-sync.service');
+      emitBdLeaveRequestsByIds(uniqueIds);
+    }
+
     res.json({ success: true, data: { approvedCount, skipped } });
   })
 );
@@ -1405,6 +1416,9 @@ router.patch(
       summary: `Từ chối đơn nghỉ ${existing.requestedShiftCode} của ${existing.employee.fullName}: ${body.reviewNote.trim()}`,
     });
 
+    const { emitBdLeaveRequestsByIds } = await import('../integrations/bot-bd-sync.service');
+    emitBdLeaveRequestsByIds([updated.id]);
+
     res.json({ success: true, data: serializeLeaveRequest(updated) });
   })
 );
@@ -1467,6 +1481,9 @@ router.patch(
       targetLabel: `${existing.employee.fullName} (${existing.employee.employeeCode})`,
       summary: `Hủy đơn nghỉ ${existing.requestedShiftCode} ngày ${formatYMD(existing.workDate)}`,
     });
+
+    const { emitBdLeaveRequestsByIds } = await import('../integrations/bot-bd-sync.service');
+    emitBdLeaveRequestsByIds([updated.id]);
 
     res.json({ success: true, data: serializeLeaveRequest(updated) });
   })

@@ -9,10 +9,14 @@ import { bumpRealtimeTopics } from '../realtime/realtime.service';
 import { recomputeEmployeeCompOffBalance } from '../overtime/compOffBalance.util';
 import {
   isIgnoredEmployeeCode,
+  leaveConfigBatchPayloadSchema,
+  leaveRequestBatchPayloadSchema,
   lockEventPayloadSchema,
   overtimeBatchPayloadSchema,
   timesheetBatchPayloadSchema,
   workScheduleBatchPayloadSchema,
+  type LeaveConfigSyncItemPayload,
+  type LeaveRequestSyncItemPayload,
   type LockEventPayload,
   type OvertimeSyncItemPayload,
   type SyncEventEnvelope,
@@ -222,6 +226,97 @@ export function mapHrmOvertimeToSyncItem(
   };
 }
 
+export function emitLeaveRequestChangesToBotBd(items: LeaveRequestSyncItemPayload[]): void {
+  if (!isBotBdSyncEnabled()) return;
+  const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+  if (filtered.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const envelope: SyncEventEnvelope = {
+    eventId: `hrm:${crypto.randomUUID()}`,
+    origin: 'HRM_SYSTEM',
+    topic: 'LEAVE_REQUEST',
+    occurredAt: nowIso,
+    payload: { items: filtered },
+  };
+  void pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export function emitLeaveConfigChangesToBotBd(items: LeaveConfigSyncItemPayload[]): void {
+  if (!isBotBdSyncEnabled()) return;
+  const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+  if (filtered.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const envelope: SyncEventEnvelope = {
+    eventId: `hrm:${crypto.randomUUID()}`,
+    origin: 'HRM_SYSTEM',
+    topic: 'LEAVE_CONFIG',
+    occurredAt: nowIso,
+    payload: { items: filtered },
+  };
+  void pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export function mapHrmLeaveToSyncItem(
+  lr: {
+    id: string;
+    externalSyncId?: string | null;
+    workDate: Date;
+    requestedShiftCode: string;
+    compOffHours: Prisma.Decimal | number | null;
+    reason: string;
+    status: string;
+    hrReviewNote?: string | null;
+    deptReviewNote?: string | null;
+    updatedAt: Date;
+    employee: { employeeCode: string; fullName: string };
+    department: { code: string };
+  },
+  options?: { deleted?: boolean },
+): LeaveRequestSyncItemPayload | null {
+  if (lr.department.code !== getBotBdDepartmentCode()) return null;
+  if (isIgnoredEmployeeCode(lr.employee.employeeCode)) return null;
+  const status: LeaveRequestSyncItemPayload['status'] =
+    lr.status === 'APPROVED'
+      ? 'APPROVED'
+      : lr.status === 'REJECTED'
+        ? 'REJECTED'
+        : lr.status === 'CANCELLED'
+          ? 'CANCELLED'
+          : 'PENDING';
+  return {
+    externalSyncId: lr.externalSyncId ?? `hrm-lr:${lr.id}`,
+    employeeCode: lr.employee.employeeCode,
+    fullName: lr.employee.fullName,
+    workDate: formatYMD(lr.workDate),
+    requestedShiftCode: lr.requestedShiftCode,
+    compOffHours: lr.compOffHours !== null && lr.compOffHours !== undefined ? Number(lr.compOffHours) : null,
+    reason: lr.reason,
+    status,
+    reviewNote: lr.hrReviewNote ?? lr.deptReviewNote ?? null,
+    deleted: options?.deleted,
+    updatedAt: options?.deleted ? new Date().toISOString() : lr.updatedAt.toISOString(),
+  };
+}
+
+export function emitBdLeaveRequestsByIds(ids: string[]): void {
+  if (!isBotBdSyncEnabled() || ids.length === 0) return;
+  void (async () => {
+    const bdDept = await resolveBdDepartment();
+    if (!bdDept) return;
+    const rows = await prisma.leaveRequest.findMany({
+      where: { id: { in: ids }, departmentId: bdDept.id },
+      include: {
+        employee: { select: { employeeCode: true, fullName: true } },
+        department: { select: { code: true } },
+      },
+    });
+    const items = rows
+      .map((r) => mapHrmLeaveToSyncItem(r))
+      .filter((x): x is LeaveRequestSyncItemPayload => Boolean(x));
+    if (items.length > 0) emitLeaveRequestChangesToBotBd(items);
+  })().catch(() => undefined);
+}
+
 export function emitBdOvertimeRecordsByIds(ids: string[]): void {
   if (!isBotBdSyncEnabled() || ids.length === 0) return;
   void (async () => {
@@ -373,7 +468,7 @@ export async function flushBotBdOutbox(limit = 50): Promise<{ sent: number; fail
 export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
   const bdDept = await resolveBdDepartment();
   const results: Array<{ eventId: string; topic: string; status: string; appliedCount?: number; message?: string }> = [];
-  const touchedTopics = new Set<'schedules' | 'timesheets' | 'overtime'>();
+  const touchedTopics = new Set<'schedules' | 'timesheets' | 'overtime' | 'leave_requests' | 'leave_ledger'>();
 
   for (const ev of events) {
     // Idempotency check (no duplicates / no infinite sync loop)
@@ -738,6 +833,173 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
           appliedCount: applied,
           ...(lockedSkipped > 0 ? { message: `Bỏ qua ${lockedSkipped} phiếu thuộc kỳ tăng ca đã khóa.` } : {}),
         });
+      } else if (ev.topic === 'LEAVE_REQUEST') {
+        const { items } = leaveRequestBatchPayloadSchema.parse(ev.payload);
+        const systemUserId = await resolveSystemActorUserId();
+        let applied = 0;
+        let lockedSkipped = 0;
+
+        for (const item of items) {
+          if (isIgnoredEmployeeCode(item.employeeCode)) continue;
+          const emp = await prisma.employee.findFirst({
+            where: {
+              departmentId: bdDept.id,
+              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
+            },
+          });
+          if (!emp) continue;
+
+          const y = Number(item.workDate.slice(0, 4)) || 2027;
+          const week = getWeekByDate(item.workDate, y) ?? getWeekByDate(item.workDate, y + 1);
+          if (week) {
+            const lockRec = await prisma.weekDepartmentLock.findUnique({
+              where: {
+                uq_year_week_dept_lock: {
+                  year: week.year,
+                  weekNumber: week.weekNumber,
+                  departmentId: bdDept.id,
+                },
+              },
+            });
+            if (lockRec?.status === 'LOCKED') {
+              lockedSkipped += 1;
+              continue;
+            }
+          }
+
+          const existing = await prisma.leaveRequest.findUnique({
+            where: { externalSyncId: item.externalSyncId },
+          });
+          if (item.deleted) {
+            if (existing) {
+              await prisma.$transaction(async (tx) => {
+                await tx.leaveRequest.delete({ where: { id: existing.id } });
+                if (existing.requestedShiftCode === 'NBG') {
+                  await recomputeEmployeeCompOffBalance(tx, emp.id);
+                }
+              });
+              applied += 1;
+            }
+            continue;
+          }
+
+          const hrmStatus =
+            item.status === 'APPROVED'
+              ? 'APPROVED'
+              : item.status === 'REJECTED'
+                ? 'REJECTED'
+                : item.status === 'CANCELLED'
+                  ? 'CANCELLED'
+                  : 'PENDING_HR';
+          const workDateObj = parseYMD(item.workDate);
+
+          await prisma.$transaction(async (tx) => {
+            await tx.leaveRequest.upsert({
+              where: { externalSyncId: item.externalSyncId },
+              create: {
+                employeeId: emp.id,
+                departmentId: bdDept.id,
+                workDate: workDateObj,
+                year: week?.year ?? y,
+                weekNumber: week?.weekNumber ?? 1,
+                requestedShiftCode: item.requestedShiftCode,
+                compOffHours:
+                  item.compOffHours !== null && item.compOffHours !== undefined
+                    ? new Prisma.Decimal(item.compOffHours)
+                    : null,
+                reason: item.reason?.trim() || 'Đồng bộ từ Bot Bảo Dưỡng',
+                status: hrmStatus,
+                requestedById: systemUserId,
+                hrReviewNote: item.reviewNote ?? null,
+                externalSyncId: item.externalSyncId,
+              },
+              update: {
+                workDate: workDateObj,
+                year: week?.year ?? y,
+                weekNumber: week?.weekNumber ?? 1,
+                requestedShiftCode: item.requestedShiftCode,
+                compOffHours:
+                  item.compOffHours !== null && item.compOffHours !== undefined
+                    ? new Prisma.Decimal(item.compOffHours)
+                    : null,
+                reason: item.reason?.trim() || 'Đồng bộ từ Bot Bảo Dưỡng',
+                status: hrmStatus,
+                hrReviewNote: item.reviewNote ?? null,
+              },
+            });
+            if (item.requestedShiftCode === 'NBG') {
+              await recomputeEmployeeCompOffBalance(tx, emp.id);
+            }
+          });
+          applied += 1;
+        }
+        if (applied > 0) touchedTopics.add('leave_requests');
+        results.push({
+          eventId: ev.eventId,
+          topic: ev.topic,
+          status: lockedSkipped > 0 && applied === 0 ? 'LOCKED' : 'APPLIED',
+          appliedCount: applied,
+          ...(lockedSkipped > 0 ? { message: `Bỏ qua ${lockedSkipped} đơn thuộc tuần đã khóa.` } : {}),
+        });
+      } else if (ev.topic === 'LEAVE_CONFIG') {
+        const { items } = leaveConfigBatchPayloadSchema.parse(ev.payload);
+        let applied = 0;
+        for (const item of items) {
+          if (isIgnoredEmployeeCode(item.employeeCode)) continue;
+          const emp = await prisma.employee.findFirst({
+            where: {
+              departmentId: bdDept.id,
+              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
+            },
+          });
+          if (!emp) continue;
+          await prisma.$transaction(async (tx) => {
+            if (item.contractDate !== undefined) {
+              await tx.employee.update({
+                where: { id: emp.id },
+                data: { contractDate: item.contractDate ? parseYMD(item.contractDate) : null },
+              });
+            }
+            await tx.employeeAnnualLeaveConfig.upsert({
+              where: { uq_employee_leave_year: { employeeId: emp.id, year: item.year } },
+              create: {
+                employeeId: emp.id,
+                year: item.year,
+                annualEntitlement: new Prisma.Decimal(item.annualEntitlementDays ?? 12),
+                seniorityDaysOverride:
+                  item.seniorityDaysOverride !== null && item.seniorityDaysOverride !== undefined
+                    ? new Prisma.Decimal(item.seniorityDaysOverride)
+                    : null,
+                carryOverDays: new Prisma.Decimal(Math.max(0, Math.min(2, item.carryOverDays ?? 0))),
+                carryOverExpiryDate: parseYMD(item.carryOverExpiryDate ?? `${item.year}-03-31`),
+                notes: item.notes ?? null,
+              },
+              update: {
+                ...(item.annualEntitlementDays !== undefined
+                  ? { annualEntitlement: new Prisma.Decimal(item.annualEntitlementDays) }
+                  : {}),
+                ...(item.seniorityDaysOverride !== undefined
+                  ? {
+                      seniorityDaysOverride:
+                        item.seniorityDaysOverride !== null
+                          ? new Prisma.Decimal(item.seniorityDaysOverride)
+                          : null,
+                    }
+                  : {}),
+                ...(item.carryOverDays !== undefined
+                  ? { carryOverDays: new Prisma.Decimal(Math.max(0, Math.min(2, item.carryOverDays))) }
+                  : {}),
+                ...(item.carryOverExpiryDate
+                  ? { carryOverExpiryDate: parseYMD(item.carryOverExpiryDate) }
+                  : {}),
+                ...(item.notes !== undefined ? { notes: item.notes ?? null } : {}),
+              },
+            });
+          });
+          applied += 1;
+        }
+        if (applied > 0) touchedTopics.add('leave_ledger');
+        results.push({ eventId: ev.eventId, topic: ev.topic, status: 'APPLIED', appliedCount: applied });
       } else {
         results.push({
           eventId: ev.eventId,
@@ -772,7 +1034,7 @@ export async function getBdSnapshot(from: string, to: string) {
   const fromObj = parseYMD(from);
   const toObj = parseYMD(to);
 
-  const [weekLocksRaw, tsLocksRaw, otLocksRaw, schedulesRaw, timesheetsRaw, overtimeRaw, carryOversRaw] = await Promise.all([
+  const [weekLocksRaw, tsLocksRaw, otLocksRaw, schedulesRaw, timesheetsRaw, overtimeRaw, carryOversRaw, leaveRequestsRaw, leaveConfigsRaw] = await Promise.all([
     prisma.weekDepartmentLock.findMany({ where: { departmentId: bdDept.id } }),
     prisma.timesheetPeriodLock.findMany(),
     prisma.overtimePeriodLock.findMany(),
@@ -801,6 +1063,20 @@ export async function getBdSnapshot(from: string, to: string) {
     prisma.employeeOvertimeCarryOver.findMany({
       where: { employee: { departmentId: bdDept.id } },
       include: { employee: { select: { employeeCode: true, fullName: true } } },
+    }),
+    prisma.leaveRequest.findMany({
+      where: {
+        departmentId: bdDept.id,
+        workDate: { gte: fromObj, lte: toObj },
+      },
+      include: {
+        employee: { select: { employeeCode: true, fullName: true } },
+        department: { select: { code: true } },
+      },
+    }),
+    prisma.employeeAnnualLeaveConfig.findMany({
+      where: { employee: { departmentId: bdDept.id } },
+      include: { employee: { select: { employeeCode: true, fullName: true, contractDate: true } } },
     }),
   ]);
 
@@ -915,6 +1191,24 @@ export async function getBdSnapshot(from: string, to: string) {
           };
         }),
     ],
+    leaveRequests: leaveRequestsRaw
+      .map((lr) => mapHrmLeaveToSyncItem(lr))
+      .filter((x): x is LeaveRequestSyncItemPayload => Boolean(x)),
+    leaveConfigs: leaveConfigsRaw
+      .filter((c) => !isIgnoredEmployeeCode(c.employee.employeeCode))
+      .map((c) => ({
+        employeeCode: c.employee.employeeCode,
+        fullName: c.employee.fullName,
+        year: c.year,
+        contractDate: c.employee.contractDate ? formatYMD(c.employee.contractDate) : null,
+        annualEntitlementDays: Number(c.annualEntitlement),
+        seniorityDaysOverride:
+          c.seniorityDaysOverride !== null ? Number(c.seniorityDaysOverride) : null,
+        carryOverDays: Number(c.carryOverDays),
+        carryOverExpiryDate: formatYMD(c.carryOverExpiryDate),
+        notes: c.notes,
+        updatedAt: c.updatedAt.toISOString(),
+      })),
   };
 }
 
