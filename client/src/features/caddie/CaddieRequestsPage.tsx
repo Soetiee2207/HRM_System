@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import type { LeaveRequestStatus } from '@/types';
 import { OFF_CODE_LABELS } from '@/lib/shiftFormula';
+import { formatDateDMY } from '@/lib/dateFormat';
 import { Badge, Button } from '@/components/ui/primitives';
 
 interface CaddieLeaveRequestRow {
@@ -98,7 +99,7 @@ export function CaddieRequestsPage() {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-bold text-zinc-950">{item.workDate}</span>
+                      <span className="text-sm font-bold text-zinc-950">{formatDateDMY(item.workDate)}</span>
                       <Badge tone={st.tone}>{st.label}</Badge>
                     </div>
                     <div className="mt-0.5 text-xs text-zinc-600">

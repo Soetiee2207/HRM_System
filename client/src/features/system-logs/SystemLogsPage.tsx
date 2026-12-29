@@ -16,6 +16,8 @@ import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import type { LogSeverity, SystemLogItem } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { DateInputDMY } from '@/components/ui/DateInputDMY';
+import { formatDateTimeDMY } from '@/lib/dateFormat';
 
 interface SystemLogsResponse {
   items: SystemLogItem[];
@@ -51,19 +53,7 @@ const MODULE_LABELS: Record<string, string> = {
 };
 
 function formatDateTimeVN(iso: string) {
-  try {
-    return new Intl.DateTimeFormat('vi-VN', {
-      timeZone: 'Asia/Ho_Chi_Minh',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
+  return formatDateTimeDMY(iso, iso);
 }
 
 export function SystemLogsPage() {
@@ -255,26 +245,28 @@ export function SystemLogsPage() {
         </Select>
 
         <div className="flex items-center gap-1.5 text-xs">
-          <Input
-            type="date"
+          <DateInputDMY
             value={fromDate}
-            onChange={(e) => {
-              setFromDate(e.target.value);
+            allowEmpty
+            onChange={(val) => {
+              setFromDate(val);
               setPage(1);
             }}
             className="h-8 w-36 text-xs"
             title="Từ ngày"
+            ariaLabel="Từ ngày"
           />
           <span className="text-zinc-400">–</span>
-          <Input
-            type="date"
+          <DateInputDMY
             value={toDate}
-            onChange={(e) => {
-              setToDate(e.target.value);
+            allowEmpty
+            onChange={(val) => {
+              setToDate(val);
               setPage(1);
             }}
             className="h-8 w-36 text-xs"
             title="Đến ngày"
+            ariaLabel="Đến ngày"
           />
         </div>
 

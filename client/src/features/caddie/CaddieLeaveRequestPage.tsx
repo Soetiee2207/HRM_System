@@ -4,7 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Send, ArrowRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
-import { Button, Input, Label } from '@/components/ui/primitives';
+import { Button, Label } from '@/components/ui/primitives';
+import { DateInputDMY } from '@/components/ui/DateInputDMY';
 import { cn } from '@/lib/utils';
 
 const LEAVE_OPTIONS = [
@@ -96,14 +97,13 @@ export function CaddieLeaveRequestPage() {
 
       <form onSubmit={handleSubmit} className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-4 shadow-2xs">
         <div>
-          <Label htmlFor="caddie-req-date">1. Chọn ngày xin nghỉ *</Label>
-          <Input
-            id="caddie-req-date"
-            type="date"
+          <Label>1. Chọn ngày xin nghỉ *</Label>
+          <DateInputDMY
             required
             className="mt-1 h-11 text-sm"
             value={workDate}
-            onChange={(e) => setWorkDate(e.target.value)}
+            onChange={setWorkDate}
+            ariaLabel="Chọn ngày xin nghỉ"
           />
         </div>
 

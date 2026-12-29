@@ -24,6 +24,7 @@ import { toast } from 'sonner';
 import { getApiErrorMessage, http } from '@/api/http';
 import { Badge, Button, Input, Label, Select } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
+import { formatDateTimeDMY } from '@/lib/dateFormat';
 
 type TabKey = 'CONFIG' | 'TEMPLATES' | 'GROUPS' | 'LOGS';
 
@@ -765,7 +766,7 @@ export function ZaloBotPage() {
                 </div>
                 {digestQueue?.lastDigestSentAt && (
                   <div className="text-[11px] text-zinc-600">
-                    Lần gửi gần nhất: {new Date(digestQueue.lastDigestSentAt).toLocaleString('vi-VN')}
+                    Lần gửi gần nhất: {formatDateTimeDMY(digestQueue.lastDigestSentAt)}
                   </div>
                 )}
                 {!digestQueue || digestQueue.groups.length === 0 ? (
@@ -1122,7 +1123,7 @@ export function ZaloBotPage() {
                           <td className="px-3 py-2.5 font-medium text-zinc-900">{g.name}</td>
                           <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-600">{g.chatId}</td>
                           <td className="px-3 py-2.5 text-zinc-500">
-                            {g.lastMessageAt ? new Date(g.lastMessageAt).toLocaleString('vi-VN') : '—'}
+                            {g.lastMessageAt ? formatDateTimeDMY(g.lastMessageAt) : '—'}
                           </td>
                           <td className="px-3 py-2.5 text-center">
                             <Badge tone={g.isActive ? 'success' : 'neutral'}>
@@ -1211,7 +1212,7 @@ export function ZaloBotPage() {
                         logs.map((log) => (
                           <tr key={log.id} className="hover:bg-zinc-50/70 align-top">
                             <td className="px-3 py-2 whitespace-nowrap text-[11px] text-zinc-500">
-                              {new Date(log.createdAt).toLocaleString('vi-VN')}
+                              {formatDateTimeDMY(log.createdAt)}
                             </td>
                             <td className="px-3 py-2 whitespace-nowrap text-zinc-800">
                               {log.zaloDisplayName || log.zaloUserId}

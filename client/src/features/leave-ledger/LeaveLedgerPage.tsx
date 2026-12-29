@@ -23,6 +23,8 @@ import type {
   LeaveLedgerRow,
 } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { DateInputDMY } from '@/components/ui/DateInputDMY';
+import { formatDateDMY } from '@/lib/dateFormat';
 import { MobileFilterSheet } from '@/components/ui/MobileFilterSheet';
 import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { LeaveLedgerCellEditor } from '@/components/leave-ledger/LeaveLedgerCellEditor';
@@ -1320,10 +1322,10 @@ function EmployeeLeaveDetailDrawer({
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               <div>
                 <Label>Ngày ký HĐLĐ</Label>
-                <Input
-                  type="date"
+                <DateInputDMY
                   value={contractDate}
-                  onChange={(e) => setContractDate(e.target.value)}
+                  onChange={setContractDate}
+                  ariaLabel="Ngày ký HĐLĐ"
                 />
               </div>
               <div>
@@ -1362,10 +1364,10 @@ function EmployeeLeaveDetailDrawer({
               </div>
               <div>
                 <Label>Hạn dùng phép tồn</Label>
-                <Input
-                  type="date"
+                <DateInputDMY
                   value={carryOverExpiryDate}
-                  onChange={(e) => setCarryOverExpiryDate(e.target.value)}
+                  onChange={setCarryOverExpiryDate}
+                  ariaLabel="Hạn dùng phép tồn"
                 />
               </div>
               <div>
@@ -1612,7 +1614,7 @@ function LeaveImportModal({
                       </td>
                       <td className="px-2 py-1">{p.fullName}</td>
                       <td className="px-2 py-1 text-center tabular-nums">
-                        {p.contractDateYMD || 'Chưa có'}
+                        {p.contractDateYMD ? formatDateDMY(p.contractDateYMD) : 'Chưa có'}
                       </td>
                       <td className="px-2 py-1 text-center tabular-nums">
                         {p.seniorityDays !== null ? `+${p.seniorityDays}` : '—'}

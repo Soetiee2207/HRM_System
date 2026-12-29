@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage, http } from '@/api/http';
+import { formatDateTimeDMY } from '@/lib/dateFormat';
 import { Badge, Button, Input, Label, Modal, Select } from '@/components/ui/primitives';
 
 interface BackupCounts {
@@ -318,7 +319,7 @@ export function BackupRestoreModal({
                     {' · '}Năm <span className="font-semibold">{preview.year}</span>
                     {' · '}Xuất lúc{' '}
                     <span className="font-medium">
-                      {new Date(preview.exportedAt).toLocaleString('vi-VN')}
+                      {formatDateTimeDMY(preview.exportedAt)}
                     </span>
                   </div>
                   {preview.checksumValid === true ? (

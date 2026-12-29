@@ -30,7 +30,9 @@ import type {
   OvertimeSummaryResponse,
 } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select } from '@/components/ui/primitives';
+import { DateInputDMY } from '@/components/ui/DateInputDMY';
 import { TimeInput24h } from '@/components/ui/TimeInput24h';
+import { formatDateDMY } from '@/lib/dateFormat';
 import { MobileFilterSheet } from '@/components/ui/MobileFilterSheet';
 import { cn } from '@/lib/utils';
 
@@ -810,7 +812,7 @@ export function OvertimePage() {
                             </td>
                           )}
                           <td className="px-3 py-2 whitespace-nowrap font-mono text-[11px]">
-                            {item.workDate}
+                            {formatDateDMY(item.workDate)}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
                             <Badge tone={isDeduct ? 'warning' : 'success'}>
@@ -1491,7 +1493,7 @@ export function OvertimePage() {
                 · {deleteTarget.department.code}
               </div>
               <div>
-                Ngày: <strong>{deleteTarget.workDate}</strong> · Số giờ:{' '}
+                Ngày: <strong>{formatDateDMY(deleteTarget.workDate)}</strong> · Số giờ:{' '}
                 <strong>
                   {deleteTarget.entryType === 'COMP_OFF_DEDUCT' ? '-' : '+'}
                   {fmtHours(deleteTarget.hours)}h
@@ -1919,10 +1921,11 @@ function OvertimeFormModal({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
             <Label>Ngày tăng ca *</Label>
-            <Input
-              type="date"
+            <DateInputDMY
               value={workDate}
-              onChange={(e) => setWorkDate(e.target.value)}
+              onChange={setWorkDate}
+              required
+              ariaLabel="Ngày tăng ca"
             />
           </div>
           <div>
@@ -2098,10 +2101,11 @@ function DeductCompOffModal({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <Label>Ngày trừ bù *</Label>
-            <Input
-              type="date"
+            <DateInputDMY
               value={workDate}
-              onChange={(e) => setWorkDate(e.target.value)}
+              onChange={setWorkDate}
+              required
+              ariaLabel="Ngày trừ bù"
             />
           </div>
           <div>

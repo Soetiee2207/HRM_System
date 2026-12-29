@@ -35,6 +35,7 @@ import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/Employment
 import { TimesheetCellEditor } from '@/components/timesheet/TimesheetCellEditor';
 import { MobileTimesheetList } from '@/components/mobile/MobileCards';
 import { cn } from '@/lib/utils';
+import { formatDateDMY } from '@/lib/dateFormat';
 
 const EMP_TYPE_SHORT: Record<EmploymentType, string> = {
   FULL_TIME: 'Chính thức',
@@ -1113,8 +1114,8 @@ const TimesheetEmployeeRowItem = memo(function TimesheetEmployeeRowItem({
         title={[
           emp.fullName,
           emp.phone ? `SĐT: ${emp.phone}` : null,
-          emp.joinDate ? `Vào làm: ${emp.joinDate}` : null,
-          emp.contractDate ? `HĐ: ${emp.contractDate}` : null,
+          emp.joinDate ? `Vào làm: ${formatDateDMY(emp.joinDate)}` : null,
+          emp.contractDate ? `HĐ: ${formatDateDMY(emp.contractDate)}` : null,
         ]
           .filter(Boolean)
           .join(' · ')}

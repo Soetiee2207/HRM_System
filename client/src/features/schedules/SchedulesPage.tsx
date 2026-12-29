@@ -57,6 +57,7 @@ import { ExcelImportModal } from '@/components/schedule/ExcelImportModal';
 import { AuditLogDrawer } from '@/components/schedule/AuditLogDrawer';
 import { WeekLockModal } from '@/components/schedule/WeekLockModal';
 import { cn } from '@/lib/utils';
+import { formatDateDM } from '@/lib/dateFormat';
 
 export function SchedulesPage() {
   const { user, activeWeekNumber } = useAuth();
@@ -772,7 +773,7 @@ export function SchedulesPage() {
           >
             {(weeksData?.weeks ?? []).map((w) => (
               <option key={w.weekNumber} value={w.weekNumber}>
-                T{String(w.weekNumber).padStart(2, '0')} ({w.startDate.slice(5)}→{w.endDate.slice(5)})
+                T{String(w.weekNumber).padStart(2, '0')} ({formatDateDM(w.startDate)}→{formatDateDM(w.endDate)})
               </option>
             ))}
           </select>

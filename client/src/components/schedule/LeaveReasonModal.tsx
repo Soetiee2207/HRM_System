@@ -4,6 +4,7 @@ import { Clock } from 'lucide-react';
 import { toast } from 'sonner';
 import { http, getApiErrorMessage } from '@/api/http';
 import { OFF_CODE_LABELS } from '@/lib/shiftFormula';
+import { formatDateDMY } from '@/lib/dateFormat';
 import type { CompOffSession, EmployeeCompOffBalance } from '@/types';
 import { Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
@@ -225,7 +226,7 @@ export function LeaveReasonModal({
               <Badge tone="neutral">{target.departmentCode}</Badge>
             </div>
             <div className="text-zinc-600">
-              Ngày nghỉ: <strong className="text-zinc-900">{target.dayLabel} ({target.workDate})</strong>
+              Ngày nghỉ: <strong className="text-zinc-900">{target.dayLabel} ({formatDateDMY(target.workDate)})</strong>
             </div>
             <div className="flex items-center gap-2 pt-0.5">
               <span className="text-zinc-600">Loại nghỉ đăng ký:</span>

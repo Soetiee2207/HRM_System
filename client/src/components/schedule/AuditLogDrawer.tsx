@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
 import { http } from '@/api/http';
+import { formatDateDMY, formatDateTimeDMY, formatEmbeddedDatesToDMY } from '@/lib/dateFormat';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, ScheduleAuditLogItem } from '@/types';
 import { Badge, Input, Select, SlideOver } from '@/components/ui/primitives';
@@ -18,17 +19,7 @@ const ACTION_LABELS: Record<ScheduleAuditLogItem['action'], string> = {
 };
 
 function formatDateTimeVN(iso: string): string {
-  try {
-    return new Intl.DateTimeFormat('vi-VN', {
-      timeZone: 'Asia/Ho_Chi_Minh',
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
+  return formatDateTimeDMY(iso, iso);
 }
 
 export function AuditLogDrawer({
@@ -168,7 +159,7 @@ export function AuditLogDrawer({
             <option value="">Mọi ngày</option>
             {availableDates.map((d) => (
               <option key={d} value={d}>
-                {d}
+                {formatDateDMY(d)}
               </option>
             ))}
           </Select>
@@ -221,11 +212,11 @@ export function AuditLogDrawer({
                 <div>
                   {log.workDate && (
                     <span className="mr-2 font-mono text-[11px] text-zinc-500 tabular-nums">
-                      [{log.workDate}]
+                      [{formatDateDMY(log.workDate)}]
                     </span>
                   )}
                   {log.summary ? (
-                    <span>{log.summary}</span>
+                    <span>{formatEmbeddedDatesToDMY(log.summary)}</span>
                   ) : (
                     <span>
                       <span className="font-mono text-zinc-500">{log.oldShiftCode || 'Trống'}</span>

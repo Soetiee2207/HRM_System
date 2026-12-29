@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Building2, Check, Globe2, MapPin, Pin, Sparkles } from 'lucide-react';
 import { Button, Input, Label, Modal } from '@/components/ui/primitives';
+import { DateInputDMY } from '@/components/ui/DateInputDMY';
 import { TimeInput24h } from '@/components/ui/TimeInput24h';
 import { cn } from '@/lib/utils';
 import type {
@@ -268,24 +269,22 @@ export function CalendarEventModal({
         {/* Date range + All-day toggle */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <Label htmlFor="cal-start">Từ ngày *</Label>
-            <Input
-              id="cal-start"
-              type="date"
+            <Label>Từ ngày *</Label>
+            <DateInputDMY
               value={startDate}
-              onChange={(e) => handleStartDateChange(e.target.value)}
+              onChange={handleStartDateChange}
               required
+              ariaLabel="Từ ngày"
             />
           </div>
           <div>
-            <Label htmlFor="cal-end">Đến ngày *</Label>
-            <Input
-              id="cal-end"
-              type="date"
+            <Label>Đến ngày *</Label>
+            <DateInputDMY
               value={endDate}
               min={startDate}
-              onChange={(e) => setEndDate(e.target.value)}
+              onChange={setEndDate}
               required
+              ariaLabel="Đến ngày"
             />
           </div>
         </div>

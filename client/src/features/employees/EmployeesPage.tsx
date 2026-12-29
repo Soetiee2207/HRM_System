@@ -7,6 +7,7 @@ import { hasPermission } from '@/lib/permissions';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, Employee, EmployeeStatus, EmploymentType, Gender } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { DateInputDMY } from '@/components/ui/DateInputDMY';
 import { InlineNoteCell } from '@/components/ui/InlineNoteCell';
 import { CaddieNumberTag, EmploymentTypeBadge } from '@/components/ui/EmploymentBadges';
 
@@ -699,10 +700,11 @@ export function EmployeesPage() {
             </div>
             <div>
               <Label>Ngày sinh</Label>
-              <Input
-                type="date"
+              <DateInputDMY
                 value={form.dateOfBirth}
-                onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
+                allowEmpty
+                onChange={(val) => setForm({ ...form, dateOfBirth: val })}
+                ariaLabel="Ngày sinh"
               />
             </div>
             <div>
@@ -722,18 +724,20 @@ export function EmployeesPage() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Ngày vào làm</Label>
-              <Input
-                type="date"
+              <DateInputDMY
                 value={form.joinDate}
-                onChange={(e) => setForm({ ...form, joinDate: e.target.value })}
+                allowEmpty
+                onChange={(val) => setForm({ ...form, joinDate: val })}
+                ariaLabel="Ngày vào làm"
               />
             </div>
             <div>
               <Label>Ngày ký HĐLĐ (Tính thâm niên)</Label>
-              <Input
-                type="date"
+              <DateInputDMY
                 value={form.contractDate}
-                onChange={(e) => setForm({ ...form, contractDate: e.target.value })}
+                allowEmpty
+                onChange={(val) => setForm({ ...form, contractDate: val })}
+                ariaLabel="Ngày ký HĐLĐ"
               />
             </div>
             <div>

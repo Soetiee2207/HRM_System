@@ -38,6 +38,8 @@ import type {
   LeaveRequestStatus,
 } from '@/types';
 import { OFF_CODE_LABELS } from '@/lib/shiftFormula';
+import { formatDateTimeDMY, formatEmbeddedDatesToDMY } from '@/lib/dateFormat';
+import { DateInputDMY } from '@/components/ui/DateInputDMY';
 import {
   getCurrentPushState,
   subscribeWebPush,
@@ -115,19 +117,7 @@ function getCurrentWeekRangeVN(): { from: string; to: string } {
 }
 
 function formatDateTimeVN(iso: string | null) {
-  if (!iso) return '';
-  try {
-    return new Intl.DateTimeFormat('vi-VN', {
-      timeZone: 'Asia/Ho_Chi_Minh',
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
+  return formatDateTimeDMY(iso, '');
 }
 
 function formatRelativeVN(iso: string): string {
@@ -979,17 +969,19 @@ export function LeaveApprovalsPage() {
                   </Select>
                 )}
                 <div className="grid grid-cols-2 gap-2">
-                  <Input
-                    type="date"
+                  <DateInputDMY
                     value={approvalFromDate}
-                    onChange={(e) => setApprovalFromDate(e.target.value)}
+                    allowEmpty
+                    onChange={setApprovalFromDate}
                     className="h-10 text-xs"
+                    ariaLabel="Từ ngày"
                   />
-                  <Input
-                    type="date"
+                  <DateInputDMY
                     value={approvalToDate}
-                    onChange={(e) => setApprovalToDate(e.target.value)}
+                    allowEmpty
+                    onChange={setApprovalToDate}
                     className="h-10 text-xs"
+                    ariaLabel="Đến ngày"
                   />
                 </div>
               </>
@@ -1020,21 +1012,23 @@ export function LeaveApprovalsPage() {
                   </Select>
                 )}
                 <div className="grid grid-cols-2 gap-2">
-                  <Input
-                    type="date"
+                  <DateInputDMY
                     value={currentFilter.fromDate}
-                    onChange={(e) =>
-                      updateNotifFilter(activeNotifCategory, { fromDate: e.target.value, limit: 50 })
+                    allowEmpty
+                    onChange={(val) =>
+                      updateNotifFilter(activeNotifCategory, { fromDate: val, limit: 50 })
                     }
                     className="h-10 text-xs"
+                    ariaLabel="Từ ngày"
                   />
-                  <Input
-                    type="date"
+                  <DateInputDMY
                     value={currentFilter.toDate}
-                    onChange={(e) =>
-                      updateNotifFilter(activeNotifCategory, { toDate: e.target.value, limit: 50 })
+                    allowEmpty
+                    onChange={(val) =>
+                      updateNotifFilter(activeNotifCategory, { toDate: val, limit: 50 })
                     }
                     className="h-10 text-xs"
+                    ariaLabel="Đến ngày"
                   />
                 </div>
               </>
@@ -1193,19 +1187,21 @@ export function LeaveApprovalsPage() {
                 ))}
               </Select>
             )}
-            <Input
-              type="date"
+            <DateInputDMY
               value={approvalFromDate}
-              onChange={(e) => setApprovalFromDate(e.target.value)}
+              allowEmpty
+              onChange={setApprovalFromDate}
               className="h-8 w-36 text-xs"
               title="Từ ngày"
+              ariaLabel="Từ ngày"
             />
-            <Input
-              type="date"
+            <DateInputDMY
               value={approvalToDate}
-              onChange={(e) => setApprovalToDate(e.target.value)}
+              allowEmpty
+              onChange={setApprovalToDate}
               className="h-8 w-36 text-xs"
               title="Đến ngày"
+              ariaLabel="Đến ngày"
             />
             <Button size="sm" variant="outline" className="h-8 px-2 text-[11px]" onClick={() => applyQuickDate('today')}>
               Hôm nay
@@ -1336,23 +1332,25 @@ export function LeaveApprovalsPage() {
               />
             ) : null}
 
-            <Input
-              type="date"
+            <DateInputDMY
               value={currentFilter.fromDate}
-              onChange={(e) =>
-                updateNotifFilter(activeNotifCategory, { fromDate: e.target.value, limit: 50 })
+              allowEmpty
+              onChange={(val) =>
+                updateNotifFilter(activeNotifCategory, { fromDate: val, limit: 50 })
               }
               className="h-8 w-36 bg-white text-xs"
               title="Từ ngày"
+              ariaLabel="Từ ngày"
             />
-            <Input
-              type="date"
+            <DateInputDMY
               value={currentFilter.toDate}
-              onChange={(e) =>
-                updateNotifFilter(activeNotifCategory, { toDate: e.target.value, limit: 50 })
+              allowEmpty
+              onChange={(val) =>
+                updateNotifFilter(activeNotifCategory, { toDate: val, limit: 50 })
               }
               className="h-8 w-36 bg-white text-xs"
               title="Đến ngày"
+              ariaLabel="Đến ngày"
             />
             <Button
               size="sm"
@@ -1858,10 +1856,10 @@ function NotificationCard({
         </div>
 
         <div className={cn('text-xs text-zinc-950', !notif.isRead ? 'font-semibold' : 'font-medium')}>
-          {notif.title}
+          {formatEmbeddedDatesToDMY(notif.title)}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-600">
-          <span>{notif.message}</span>
+          <span>{formatEmbeddedDatesToDMY(notif.message)}</span>
           <span className="text-[11px] text-zinc-400">
             · Người thao tác: <strong className="text-zinc-600">{notif.actorName}</strong>
           </span>
