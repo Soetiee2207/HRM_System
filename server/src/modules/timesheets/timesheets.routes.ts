@@ -22,6 +22,11 @@ import {
   getTimesheetPeriod,
   mapScheduleToTimesheetCell,
 } from './timesheet.util';
+import {
+  emitLockChangeToBotBd,
+  emitTimesheetChangesToBotBd,
+  getBotBdDepartmentCode,
+} from '../integrations/bot-bd-sync.service';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -517,7 +522,7 @@ router.put(
 
     const employee = await prisma.employee.findUnique({
       where: { id: body.employeeId },
-      select: { id: true },
+      select: { id: true, employeeCode: true, fullName: true, department: { select: { code: true } } },
     });
     if (!employee) throw Errors.notFound('Không tìm thấy nhân sự.');
 
@@ -527,6 +532,17 @@ router.put(
       await prisma.timesheetEntry.deleteMany({
         where: { employeeId: body.employeeId, workDate: workDateObj },
       });
+      if (employee.department?.code === getBotBdDepartmentCode()) {
+        emitTimesheetChangesToBotBd([
+          {
+            employeeCode: employee.employeeCode,
+            fullName: employee.fullName,
+            workDate: body.workDate,
+            deleted: true,
+            updatedAt: new Date().toISOString(),
+          },
+        ]);
+      }
       return res.json({ success: true, data: { reset: true } });
     }
 
@@ -573,6 +589,21 @@ router.put(
         updatedById: req.user!.id,
       },
     });
+
+    if (employee.department?.code === getBotBdDepartmentCode()) {
+      emitTimesheetChangesToBotBd([
+        {
+          employeeCode: employee.employeeCode,
+          fullName: employee.fullName,
+          workDate: body.workDate,
+          symbol: saved.symbol,
+          sourceCode: saved.sourceCode,
+          note: saved.note,
+          isManualOverride: saved.isManualOverride,
+          updatedAt: saved.updatedAt.toISOString(),
+        },
+      ]);
+    }
 
     res.json({
       success: true,
@@ -765,6 +796,16 @@ router.put(
       include: {
         updatedBy: { select: { id: true, fullName: true } },
       },
+    });
+
+    emitLockChangeToBotBd({
+      lockType: 'TIMESHEET',
+      departmentCode: null,
+      year: body.year,
+      month: body.month,
+      isLocked: saved.isLocked,
+      note: saved.note,
+      updatedAt: saved.updatedAt.toISOString(),
     });
 
     res.json({

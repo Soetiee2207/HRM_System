@@ -31,6 +31,10 @@ const envSchema = z.object({
   VAPID_PUBLIC_KEY: z.string().optional(),
   VAPID_PRIVATE_KEY: z.string().optional(),
   VAPID_SUBJECT: z.string().optional(),
+  BOT_BD_SYNC_ENABLED: z.string().default('false'),
+  BOT_BD_SYNC_BASE_URL: z.string().optional(),
+  HRM_SYNC_SECRET: z.string().optional(),
+  BOT_BD_DEPARTMENT_CODE: z.string().default('BP.Bảo dưỡng'),
 });
 
 const parsed = envSchema.safeParse(process.env);

@@ -33,6 +33,13 @@ import {
 import { assertMaxOneWeeklyOffPerWeek } from '../../utils/weeklyOffGuard.util';
 import { cancelActiveLeaveRequestsForCells } from '../../utils/leaveCancel.util';
 import { resolveDepartmentWeekLock } from '../../utils/weekLock.util';
+import {
+  emitBdScheduleRangeAfterMutation,
+  emitLockChangeToBotBd,
+  emitWorkScheduleChangesToBotBd,
+  getBotBdDepartmentCode,
+  isBdDepartmentId,
+} from '../integrations/bot-bd-sync.service';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -748,6 +755,19 @@ router.put(
       metadata: { status: body.status, departmentIds: targetDeptIds, reason: body.reason ?? null },
     });
 
+    if (!body.departmentId || (await isBdDepartmentId(body.departmentId))) {
+      emitLockChangeToBotBd({
+        lockType: 'WEEK',
+        departmentCode: getBotBdDepartmentCode(),
+        weekStart: week.startDate,
+        year: body.year,
+        weekNumber: body.weekNumber,
+        status: body.status,
+        reason: body.reason ?? null,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
     res.json({ success: true, data: { updatedDepartments: targetDeptIds.length, status: body.status } });
   })
 );
@@ -974,6 +994,19 @@ router.put(
             : `${employee.department.code}: ${actorLabel} đã xóa ca ${existing.shiftCode} của ${employee.fullName}`,
           message: `Ngày ${body.workDate} (Tuần ${String(week.weekNumber).padStart(2, '0')}) · ${existing.shiftCode} → Trống.`,
         });
+      }
+
+      if (employee.department.code === getBotBdDepartmentCode()) {
+        emitWorkScheduleChangesToBotBd([
+          {
+            employeeCode: employee.employeeCode,
+            fullName: employee.fullName,
+            workDate: body.workDate,
+            shiftCode: '',
+            deleted: true,
+            updatedAt: new Date().toISOString(),
+          },
+        ]);
       }
 
       return res.json({
@@ -1224,6 +1257,22 @@ router.put(
           message: `Ngày ${body.workDate} (Tuần ${String(week.weekNumber).padStart(2, '0')}) · ${oldLabel} → ${saved.shiftCode}${replaceSuffix}${noteSuffix}.`,
         });
       }
+    }
+
+    if (employee.department.code === getBotBdDepartmentCode()) {
+      emitWorkScheduleChangesToBotBd([
+        {
+          employeeCode: employee.employeeCode,
+          fullName: employee.fullName,
+          workDate: body.workDate,
+          shiftCode: saved.shiftCode,
+          cellNote: saved.cellNote,
+          hasLunch: saved.hasLunch,
+          hasDinner: saved.hasDinner,
+          isManualMealOverride: saved.isManualMealOverride,
+          updatedAt: saved.updatedAt.toISOString(),
+        },
+      ]);
     }
 
     res.json({
@@ -1581,6 +1630,11 @@ router.post(
         title: `${targetDept?.code ?? 'ALL'}: ${actorLabel} đã ${modeLabel} Tuần ${String(body.weekNumber).padStart(2, '0')} (${touchedEmpIds.size} NV)`,
         message: `Đã cập nhật ${rowsToCreate.length} ô lịch từ ${week.startDate} đến ${week.endDate}.`,
       });
+      emitBdScheduleRangeAfterMutation({
+        employeeIds: Array.from(touchedEmpIds),
+        startDate: week.startDate,
+        endDate: week.endDate,
+      });
     }
 
     res.json({ success: true, data: { affected: rowsToCreate.length } });
@@ -1817,6 +1871,13 @@ router.post(
         title: `${employee.department.code}: ${actorLabel} đã ${modeDesc} Tuần ${String(body.weekNumber).padStart(2, '0')} cho ${employee.fullName}`,
         message: `Đã cập nhật ${rowsToCreate.length} ngày từ ${week.startDate} đến ${week.endDate}.`,
       });
+      if (employee.department.code === getBotBdDepartmentCode()) {
+        emitBdScheduleRangeAfterMutation({
+          employeeIds: [employee.id],
+          startDate: week.startDate,
+          endDate: week.endDate,
+        });
+      }
     }
 
     res.json({ success: true, data: { affected: rowsToCreate.length } });
@@ -2218,6 +2279,12 @@ router.post(
         oldShiftCode: null,
         title: `${deptCodeLabel}: ${actorLabel} sửa hàng loạt ${updatedCount} ô → ${trimmedCode || 'Xóa ca'}`,
         message: `${sampleWeek ? `Tuần ${String(sampleWeek.weekNumber).padStart(2, '0')} · ` : ''}Đã cập nhật ${updatedCount} ô (${touchedEmpIds.size} NV)${skippedCount > 0 ? `, bỏ qua ${skippedCount} ô` : ''}.`,
+      });
+      emitBdScheduleRangeAfterMutation({
+        employeeIds: Array.from(touchedEmpIds),
+        startDate: formatYMD(minDate),
+        endDate: formatYMD(maxDate),
+        cleared: !trimmedCode,
       });
     }
 

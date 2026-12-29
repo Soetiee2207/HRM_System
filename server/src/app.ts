@@ -25,6 +25,7 @@ import { caddieRouter } from './modules/caddie/caddie.routes';
 import { timesheetsRouter } from './modules/timesheets/timesheets.routes';
 import { systemLogsRouter } from './modules/system-logs/system-logs.routes';
 import { zaloBotRouter, zaloCronRouter, zaloWebhookRouter } from './modules/zalo-bot/zalo-bot.routes';
+import { botBdSyncRouter } from './modules/integrations/bot-bd-sync.routes';
 import { realtimeRouter } from './modules/realtime/realtime.routes';
 import { realtimeAutoBumpMiddleware } from './modules/realtime/realtime.middleware';
 import { pushRouter } from './modules/push/push.routes';
@@ -91,6 +92,7 @@ export function createApp() {
   app.use('/api/v1/zalo-bot/cron', zaloCronRouter);
   app.use('/api/v1/zalo-bot', zaloBotRouter);
   app.use('/api/v1/integrations/zalo/webhook', zaloWebhookRouter);
+  app.use('/api/v1/integrations/bot-bd', botBdSyncRouter);
   app.use('/api/v1/realtime', realtimeRouter);
   app.use('/api/v1/push', pushRouter);
   app.use('/api/v1/calendar', calendarRouter);

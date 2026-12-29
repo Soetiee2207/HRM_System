@@ -1084,6 +1084,17 @@ router.patch(
       summary: `${body.isLocked ? 'Chốt khóa' : 'Mở khóa'} kỳ Tăng ca & Nghỉ bù T${pad2(body.month)}/${body.year}`,
     });
 
+    const { emitLockChangeToBotBd } = await import('../integrations/bot-bd-sync.service');
+    emitLockChangeToBotBd({
+      lockType: 'OVERTIME',
+      departmentCode: null,
+      year: body.year,
+      month: body.month,
+      isLocked: updated.isLocked,
+      note: updated.note,
+      updatedAt: updated.updatedAt.toISOString(),
+    });
+
     res.json({
       success: true,
       data: {

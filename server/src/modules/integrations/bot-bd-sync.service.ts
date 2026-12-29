@@ -1,0 +1,639 @@
+import crypto from 'node:crypto';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../config/db';
+import { env } from '../../config/env';
+import { formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
+import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
+import { evaluateManualTimesheetSymbol } from '../timesheets/timesheet.util';
+import { bumpRealtimeTopics } from '../realtime/realtime.service';
+import {
+  isIgnoredEmployeeCode,
+  lockEventPayloadSchema,
+  timesheetBatchPayloadSchema,
+  workScheduleBatchPayloadSchema,
+  type LockEventPayload,
+  type SyncEventEnvelope,
+  type TimesheetCellEventPayload,
+  type WorkScheduleCellEventPayload,
+} from './bot-bd-sync.types';
+
+const BACKOFF_MS = [2_000, 5_000, 15_000, 60_000, 180_000];
+const MAX_ATTEMPTS = 10;
+
+export function isBotBdSyncConfigured(): boolean {
+  return Boolean(env.BOT_BD_SYNC_BASE_URL?.trim() && env.HRM_SYNC_SECRET?.trim());
+}
+
+export function isBotBdSyncEnabled(): boolean {
+  return env.BOT_BD_SYNC_ENABLED === 'true' && isBotBdSyncConfigured();
+}
+
+export function getBotBdDepartmentCode(): string {
+  return env.BOT_BD_DEPARTMENT_CODE?.trim() || 'BP.Bảo dưỡng';
+}
+
+export const getBdDepartmentCode = getBotBdDepartmentCode;
+
+async function resolveBdDepartment() {
+  const code = getBotBdDepartmentCode();
+  const dept = await prisma.department.findFirst({
+    where: {
+      OR: [{ code }, { code: { equals: code, mode: 'insensitive' } }],
+    },
+    include: { shiftRules: true },
+  });
+  return dept;
+}
+
+export async function isBdDepartmentId(departmentId: string | null | undefined): Promise<boolean> {
+  if (!departmentId) return false;
+  const dept = await resolveBdDepartment();
+  return Boolean(dept && dept.id === departmentId);
+}
+
+export async function pushEventsToBotBd(events: SyncEventEnvelope[]): Promise<void> {
+  if (!isBotBdSyncEnabled() || events.length === 0) return;
+
+  const baseUrl = env.BOT_BD_SYNC_BASE_URL!.replace(/\/+$/, '');
+  const secret = env.HRM_SYNC_SECRET!;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+
+  try {
+    const resp = await fetch(`${baseUrl}/api/integrations/hrm/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sync-Secret': secret,
+        'X-Sync-Origin': 'HRM_SYSTEM',
+        'X-Sync-Event-Id': events[0]!.eventId,
+      },
+      body: JSON.stringify({ events }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Bot BD sync HTTP ${resp.status}: ${errText.slice(0, 300)}`);
+    }
+  } catch (err) {
+    // Persist failed outbound events in sync_outbox_events for later flush/reconcile
+    const msg = err instanceof Error ? err.message : String(err);
+    const nextRetryAt = new Date(Date.now() + BACKOFF_MS[0]!);
+    await Promise.allSettled(
+      events.map((ev) =>
+        prisma.syncOutboxEvent.upsert({
+          where: { eventId: ev.eventId },
+          update: {
+            status: 'FAILED',
+            attempts: { increment: 1 },
+            lastError: msg.slice(0, 1000),
+            nextRetryAt,
+          },
+          create: {
+            eventId: ev.eventId,
+            topic: ev.topic,
+            payloadJson: JSON.stringify(ev),
+            status: 'FAILED',
+            attempts: 1,
+            lastError: msg.slice(0, 1000),
+            nextRetryAt,
+          },
+        }),
+      ),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function emitLockChangeToBotBd(payload: LockEventPayload): void {
+  if (!isBotBdSyncEnabled()) return;
+  const nowIso = new Date().toISOString();
+  const envelope: SyncEventEnvelope = {
+    eventId: `hrm:${crypto.randomUUID()}`,
+    origin: 'HRM_SYSTEM',
+    topic: 'LOCKS',
+    occurredAt: nowIso,
+    payload,
+  };
+  void pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export function emitWorkScheduleChangesToBotBd(items: WorkScheduleCellEventPayload[]): void {
+  if (!isBotBdSyncEnabled()) return;
+  const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+  if (filtered.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const envelope: SyncEventEnvelope = {
+    eventId: `hrm:${crypto.randomUUID()}`,
+    origin: 'HRM_SYSTEM',
+    topic: 'WORK_SCHEDULE',
+    occurredAt: nowIso,
+    payload: { items: filtered },
+  };
+  void pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export function emitTimesheetChangesToBotBd(items: TimesheetCellEventPayload[]): void {
+  if (!isBotBdSyncEnabled()) return;
+  const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+  if (filtered.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const envelope: SyncEventEnvelope = {
+    eventId: `hrm:${crypto.randomUUID()}`,
+    origin: 'HRM_SYSTEM',
+    topic: 'TIMESHEET',
+    occurredAt: nowIso,
+    payload: { items: filtered },
+  };
+  void pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export function emitBdScheduleRangeAfterMutation(params: {
+  employeeIds: string[];
+  startDate: string;
+  endDate: string;
+  cleared?: boolean;
+}): void {
+  if (!isBotBdSyncEnabled() || params.employeeIds.length === 0) return;
+  void (async () => {
+    const bdDept = await resolveBdDepartment();
+    if (!bdDept) return;
+    const bdEmps = await prisma.employee.findMany({
+      where: { id: { in: params.employeeIds }, departmentId: bdDept.id },
+      select: { id: true, employeeCode: true, fullName: true },
+    });
+    if (bdEmps.length === 0) return;
+    const nowIso = new Date().toISOString();
+    if (params.cleared) {
+      const items: WorkScheduleCellEventPayload[] = [];
+      let cur = parseYMD(params.startDate);
+      const end = parseYMD(params.endDate);
+      while (cur.getTime() <= end.getTime()) {
+        const ymd = formatYMD(cur);
+        for (const e of bdEmps) {
+          items.push({ employeeCode: e.employeeCode, fullName: e.fullName, workDate: ymd, shiftCode: '', deleted: true, updatedAt: nowIso });
+        }
+        cur = new Date(cur.getTime() + 86_400_000);
+      }
+      emitWorkScheduleChangesToBotBd(items);
+      return;
+    }
+    const rows = await prisma.dailySchedule.findMany({
+      where: {
+        employeeId: { in: bdEmps.map((e) => e.id) },
+        workDate: { gte: parseYMD(params.startDate), lte: parseYMD(params.endDate) },
+      },
+      include: { employee: { select: { employeeCode: true, fullName: true } } },
+    });
+    if (rows.length > 0) {
+      emitWorkScheduleChangesToBotBd(
+        rows.map((r) => ({
+          employeeCode: r.employee.employeeCode,
+          fullName: r.employee.fullName,
+          workDate: formatYMD(r.workDate),
+          shiftCode: r.shiftCode,
+          cellNote: r.cellNote,
+          hasLunch: r.hasLunch,
+          hasDinner: r.hasDinner,
+          isManualMealOverride: r.isManualMealOverride,
+          updatedAt: r.updatedAt.toISOString(),
+        })),
+      );
+    }
+  })().catch(() => undefined);
+}
+
+export async function flushBotBdOutbox(limit = 50): Promise<{ sent: number; failed: number }> {
+  if (!isBotBdSyncEnabled()) return { sent: 0, failed: 0 };
+  const now = new Date();
+  const rows = await prisma.syncOutboxEvent.findMany({
+    where: {
+      status: { in: ['PENDING', 'FAILED'] },
+      OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
+    },
+    orderBy: { createdAt: 'asc' },
+    take: limit,
+  });
+  if (rows.length === 0) return { sent: 0, failed: 0 };
+
+  const baseUrl = env.BOT_BD_SYNC_BASE_URL!.replace(/\/+$/, '');
+  const secret = env.HRM_SYNC_SECRET!;
+  const events: SyncEventEnvelope[] = rows.map((r) => JSON.parse(r.payloadJson) as SyncEventEnvelope);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const resp = await fetch(`${baseUrl}/api/integrations/hrm/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sync-Secret': secret,
+        'X-Sync-Origin': 'HRM_SYSTEM',
+        'X-Sync-Event-Id': events[0]!.eventId,
+      },
+      body: JSON.stringify({ events }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
+    }
+    await prisma.syncOutboxEvent.updateMany({
+      where: { id: { in: rows.map((r) => r.id) } },
+      data: { status: 'SENT', processedAt: new Date(), nextRetryAt: null, lastError: null },
+    });
+    return { sent: rows.length, failed: 0 };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    for (const r of rows) {
+      const nextAttempts = r.attempts + 1;
+      const deadLetter = nextAttempts >= MAX_ATTEMPTS;
+      const delay = BACKOFF_MS[Math.min(nextAttempts - 1, BACKOFF_MS.length - 1)]!;
+      await prisma.syncOutboxEvent.update({
+        where: { id: r.id },
+        data: {
+          status: deadLetter ? 'DEAD_LETTER' : 'FAILED',
+          attempts: nextAttempts,
+          lastError: msg.slice(0, 1000),
+          nextRetryAt: deadLetter ? null : new Date(Date.now() + delay),
+        },
+      });
+    }
+    return { sent: 0, failed: rows.length };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
+  const bdDept = await resolveBdDepartment();
+  const results: Array<{ eventId: string; topic: string; status: string; appliedCount?: number; message?: string }> = [];
+  const touchedTopics = new Set<'schedules' | 'timesheets' | 'overtime'>();
+
+  for (const ev of events) {
+    // Idempotency check (no duplicates / no infinite sync loop)
+    try {
+      await prisma.syncInboxEvent.create({
+        data: {
+          eventId: ev.eventId,
+          origin: ev.origin,
+          topic: ev.topic,
+        },
+      });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === 'P2002') {
+        results.push({ eventId: ev.eventId, topic: ev.topic, status: 'DUPLICATE' });
+        continue;
+      }
+      throw err;
+    }
+
+    if (!bdDept) {
+      results.push({
+        eventId: ev.eventId,
+        topic: ev.topic,
+        status: 'ERROR',
+        message: `Không tìm thấy bộ phận "${getBotBdDepartmentCode()}" trên HRM_System.`,
+      });
+      continue;
+    }
+
+    try {
+      if (ev.topic === 'LOCKS') {
+        const p = lockEventPayloadSchema.parse(ev.payload);
+        if (p.lockType === 'WEEK') {
+          const yearGuess = Number(p.weekStart.slice(0, 4)) || 2027;
+          const week = getWeekByDate(p.weekStart, yearGuess) ?? getWeekByDate(p.weekStart, yearGuess + 1);
+          if (!week) throw new Error(`Không tìm thấy tuần HRM cho ngày ${p.weekStart}`);
+          if (p.status === 'AUTO') {
+            await prisma.weekDepartmentLock.deleteMany({
+              where: { year: week.year, weekNumber: week.weekNumber, departmentId: bdDept.id },
+            });
+          } else {
+            await prisma.weekDepartmentLock.upsert({
+              where: {
+                uq_year_week_dept_lock: {
+                  year: week.year,
+                  weekNumber: week.weekNumber,
+                  departmentId: bdDept.id,
+                },
+              },
+              update: { status: p.status, reason: p.reason ?? null },
+              create: {
+                year: week.year,
+                weekNumber: week.weekNumber,
+                departmentId: bdDept.id,
+                status: p.status,
+                reason: p.reason ?? null,
+              },
+            });
+          }
+          touchedTopics.add('schedules');
+        } else if (p.lockType === 'TIMESHEET') {
+          await prisma.timesheetPeriodLock.upsert({
+            where: { uq_timesheet_period_lock: { year: p.year, month: p.month } },
+            update: { isLocked: p.isLocked, note: p.note ?? null },
+            create: { year: p.year, month: p.month, isLocked: p.isLocked, note: p.note ?? null },
+          });
+          touchedTopics.add('timesheets');
+        } else {
+          await prisma.overtimePeriodLock.upsert({
+            where: { uq_overtime_period_lock: { year: p.year, month: p.month } },
+            update: { isLocked: p.isLocked, note: p.note ?? null },
+            create: { year: p.year, month: p.month, isLocked: p.isLocked, note: p.note ?? null },
+          });
+          touchedTopics.add('overtime');
+        }
+        results.push({ eventId: ev.eventId, topic: ev.topic, status: 'APPLIED', appliedCount: 1 });
+      } else if (ev.topic === 'WORK_SCHEDULE') {
+        const { items } = workScheduleBatchPayloadSchema.parse(ev.payload);
+        const deptRules: ShiftRuleInput[] = bdDept.shiftRules.map((r) => ({
+          shiftCode: r.shiftCode,
+          category: r.category,
+          countsAsWork: r.countsAsWork,
+          workDaysWeight: Number(r.workDaysWeight),
+          countsAsLunch: r.countsAsLunch,
+          countsAsDinner: r.countsAsDinner,
+          description: r.description,
+        }));
+        let applied = 0;
+        let lockedSkipped = 0;
+        for (const item of items) {
+          if (isIgnoredEmployeeCode(item.employeeCode)) continue;
+          const emp = await prisma.employee.findFirst({
+            where: {
+              departmentId: bdDept.id,
+              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
+            },
+          });
+          if (!emp) continue;
+
+          const yearGuess = Number(item.workDate.slice(0, 4)) || 2027;
+          const week = getWeekByDate(item.workDate, yearGuess) ?? getWeekByDate(item.workDate, yearGuess + 1);
+          if (week) {
+            const lockRec = await prisma.weekDepartmentLock.findUnique({
+              where: {
+                uq_year_week_dept_lock: {
+                  year: week.year,
+                  weekNumber: week.weekNumber,
+                  departmentId: bdDept.id,
+                },
+              },
+            });
+            if (lockRec?.status === 'LOCKED') {
+              lockedSkipped += 1;
+              continue;
+            }
+          }
+
+          const workDateObj = parseYMD(item.workDate);
+          if (item.deleted || !item.shiftCode.trim()) {
+            await prisma.dailySchedule.deleteMany({
+              where: { employeeId: emp.id, workDate: workDateObj },
+            });
+          } else {
+            const evShift = evaluateShift({
+              departmentCode: bdDept.code,
+              rawShiftCode: item.shiftCode,
+              departmentRules: deptRules,
+              includeInLunch: emp.includeInLunch,
+              includeInDinner: emp.includeInDinner,
+              manualMealOverride:
+                item.isManualMealOverride &&
+                typeof item.hasLunch === 'boolean' &&
+                typeof item.hasDinner === 'boolean'
+                  ? { hasLunch: item.hasLunch, hasDinner: item.hasDinner }
+                  : null,
+            });
+            await prisma.dailySchedule.upsert({
+              where: { uq_employee_work_date: { employeeId: emp.id, workDate: workDateObj } },
+              update: {
+                shiftCode: evShift.normalizedCode,
+                isWorking: evShift.isWorking,
+                workUnits: new Prisma.Decimal(evShift.workUnits),
+                hasLunch: evShift.hasLunch,
+                hasDinner: evShift.hasDinner,
+                isManualMealOverride: Boolean(item.isManualMealOverride),
+                cellNote: item.cellNote ?? null,
+              },
+              create: {
+                employeeId: emp.id,
+                workDate: workDateObj,
+                shiftCode: evShift.normalizedCode,
+                isWorking: evShift.isWorking,
+                workUnits: new Prisma.Decimal(evShift.workUnits),
+                hasLunch: evShift.hasLunch,
+                hasDinner: evShift.hasDinner,
+                isManualMealOverride: Boolean(item.isManualMealOverride),
+                cellNote: item.cellNote ?? null,
+              },
+            });
+          }
+          applied += 1;
+        }
+        if (applied > 0) touchedTopics.add('schedules');
+        results.push({
+          eventId: ev.eventId,
+          topic: ev.topic,
+          status: lockedSkipped > 0 && applied === 0 ? 'LOCKED' : 'APPLIED',
+          appliedCount: applied,
+          ...(lockedSkipped > 0 ? { message: `Bỏ qua ${lockedSkipped} ô thuộc tuần đã khóa.` } : {}),
+        });
+      } else if (ev.topic === 'TIMESHEET') {
+        const { items } = timesheetBatchPayloadSchema.parse(ev.payload);
+        let applied = 0;
+        let lockedSkipped = 0;
+        for (const item of items) {
+          if (isIgnoredEmployeeCode(item.employeeCode)) continue;
+          const emp = await prisma.employee.findFirst({
+            where: {
+              departmentId: bdDept.id,
+              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
+            },
+          });
+          if (!emp) continue;
+          const y = Number(item.workDate.slice(0, 4));
+          const m = Number(item.workDate.slice(5, 7));
+          const d = Number(item.workDate.slice(8, 10));
+          const periodYear = d <= 20 ? y : m === 12 ? y + 1 : y;
+          const periodMonth = d <= 20 ? m : m === 12 ? 1 : m + 1;
+
+          const lock = await prisma.timesheetPeriodLock.findUnique({
+            where: { uq_timesheet_period_lock: { year: periodYear, month: periodMonth } },
+          });
+          if (lock?.isLocked) {
+            lockedSkipped += 1;
+            continue;
+          }
+
+          const workDateObj = parseYMD(item.workDate);
+          if (item.deleted || !item.symbol?.trim()) {
+            await prisma.timesheetEntry.deleteMany({
+              where: { employeeId: emp.id, workDate: workDateObj },
+            });
+          } else {
+            const computed = evaluateManualTimesheetSymbol(item.symbol, item.sourceCode);
+            await prisma.timesheetEntry.upsert({
+              where: { uq_timesheet_emp_date: { employeeId: emp.id, workDate: workDateObj } },
+              update: {
+                periodYear,
+                periodMonth,
+                symbol: computed.symbol,
+                sourceCode: computed.sourceCode,
+                workValue: new Prisma.Decimal(computed.workValue),
+                leaveValue: new Prisma.Decimal(computed.leaveValue),
+                holidayValue: new Prisma.Decimal(computed.holidayValue),
+                isManualOverride: true,
+                note: item.note ?? null,
+              },
+              create: {
+                employeeId: emp.id,
+                workDate: workDateObj,
+                periodYear,
+                periodMonth,
+                symbol: computed.symbol,
+                sourceCode: computed.sourceCode,
+                workValue: new Prisma.Decimal(computed.workValue),
+                leaveValue: new Prisma.Decimal(computed.leaveValue),
+                holidayValue: new Prisma.Decimal(computed.holidayValue),
+                isManualOverride: true,
+                note: item.note ?? null,
+              },
+            });
+          }
+          applied += 1;
+        }
+        if (applied > 0) touchedTopics.add('timesheets');
+        results.push({
+          eventId: ev.eventId,
+          topic: ev.topic,
+          status: lockedSkipped > 0 && applied === 0 ? 'LOCKED' : 'APPLIED',
+          appliedCount: applied,
+          ...(lockedSkipped > 0 ? { message: `Bỏ qua ${lockedSkipped} ô thuộc kỳ công đã khóa.` } : {}),
+        });
+      } else {
+        results.push({
+          eventId: ev.eventId,
+          topic: ev.topic,
+          status: 'SKIPPED',
+          message: `Topic ${ev.topic} will be handled in Phase 3/4.`,
+        });
+      }
+    } catch (err) {
+      results.push({
+        eventId: ev.eventId,
+        topic: ev.topic,
+        status: 'ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (touchedTopics.size > 0) {
+    void bumpRealtimeTopics(Array.from(touchedTopics), { summary: 'BOT_BAODUONG_SYNC' }).catch(
+      () => undefined,
+    );
+  }
+  return results;
+}
+
+export async function getBdSnapshot(from: string, to: string) {
+  const bdDept = await resolveBdDepartment();
+  if (!bdDept) {
+    throw new Error(`Không tìm thấy bộ phận "${getBotBdDepartmentCode()}" trên HRM_System.`);
+  }
+  const fromObj = parseYMD(from);
+  const toObj = parseYMD(to);
+
+  const [weekLocksRaw, tsLocksRaw, otLocksRaw, schedulesRaw, timesheetsRaw] = await Promise.all([
+    prisma.weekDepartmentLock.findMany({ where: { departmentId: bdDept.id } }),
+    prisma.timesheetPeriodLock.findMany(),
+    prisma.overtimePeriodLock.findMany(),
+    prisma.dailySchedule.findMany({
+      where: {
+        employee: { departmentId: bdDept.id },
+        workDate: { gte: fromObj, lte: toObj },
+      },
+      include: { employee: { select: { employeeCode: true, fullName: true } } },
+    }),
+    prisma.timesheetEntry.findMany({
+      where: {
+        employee: { departmentId: bdDept.id },
+        workDate: { gte: fromObj, lte: toObj },
+        isManualOverride: true,
+      },
+      include: { employee: { select: { employeeCode: true, fullName: true } } },
+    }),
+  ]);
+
+  const weekLocks = weekLocksRaw
+    .map((l) => {
+      const w = getWeekByDate(`${l.year}-01-01`, l.year);
+      void w;
+      const start = getWeekStartByNumber(l.year, l.weekNumber);
+      if (!start) return null;
+      return {
+        weekStart: start,
+        year: l.year,
+        weekNumber: l.weekNumber,
+        status: l.status,
+        reason: l.reason,
+        updatedAt: l.updatedAt.toISOString(),
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  return {
+    departmentCode: bdDept.code,
+    from,
+    to,
+    weekLocks,
+    timesheetLocks: tsLocksRaw.map((l) => ({
+      year: l.year,
+      month: l.month,
+      isLocked: l.isLocked,
+      note: l.note,
+      updatedAt: l.updatedAt.toISOString(),
+    })),
+    overtimeLocks: otLocksRaw.map((l) => ({
+      year: l.year,
+      month: l.month,
+      isLocked: l.isLocked,
+      note: l.note,
+      updatedAt: l.updatedAt.toISOString(),
+    })),
+    schedules: schedulesRaw
+      .filter((s) => !isIgnoredEmployeeCode(s.employee.employeeCode))
+      .map((s) => ({
+        employeeCode: s.employee.employeeCode,
+        fullName: s.employee.fullName,
+        workDate: formatYMD(s.workDate),
+        shiftCode: s.shiftCode,
+        cellNote: s.cellNote,
+        hasLunch: s.hasLunch,
+        hasDinner: s.hasDinner,
+        isManualMealOverride: s.isManualMealOverride,
+        updatedAt: s.updatedAt.toISOString(),
+      })),
+    timesheets: timesheetsRaw
+      .filter((t) => !isIgnoredEmployeeCode(t.employee.employeeCode))
+      .map((t) => ({
+        employeeCode: t.employee.employeeCode,
+        fullName: t.employee.fullName,
+        workDate: formatYMD(t.workDate),
+        symbol: t.symbol,
+        sourceCode: t.sourceCode,
+        note: t.note,
+        isManualOverride: t.isManualOverride,
+        updatedAt: t.updatedAt.toISOString(),
+      })),
+  };
+}
+
+function getWeekStartByNumber(year: number, weekNumber: number): string | null {
+  const jan1 = new Date(Date.UTC(year, 0, 1));
+  const jan1MonIdx = (jan1.getUTCDay() + 6) % 7;
+  const firstMonday = new Date(jan1.getTime() - jan1MonIdx * 86_400_000);
+  const target = new Date(firstMonday.getTime() + (weekNumber - 1) * 7 * 86_400_000);
+  return formatYMD(target);
+}
