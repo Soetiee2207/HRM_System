@@ -1,7 +1,11 @@
 import { prisma } from '../../config/db';
 import { ZaloBotClient, splitZaloMessageChunks } from './zalo.client';
 import { decryptZaloSecret } from './zalo.crypto';
-import { extractIncomingEvent, processZaloIncomingMessage } from './zalo.processor';
+import {
+  classifyZaloCommandError,
+  extractIncomingEvent,
+  processZaloIncomingMessage,
+} from './zalo.processor';
 
 let pollingActive = false;
 let stopRequested = false;
@@ -37,17 +41,47 @@ export async function startZaloPollingIfConfigured() {
       const extracted = extractIncomingEvent(event);
       if (!extracted) continue;
 
-      const result = await processZaloIncomingMessage({
-        botId: config.id,
-        botDisplayName: config.botDisplayName,
-        approvalMode: config.approvalMode,
-        replyMode: config.replyMode,
-        digestHour: config.digestHour,
-        autoRegisterGroups: config.autoRegisterGroups,
-        replyTemplates: (config.replyTemplates as Record<string, unknown> | null) ?? null,
-        commandAliases: (config.commandAliases as Record<string, unknown> | null) ?? null,
-        ...extracted,
-      });
+      let result: Awaited<ReturnType<typeof processZaloIncomingMessage>>;
+      try {
+        result = await processZaloIncomingMessage({
+          botId: config.id,
+          botDisplayName: config.botDisplayName,
+          approvalMode: config.approvalMode,
+          replyMode: config.replyMode,
+          digestHour: config.digestHour,
+          autoRegisterGroups: config.autoRegisterGroups,
+          replyTemplates: (config.replyTemplates as Record<string, unknown> | null) ?? null,
+          commandAliases: (config.commandAliases as Record<string, unknown> | null) ?? null,
+          ...extracted,
+        });
+      } catch (err) {
+        const classified = classifyZaloCommandError(err);
+        console.error('[ZaloPolling] Lỗi xử lý tin nhắn:', {
+          messageId: extracted.messageId,
+          chatId: extracted.chatId,
+          rawText: extracted.rawText,
+          error: classified.logDetail,
+        });
+        await prisma.zaloInboxEvent
+          .upsert({
+            where: { messageId: extracted.messageId },
+            update: {},
+            create: {
+              botId: config.id,
+              messageId: extracted.messageId,
+              chatId: extracted.chatId,
+              zaloUserId: extracted.zaloUserId,
+              zaloDisplayName: extracted.zaloDisplayName,
+              rawText: extracted.rawText,
+              parsedCommand: null,
+              outcome: 'ERROR',
+              replyText: `[Chi tiết lỗi hệ thống - chỉ hiển thị trong Log Bot]\n${classified.logDetail}`,
+              replySent: false,
+            },
+          })
+          .catch(() => null);
+        continue;
+      }
 
       if (result.shouldSendReply && result.replyText) {
         const chunks = splitZaloMessageChunks(result.replyText);

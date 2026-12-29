@@ -1,4 +1,5 @@
 import { prisma } from '../../config/db';
+import { AppError } from '../../utils/errors';
 import { normalizeCaddieNumber } from '../../utils/caddieImport.util';
 import {
   calculateEmployeeLeaveLedger,
@@ -83,6 +84,50 @@ export interface ProcessZaloMessageResult {
 
 const NON_CADDIE_REJECTION_TEXT =
   '⛔ Bot Zalo này chỉ ghi nhận lịch nghỉ cho nhân sự Caddie (có số Caddie).\nCác bộ phận khác và Quản lý vui lòng thao tác trực tiếp trên Lịch chia ca tuần của hệ thống HRM.';
+
+export const GENERIC_ZALO_ERROR_MESSAGE =
+  'Phòng Hành chính - Nhân sự (HCNS) hiện chưa thể xử lý yêu cầu của bạn. Vui lòng thử lại sau hoặc báo trực tiếp Phòng HCNS.';
+
+export const GENERIC_ZALO_PARTIAL_WARNING =
+  '⚠ Một số ngày chưa thể ghi nhận do lỗi hệ thống, vui lòng thử lại sau hoặc báo trực tiếp Phòng HCNS.';
+
+export interface ClassifiedZaloError {
+  isBusinessError: boolean;
+  userMessage: string;
+  logDetail: string;
+}
+
+export function classifyZaloCommandError(err: unknown): ClassifiedZaloError {
+  if (err instanceof AppError) {
+    return {
+      isBusinessError: true,
+      userMessage: err.message,
+      logDetail: `[${err.code}] ${err.message}`,
+    };
+  }
+
+  let detail = 'Unknown error';
+  if (err instanceof Error) {
+    const rawCode = (err as { code?: unknown }).code;
+    const code = typeof rawCode === 'string' ? `[${rawCode}] ` : '';
+    detail = `${err.name}: ${code}${err.message}`;
+  } else if (typeof err === 'string') {
+    detail = err;
+  } else {
+    try {
+      detail = JSON.stringify(err);
+    } catch {
+      detail = String(err);
+    }
+  }
+
+  const normalizedDetail = detail.replace(/\s+/g, ' ').trim().slice(0, 1000);
+  return {
+    isBusinessError: false,
+    userMessage: GENERIC_ZALO_ERROR_MESSAGE,
+    logDetail: normalizedDetail || 'Unknown error',
+  };
+}
 
 async function getSystemFallbackUserId(): Promise<string | null> {
   const admin = await prisma.user.findFirst({
@@ -354,6 +399,7 @@ export async function processZaloIncomingMessage(
   const immediateReplies: string[] = [];
   const queuedDigestLines: string[] = [];
   const pendingNotifications: CreateHrNotificationInput[] = [];
+  const technicalErrors: string[] = [];
   let finalOutcome: ProcessZaloMessageResult['outcome'] = 'IGNORED';
   const parsedCommandNames = commands
     .filter((c): c is Exclude<typeof c, { kind: 'NOT_A_COMMAND' }> => c.kind !== 'NOT_A_COMMAND')
@@ -362,7 +408,13 @@ export async function processZaloIncomingMessage(
 
   for (const cmd of commands) {
     try {
-      const res = await handleSingleCommand(cmd, params, todayYMD, pendingNotifications);
+      const res = await handleSingleCommand(
+        cmd,
+        params,
+        todayYMD,
+        pendingNotifications,
+        technicalErrors
+      );
       if (res.outcome !== 'IGNORED') finalOutcome = res.outcome;
 
       const isConfirmableAction =
@@ -377,8 +429,22 @@ export async function processZaloIncomingMessage(
       }
     } catch (err) {
       finalOutcome = 'ERROR';
-      const msg = err instanceof Error ? err.message : 'Lỗi xử lý lệnh.';
-      immediateReplies.push(`❌ ${msg}`);
+      const classified = classifyZaloCommandError(err);
+      if (classified.isBusinessError) {
+        immediateReplies.push(`❌ ${classified.userMessage}`);
+      } else {
+        technicalErrors.push(classified.logDetail);
+        console.error('[ZaloBot][Command]', {
+          messageId: params.messageId,
+          chatId: params.chatId,
+          rawText,
+          error: classified.logDetail,
+        });
+        const genericLine = `❌ ${GENERIC_ZALO_ERROR_MESSAGE}`;
+        if (!immediateReplies.includes(genericLine)) {
+          immediateReplies.push(genericLine);
+        }
+      }
     }
   }
 
@@ -403,10 +469,19 @@ export async function processZaloIncomingMessage(
 
   const immediateReplyText = groupedImmediate.length > 0 ? groupedImmediate.join('\n\n') : null;
   const hasQueuedDigest = queuedDigestLines.length > 0;
-  const storedReplyText =
+  const baseStoredReplyText =
     immediateReplyText && hasQueuedDigest
       ? `${immediateReplyText}\n\n[Chờ gửi tổng hợp ${String(digestHour).padStart(2, '0')}:00]\n${queuedDigestLines.join('\n')}`
       : immediateReplyText ?? (hasQueuedDigest ? queuedDigestLines.join('\n') : null);
+  const techLogBlock =
+    technicalErrors.length > 0
+      ? `[Chi tiết lỗi hệ thống - chỉ hiển thị trong Log Bot]\n${technicalErrors.join('\n')}`
+      : null;
+  const storedReplyText = techLogBlock
+    ? baseStoredReplyText
+      ? `${baseStoredReplyText}\n\n${techLogBlock}`
+      : techLogBlock
+    : baseStoredReplyText;
 
   if (!params.dryRun) {
     // Persist inbox log immediately so Vercel timeouts never lose the audit record
@@ -463,7 +538,7 @@ export async function processZaloIncomingMessage(
   return {
     outcome: finalOutcome,
     parsedCommand: parsedCommandNames,
-    replyText: immediateReplyText ?? (params.dryRun && hasQueuedDigest ? storedReplyText : null),
+    replyText: immediateReplyText ?? (params.dryRun && hasQueuedDigest ? baseStoredReplyText : null),
     shouldSendReply: Boolean(immediateReplyText),
     digestLines: queuedDigestLines,
     digestQueued: hasQueuedDigest,
@@ -474,7 +549,8 @@ async function handleSingleCommand(
   cmd: ParsedCaddieCommand,
   params: ProcessZaloMessageParams,
   todayYMD: string,
-  pendingNotifications: CreateHrNotificationInput[]
+  pendingNotifications: CreateHrNotificationInput[],
+  technicalErrors: string[]
 ): Promise<{
   outcome: ProcessZaloMessageResult['outcome'];
   reply: string | null;
@@ -562,7 +638,8 @@ async function handleSingleCommand(
 
     const processedDates: string[] = [];
     const refCodes: string[] = [];
-    const errors: string[] = [];
+    const userErrors: string[] = [];
+    let hasSystemError = false;
 
     for (const ymd of cmd.dates) {
       const year = Number(ymd.slice(0, 4));
@@ -662,14 +739,36 @@ async function handleSingleCommand(
         }
         processedDates.push(formatDMY(ymd));
       } catch (err) {
-        errors.push(`${formatDMY(ymd)}: ${err instanceof Error ? err.message : 'Lỗi'}`);
+        const classified = classifyZaloCommandError(err);
+        if (classified.isBusinessError) {
+          userErrors.push(`${formatDMY(ymd)}: ${classified.userMessage}`);
+        } else {
+          hasSystemError = true;
+          technicalErrors.push(`${formatDMY(ymd)}: ${classified.logDetail}`);
+          console.error('[ZaloBot][LEAVE]', {
+            messageId: params.messageId,
+            caddieNumber: emp.caddieNumber,
+            date: ymd,
+            shiftCode: cmd.shiftCode,
+            error: classified.logDetail,
+          });
+        }
       }
     }
 
     if (processedDates.length === 0) {
+      if (userErrors.length > 0) {
+        const extra = hasSystemError
+          ? '\nMột số ngày khác hiện chưa thể xử lý do lỗi hệ thống, vui lòng thử lại sau.'
+          : '';
+        return {
+          outcome: 'ERROR',
+          reply: `❌ Phòng Hành chính - Nhân sự (HCNS) chưa thể ghi nhận yêu cầu:\n${userErrors.join('\n')}${extra}`,
+        };
+      }
       return {
         outcome: 'ERROR',
-        reply: `❌ Phòng Hành chính - Nhân sự (HCNS) chưa thể ghi nhận yêu cầu:\n${errors.join('\n')}`,
+        reply: `❌ ${GENERIC_ZALO_ERROR_MESSAGE}`,
       };
     }
 
@@ -693,6 +792,14 @@ async function handleSingleCommand(
     const daysCount = `${String(totalDays).replace('.', ',')} ngày`;
     const firstDateDM = processedDates[0].slice(0, 5);
 
+    const warningParts: string[] = [];
+    if (userErrors.length > 0) {
+      warningParts.push(`⚠ Bỏ qua ngày lỗi: ${userErrors.join('; ')}`);
+    }
+    if (hasSystemError) {
+      warningParts.push(GENERIC_ZALO_PARTIAL_WARNING);
+    }
+
     const reply = renderReplyTemplate(templates[templateKey], {
       status,
       caddieNumber: emp.caddieNumber ?? '',
@@ -711,7 +818,7 @@ async function handleSingleCommand(
       zaloDisplayName: senderName,
       recordedAt,
       balanceLine,
-      warningLine: errors.length > 0 ? `⚠ Bỏ qua ngày lỗi: ${errors.join('; ')}` : '',
+      warningLine: warningParts.join('\n'),
       simSuffix,
     });
 

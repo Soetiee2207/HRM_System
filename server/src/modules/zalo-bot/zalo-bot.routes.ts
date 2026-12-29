@@ -9,7 +9,11 @@ import { Errors } from '../../utils/errors';
 import { ZaloBotClient, splitZaloMessageChunks, type ZaloWebhookEvent } from './zalo.client';
 import { decryptZaloSecret, encryptZaloSecret, maskZaloSecret } from './zalo.crypto';
 import { restartZaloPolling } from './zalo.polling';
-import { extractIncomingEvent, processZaloIncomingMessage } from './zalo.processor';
+import {
+  classifyZaloCommandError,
+  extractIncomingEvent,
+  processZaloIncomingMessage,
+} from './zalo.processor';
 import { getPendingDigestSummary, sendDailyZaloDigest } from './zalo.digest';
 import {
   buildDynamicCommandGuide,
@@ -116,17 +120,35 @@ zaloWebhookRouter.post(
       return res.json({ ok: true, ignored: true });
     }
 
-    const result = await processZaloIncomingMessage({
-      botId: config.id,
-      botDisplayName: config.botDisplayName,
-      approvalMode: config.approvalMode,
-      replyMode: config.replyMode,
-      digestHour: config.digestHour,
-      autoRegisterGroups: config.autoRegisterGroups,
-      replyTemplates: (config.replyTemplates as Record<string, unknown> | null) ?? null,
-      commandAliases: (config.commandAliases as Record<string, unknown> | null) ?? null,
-      ...extracted,
-    });
+    let result: Awaited<ReturnType<typeof processZaloIncomingMessage>>;
+    try {
+      result = await processZaloIncomingMessage({
+        botId: config.id,
+        botDisplayName: config.botDisplayName,
+        approvalMode: config.approvalMode,
+        replyMode: config.replyMode,
+        digestHour: config.digestHour,
+        autoRegisterGroups: config.autoRegisterGroups,
+        replyTemplates: (config.replyTemplates as Record<string, unknown> | null) ?? null,
+        commandAliases: (config.commandAliases as Record<string, unknown> | null) ?? null,
+        ...extracted,
+      });
+    } catch (err) {
+      const classified = classifyZaloCommandError(err);
+      console.error('[ZaloWebhook] Lỗi xử lý tin nhắn:', {
+        messageId: extracted.messageId,
+        chatId: extracted.chatId,
+        rawText: extracted.rawText,
+        error: classified.logDetail,
+      });
+      await logDiagnosticEvent({
+        botId: config.id,
+        event,
+        outcome: 'ERROR',
+        note: `[Chi tiết lỗi hệ thống - chỉ hiển thị trong Log Bot]\n${classified.logDetail}`,
+      });
+      return res.json({ ok: true, outcome: 'ERROR' });
+    }
 
     if (result.shouldSendReply && result.replyText && config.botTokenEnc) {
       try {
