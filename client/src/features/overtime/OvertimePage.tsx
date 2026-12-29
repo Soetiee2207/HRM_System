@@ -65,7 +65,7 @@ function calcDurationPreview(
 
 function fmtHours(v: number): string {
   if (!v) return '0';
-  return Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, '');
+  return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
 }
 
 function CarryOverInlineCell({

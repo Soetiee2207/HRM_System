@@ -331,7 +331,7 @@ export function ReportsPage() {
                           {emp.dinners}
                         </td>
                         <td className="bg-violet-50/30 px-2 py-1.5 text-center font-medium text-violet-800 tabular-nums">
-                          {emp.overtimeHours > 0 ? emp.overtimeHours.toFixed(1) : '—'}
+                          {emp.overtimeHours > 0 ? Math.round(emp.overtimeHours * 100) / 100 : '—'}
                         </td>
                       </tr>
                     ))}
@@ -376,7 +376,7 @@ export function ReportsPage() {
                         {dept.totals.dinners}
                       </td>
                       <td className="bg-violet-50 px-2 py-1.5 text-center text-violet-900 tabular-nums">
-                        {dept.totals.overtimeHours.toFixed(1)}
+                        {Math.round(dept.totals.overtimeHours * 100) / 100}
                       </td>
                     </tr>
                   </>

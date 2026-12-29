@@ -658,7 +658,7 @@ router.post(
           'Khi chọn Nghỉ bù giờ (NBG), vui lòng chọn số giờ nghỉ bù và buổi nghỉ bù (Sáng / Chiều / Cả ngày).'
         );
       }
-      compOffHoursVal = Math.round(body.compOffHours * 10) / 10;
+      compOffHoursVal = Math.round(body.compOffHours * 100) / 100;
       compOffSessionVal = body.compOffSession;
     }
 

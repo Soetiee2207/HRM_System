@@ -213,7 +213,7 @@ model Employee {
   status             EmployeeStatus @default(ACTIVE)
   includeInLunch     Boolean        @default(true) @map("include_in_lunch")
   includeInDinner    Boolean        @default(true) @map("include_in_dinner")
-  compOffBalance     Decimal        @default(0) @map("comp_off_balance") @db.Decimal(6, 1)
+  compOffBalance     Decimal        @default(0) @map("comp_off_balance") @db.Decimal(6, 2)
   annualLeaveBalance Decimal        @default(0) @map("annual_leave_balance") @db.Decimal(5, 1)
   sortOrder          Int            @default(0) @map("sort_order")
   notes              String?        @db.Text
@@ -332,7 +332,7 @@ model LeaveRequest {
   weekNumber         Int                @map("week_number")
   requestedShiftCode String             @map("requested_shift_code") @db.VarChar(40)
   previousShiftCode  String?            @map("previous_shift_code") @db.VarChar(40)
-  compOffHours       Decimal?           @map("comp_off_hours") @db.Decimal(4, 1)
+  compOffHours       Decimal?           @map("comp_off_hours") @db.Decimal(4, 2)
   compOffSession     String?            @map("comp_off_session") @db.VarChar(20)
   reason             String             @db.Text
   status             LeaveRequestStatus @default(PENDING_DEPT_MANAGER)
