@@ -1,5 +1,144 @@
 import type { LeaveLedgerRow } from '@/types';
 
+export type LeaveLedgerDateScope = 'UP_TO_CURRENT_WEEK' | 'SINGLE_WEEK' | 'FULL_MONTH';
+
+export interface DayColumnMeta {
+  day: number;
+  ymd: string;
+  dayOfWeek: number; // 1 = Mon .. 7 = Sun
+  weekdayLabel: string; // 'T2'..'CN'
+  isSunday: boolean;
+}
+
+export interface MonthWeekBucket {
+  index: number;
+  label: string;
+  shortLabel: string;
+  days: number[];
+  startYMD: string;
+  endYMD: string;
+  isCurrentWeek: boolean;
+  isFutureWeek: boolean;
+}
+
+const WEEKDAY_SHORT_LABELS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function addDaysYMD(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+export function getClientCurrentWeekEndYMD(todayYMD?: string): string {
+  if (!todayYMD || !/^\d{4}-\d{2}-\d{2}$/.test(todayYMD)) return '';
+  const [y, m, d] = todayYMD.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const jsDay = dt.getUTCDay(); // 0=Sun..6=Sat
+  const daysUntilSunday = jsDay === 0 ? 0 : 7 - jsDay;
+  dt.setUTCDate(dt.getUTCDate() + daysUntilSunday);
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+export function getDayMeta(year: number, month: number, day: number): DayColumnMeta {
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  const jsDay = dt.getUTCDay(); // 0=Sun..6=Sat
+  const dayOfWeek = jsDay === 0 ? 7 : jsDay;
+  return {
+    day,
+    ymd: `${year}-${pad2(month)}-${pad2(day)}`,
+    dayOfWeek,
+    weekdayLabel: WEEKDAY_SHORT_LABELS[dayOfWeek - 1],
+    isSunday: dayOfWeek === 7,
+  };
+}
+
+export function buildMonthWeeks(
+  year: number,
+  month: number,
+  daysInMonth: number,
+  currentWeekEndYMD?: string
+): MonthWeekBucket[] {
+  const buckets: MonthWeekBucket[] = [];
+  const currentWeekStartYMD =
+    currentWeekEndYMD && /^\d{4}-\d{2}-\d{2}$/.test(currentWeekEndYMD)
+      ? addDaysYMD(currentWeekEndYMD, -6)
+      : '';
+
+  let currentDays: number[] = [];
+  let startYMD = '';
+
+  const flush = (endYMD: string) => {
+    if (currentDays.length === 0) return;
+    const index = buckets.length;
+    const first = pad2(currentDays[0]);
+    const last = pad2(currentDays[currentDays.length - 1]);
+    const mStr = pad2(month);
+    const range = currentDays.length === 1 ? `${first}/${mStr}` : `${first}–${last}/${mStr}`;
+    const isCurrentWeek = Boolean(
+      currentWeekEndYMD && startYMD <= currentWeekEndYMD && endYMD >= currentWeekStartYMD
+    );
+    const isFutureWeek = Boolean(currentWeekEndYMD && startYMD > currentWeekEndYMD);
+    buckets.push({
+      index,
+      label: `Tuần ${index + 1} (${range})`,
+      shortLabel: `T${index + 1} (${range})`,
+      days: currentDays,
+      startYMD,
+      endYMD,
+      isCurrentWeek,
+      isFutureWeek,
+    });
+    currentDays = [];
+    startYMD = '';
+  };
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const meta = getDayMeta(year, month, d);
+    if (currentDays.length === 0) startYMD = meta.ymd;
+    currentDays.push(d);
+    if (meta.isSunday || d === daysInMonth) {
+      flush(meta.ymd);
+    }
+  }
+
+  return buckets;
+}
+
+export function getDefaultWeekIndexForMonth(weeks: MonthWeekBucket[]): number {
+  const found = weeks.find((w) => w.isCurrentWeek);
+  return found ? found.index : 0;
+}
+
+export function getVisibleDaysForScope(params: {
+  year: number;
+  month: number;
+  daysInMonth: number;
+  scope: LeaveLedgerDateScope;
+  selectedWeekIndex: number;
+  currentWeekEndYMD?: string;
+}): number[] {
+  const { year, month, daysInMonth, scope, selectedWeekIndex, currentWeekEndYMD } = params;
+  const fullMonth = Array.from({ length: daysInMonth }, (_, i) => i + 1);
+
+  if (scope === 'FULL_MONTH') return fullMonth;
+
+  if (scope === 'SINGLE_WEEK') {
+    const weeks = buildMonthWeeks(year, month, daysInMonth, currentWeekEndYMD);
+    return weeks[selectedWeekIndex]?.days ?? weeks[0]?.days ?? [];
+  }
+
+  // UP_TO_CURRENT_WEEK
+  if (!currentWeekEndYMD || !/^\d{4}-\d{2}-\d{2}$/.test(currentWeekEndYMD)) {
+    return fullMonth;
+  }
+  const mStr = pad2(month);
+  return fullMonth.filter((d) => `${year}-${mStr}-${pad2(d)}` <= currentWeekEndYMD);
+}
+
 export interface LeaveLedgerTotals {
   dailyAnnualLeave: number[];
   dailyAnyOffCount: number[];

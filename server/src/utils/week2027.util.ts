@@ -69,6 +69,18 @@ export function getTodayVN(now: Date = new Date()): string {
   return formatter.format(now); // YYYY-MM-DD
 }
 
+/**
+ * Trả về ngày Chủ Nhật (YYYY-MM-DD) cuối tuần chứa `todayYMD` (tuần Thứ 2 -> Chủ Nhật).
+ * Bảng chấm công & Bảng phép năm mặc định chỉ tự động hiển thị/đồng bộ đến hết tuần hiện tại.
+ */
+export function getCurrentWeekEndYMD(todayYMD: string = getTodayVN()): string {
+  const dt = parseYMD(todayYMD);
+  const jsDay = dt.getUTCDay(); // 0=Sun..6=Sat
+  const daysUntilSunday = jsDay === 0 ? 0 : 7 - jsDay;
+  dt.setUTCDate(dt.getUTCDate() + daysUntilSunday);
+  return formatYMD(dt);
+}
+
 const weeksCache = new Map<number, WeekInfo[]>();
 
 /**

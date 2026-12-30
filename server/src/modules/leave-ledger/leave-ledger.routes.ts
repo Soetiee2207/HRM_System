@@ -18,7 +18,7 @@ import {
   buildPhepNamImportPlan,
   executePhepNamImportPlan,
 } from '../../utils/phepNamImport.util';
-import { formatDMY, formatYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
+import { formatDMY, formatYMD, getCurrentWeekEndYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
 import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
 import { sortEmployeesWithDepartment } from '../../utils/employeeSort.util';
 import {
@@ -71,6 +71,7 @@ const upsertLeaveCellSchema = z.object({
   cellNote: z.string().trim().max(255, 'Ghi chú tối đa 255 ký tự.').nullable().optional(),
   year: z.coerce.number().int().min(2024).max(2035).optional(),
   month: z.coerce.number().int().min(1).max(12).optional(),
+  includeFuture: z.boolean().optional(),
 });
 
 const rolloverSchema = z.object({
@@ -86,17 +87,24 @@ async function buildLeaveLedgerRows(params: {
   status?: string;
   employmentType?: string;
   search?: string;
+  includeFuture?: boolean;
 }) {
   if (params.month < 1 || params.month > 12) {
     throw Errors.validation('Tháng phải nằm trong khoảng 1..12.');
   }
 
   const todayYMD = getTodayVN();
+  const currentWeekEndYMD = getCurrentWeekEndYMD(todayYMD);
   const asOfDateYMD =
     todayYMD.startsWith(`${params.year}-`) ? todayYMD : `${params.year}-12-31`;
 
   const yearStart = parseYMD(`${params.year}-01-01`);
   const yearEnd = parseYMD(`${params.year}-12-31`);
+  const scheduleCutoffEnd = params.includeFuture
+    ? yearEnd
+    : parseYMD(
+        currentWeekEndYMD < `${params.year}-12-31` ? currentWeekEndYMD : `${params.year}-12-31`
+      );
   const daysInMonth = new Date(Date.UTC(params.year, params.month, 0)).getUTCDate();
   const monthStart = parseYMD(`${params.year}-${pad2(params.month)}-01`);
   const monthEnd = parseYMD(`${params.year}-${pad2(params.month)}-${pad2(daysInMonth)}`);
@@ -149,7 +157,7 @@ async function buildLeaveLedgerRows(params: {
       },
       schedules: {
         where: {
-          workDate: { gte: yearStart, lte: yearEnd },
+          workDate: { gte: yearStart, lte: scheduleCutoffEnd },
           OR: [
             { workDate: { gte: monthStart, lte: monthEnd } },
             { isWorking: false },
@@ -266,6 +274,8 @@ async function buildLeaveLedgerRows(params: {
     year: params.year,
     month: params.month,
     daysInMonth,
+    todayDate: todayYMD,
+    currentWeekEndDate: currentWeekEndYMD,
     rows,
   };
 }
@@ -283,6 +293,7 @@ router.get(
     const employmentType =
       typeof req.query.employmentType === 'string' ? req.query.employmentType : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const includeFuture = req.query.includeFuture === 'true';
 
     const result = await buildLeaveLedgerRows({
       year,
@@ -291,6 +302,7 @@ router.get(
       status: status === 'ALL' ? undefined : status,
       employmentType,
       search,
+      includeFuture,
     });
 
     res.json({
@@ -299,6 +311,8 @@ router.get(
         year: result.year,
         month: result.month,
         daysInMonth: result.daysInMonth,
+        todayDate: result.todayDate,
+        currentWeekEndDate: result.currentWeekEndDate,
         rows: result.rows.map(({ _fullCalc, ...rest }) => rest),
       },
     });
@@ -590,6 +604,8 @@ router.put(
 
     const targetYear = body.year ?? Number(body.workDate.slice(0, 4));
     const targetMonth = body.month ?? Number(body.workDate.slice(5, 7));
+    const currentWeekEndYMD = getCurrentWeekEndYMD();
+    const shouldIncludeFuture = body.includeFuture ?? body.workDate > currentWeekEndYMD;
 
     if (!trimmedCode) {
       if (existing) {
@@ -610,6 +626,7 @@ router.put(
         year: targetYear,
         month: targetMonth,
         employeeId: emp.id,
+        includeFuture: shouldIncludeFuture,
       });
       const updatedRow = single.rows[0]
         ? (({ _fullCalc, ...rest }) => rest)(single.rows[0])
@@ -693,6 +710,7 @@ router.put(
       year: targetYear,
       month: targetMonth,
       employeeId: emp.id,
+      includeFuture: shouldIncludeFuture,
     });
     const updatedRow = single.rows[0]
       ? (({ _fullCalc, ...rest }) => rest)(single.rows[0])
@@ -724,6 +742,7 @@ router.post(
       year: body.fromYear,
       month: 12,
       status: 'ACTIVE',
+      includeFuture: true,
     });
 
     const nextExpiry = buildDefaultCarryOverExpiry(body.toYear);
@@ -864,13 +883,30 @@ router.get(
     const requestedDeptId =
       typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
     const scopedDeptId = resolveScopedDepartmentId(req, requestedDeptId);
+    const includeFuture = req.query.includeFuture !== 'false';
 
     const data = await buildLeaveLedgerRows({
       year,
       month,
       departmentId: scopedDeptId,
       status: 'ACTIVE',
+      includeFuture,
     });
+
+    const rawStartDay = req.query.startDay !== undefined ? Number(req.query.startDay) : NaN;
+    const rawEndDay = req.query.endDay !== undefined ? Number(req.query.endDay) : NaN;
+    const hasDayRange =
+      Number.isInteger(rawStartDay) &&
+      Number.isInteger(rawEndDay) &&
+      rawStartDay >= 1 &&
+      rawEndDay >= rawStartDay;
+    const clampedStart = hasDayRange ? Math.min(rawStartDay, data.daysInMonth) : 1;
+    const clampedEnd = hasDayRange ? Math.min(rawEndDay, data.daysInMonth) : data.daysInMonth;
+    const exportDays = Array.from(
+      { length: Math.max(0, clampedEnd - clampedStart + 1) },
+      (_, i) => clampedStart + i
+    );
+    const isPartialRange = exportDays.length > 0 && exportDays.length < data.daysInMonth;
 
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet(`Phep_T${pad2(month)}_${year}`, {
@@ -888,7 +924,7 @@ router.get(
       'P.TỒN',
       'TỔNG PHÉP',
     ];
-    const dayHeaders = Array.from({ length: data.daysInMonth }, (_, i) => String(i + 1));
+    const dayHeaders = exportDays.map((d) => String(d));
     const hasCumulativeCol = month >= 2;
     const cumulativeHeader = `TN1${month}`;
     const summaryHeaders = [
@@ -911,7 +947,10 @@ router.get(
     const allHeaders = [...fixedHeaders, ...dayHeaders, ...summaryHeaders];
 
     ws.mergeCells(1, 1, 1, allHeaders.length);
-    ws.getCell(1, 1).value = `BẢNG THEO DÕI PHÉP NĂM ${year} — THÁNG ${pad2(month)}/${year}`;
+    const rangeSuffix = isPartialRange
+      ? ` (${pad2(exportDays[0])}/${pad2(month)} – ${pad2(exportDays[exportDays.length - 1])}/${pad2(month)}/${year})`
+      : '';
+    ws.getCell(1, 1).value = `BẢNG THEO DÕI PHÉP NĂM ${year} — THÁNG ${pad2(month)}/${year}${rangeSuffix}`;
     ws.getCell(1, 1).font = { name: 'Arial', size: 13, bold: true };
     ws.getCell(1, 1).alignment = { horizontal: 'center', vertical: 'middle' };
 
@@ -940,7 +979,7 @@ router.get(
       if (idx === 3) return { width: 14 };
       if (idx === 4) return { width: 12 };
       if (idx >= 5 && idx <= 8) return { width: 10 };
-      if (idx >= 9 && idx < 9 + data.daysInMonth) return { width: 5.5 };
+      if (idx >= 9 && idx < 9 + exportDays.length) return { width: 5.5 };
       if (idx === allHeaders.length - 1) return { width: 24 };
       return { width: 8 };
     });
@@ -989,10 +1028,10 @@ router.get(
     }
 
     const totalCols = allHeaders.length;
-    const tnColIndex = 9 + data.daysInMonth;
+    const tnColIndex = 9 + exportDays.length;
     const pcColIndex = tnColIndex + (hasCumulativeCol ? 2 : 1);
     const makeEmptySummary = () => ({
-      daily: Array<number>(data.daysInMonth).fill(0),
+      daily: Array<number>(exportDays.length).fill(0),
       TN: 0,
       TN1x: 0,
       PC_M: 0,
@@ -1047,17 +1086,17 @@ router.get(
           row.config.totalEntitlement,
         ];
 
-        for (let d = 1; d <= data.daysInMonth; d++) {
+        exportDays.forEach((d, dIdx) => {
           const ymd = `${year}-${pad2(month)}-${pad2(d)}`;
           const entry = row.monthDays[ymd];
           const code = entry ? entry.shiftCode : '';
           vals.push(code);
           const w = getAnnualLeaveDayWeight(code);
           if (w > 0) {
-            deptTotal.daily[d - 1] += w;
-            companyTotal.daily[d - 1] += w;
+            deptTotal.daily[dIdx] += w;
+            companyTotal.daily[dIdx] += w;
           }
-        }
+        });
 
         const sm = row.selectedMonthSummary;
         deptTotal.TN += sm.usedAnnualInMonth;
@@ -1116,7 +1155,7 @@ router.get(
             horizontal: cIdx === 2 || cIdx === totalCols - 1 ? 'left' : 'center',
             vertical: 'middle',
           };
-          const dayEndCol = 9 + data.daysInMonth;
+          const dayEndCol = 9 + exportDays.length;
           if (cIdx >= 9 && cIdx < dayEndCol) {
             const style = getScheduleExcelCellStyle(String(v ?? ''));
             cell.fill = {

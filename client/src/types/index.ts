@@ -761,6 +761,8 @@ export interface LeaveLedgerResponse {
   year: number;
   month: number;
   daysInMonth: number;
+  todayDate?: string;
+  currentWeekEndDate?: string;
   rows: LeaveLedgerRow[];
 }
 

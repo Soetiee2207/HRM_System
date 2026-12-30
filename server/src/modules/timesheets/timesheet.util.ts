@@ -1,17 +1,7 @@
 import { normalizeShiftCode } from '../../utils/shiftFormula.util';
-import { formatDMY, formatYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
+import { formatDMY, formatYMD, getCurrentWeekEndYMD, parseYMD } from '../../utils/week2027.util';
 
-/**
- * Trả về ngày Chủ Nhật (YYYY-MM-DD) cuối tuần chứa `todayYMD` (tuần Thứ 2 -> Chủ Nhật).
- * Bảng chấm công chỉ tự động ánh xạ/đồng bộ đến hết tuần hiện tại; các tuần tương lai để trống.
- */
-export function getCurrentWeekEndYMD(todayYMD: string = getTodayVN()): string {
-  const dt = parseYMD(todayYMD);
-  const jsDay = dt.getUTCDay(); // 0=Sun..6=Sat
-  const daysUntilSunday = jsDay === 0 ? 0 : 7 - jsDay;
-  dt.setUTCDate(dt.getUTCDate() + daysUntilSunday);
-  return formatYMD(dt);
-}
+export { getCurrentWeekEndYMD };
 
 export interface TimesheetDayInfo {
   date: string; // YYYY-MM-DD

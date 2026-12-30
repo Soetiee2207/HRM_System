@@ -4,6 +4,7 @@ import {
   getWeeksOfYear,
   getWeekByDate,
   getActiveWeekNumber,
+  getCurrentWeekEndYMD,
   isDateLockedForNonAdmin,
 } from './week2027.util';
 
@@ -56,4 +57,11 @@ test('isDateLockedForNonAdmin locks starting Tuesday of next week (Monday stays 
 
   const w = getWeekByDate('2027-01-04', 2027);
   assert.equal(w?.weekNumber, 2);
+});
+
+test('getCurrentWeekEndYMD returns Sunday of current Mon-Sun week', () => {
+  assert.equal(getCurrentWeekEndYMD('2026-12-28'), '2027-01-03'); // Monday
+  assert.equal(getCurrentWeekEndYMD('2026-12-30'), '2027-01-03'); // Wednesday across year
+  assert.equal(getCurrentWeekEndYMD('2027-01-03'), '2027-01-03'); // Sunday
+  assert.equal(getCurrentWeekEndYMD('2027-01-04'), '2027-01-10'); // Next Monday
 });

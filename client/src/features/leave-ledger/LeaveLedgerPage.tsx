@@ -33,7 +33,14 @@ import { MobileLeaveLedgerList } from '@/components/mobile/MobileCards';
 import { cn } from '@/lib/utils';
 import {
   buildDailyLeaveTooltip,
+  buildMonthWeeks,
+  getClientCurrentWeekEndYMD,
+  getDayMeta,
+  getDefaultWeekIndexForMonth,
+  getVisibleDaysForScope,
   groupLeaveLedgerByDepartment,
+  type DayColumnMeta,
+  type LeaveLedgerDateScope,
   type LeaveLedgerDepartmentGroup,
 } from './leaveLedgerGroup.util';
 
@@ -60,6 +67,8 @@ export function LeaveLedgerPage() {
   const [empTypeFilter, setEmpTypeFilter] = useState('');
   const [search, setSearch] = useState('');
   const [summaryMode, setSummaryMode] = useState<'MONTH' | 'YTD'>('MONTH');
+  const [dateScope, setDateScope] = useState<LeaveLedgerDateScope>('UP_TO_CURRENT_WEEK');
+  const [selectedWeekIdx, setSelectedWeekIdx] = useState<number>(0);
 
   const [detailEmp, setDetailEmp] = useState<LeaveLedgerRow | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -68,9 +77,31 @@ export function LeaveLedgerPage() {
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
   const [deptVisibleLimits, setDeptVisibleLimits] = useState<Record<string, number>>({});
 
+  const daysInMonth = useMemo(
+    () => new Date(Date.UTC(year, month, 0)).getUTCDate(),
+    [year, month]
+  );
+  const serverWeekEndYMD = useMemo(
+    () => getClientCurrentWeekEndYMD(serverToday ?? undefined),
+    [serverToday]
+  );
+  const monthWeeks = useMemo(
+    () => buildMonthWeeks(year, month, daysInMonth, serverWeekEndYMD || undefined),
+    [year, month, daysInMonth, serverWeekEndYMD]
+  );
+  const safeWeekIdx = Math.min(Math.max(0, selectedWeekIdx), Math.max(0, monthWeeks.length - 1));
+  const activeWeek = monthWeeks[safeWeekIdx];
+  const includeFuture =
+    dateScope === 'FULL_MONTH' || (dateScope === 'SINGLE_WEEK' && Boolean(activeWeek?.isFutureWeek));
+
+  useEffect(() => {
+    const weeks = buildMonthWeeks(year, month, daysInMonth, serverWeekEndYMD || undefined);
+    setSelectedWeekIdx(getDefaultWeekIndexForMonth(weeks));
+  }, [year, month, daysInMonth, serverWeekEndYMD]);
+
   useEffect(() => {
     setDeptVisibleLimits({});
-  }, [year, month, departmentId, statusFilter, empTypeFilter, search]);
+  }, [year, month, departmentId, statusFilter, empTypeFilter, search, dateScope, safeWeekIdx]);
 
   const { data: departments = [] } = useQuery<Department[]>({
     queryKey: ['departments-list'],
@@ -82,8 +113,17 @@ export function LeaveLedgerPage() {
   });
 
   const ledgerQueryKey = useMemo(
-    () => ['leave-ledger', year, month, departmentId, statusFilter, empTypeFilter] as const,
-    [year, month, departmentId, statusFilter, empTypeFilter]
+    () =>
+      [
+        'leave-ledger',
+        year,
+        month,
+        departmentId,
+        statusFilter,
+        empTypeFilter,
+        includeFuture,
+      ] as const,
+    [year, month, departmentId, statusFilter, empTypeFilter, includeFuture]
   );
   const { data: ledger, isLoading, isFetching } = useQuery<LeaveLedgerResponse>({
     queryKey: ledgerQueryKey,
@@ -94,6 +134,7 @@ export function LeaveLedgerPage() {
           year,
           month,
           status: statusFilter,
+          includeFuture: String(includeFuture),
           ...(departmentId ? { departmentId } : {}),
           ...(empTypeFilter ? { employmentType: empTypeFilter } : {}),
         },
@@ -102,11 +143,59 @@ export function LeaveLedgerPage() {
     },
   });
 
+  const cutoffWeekEndYMD = serverWeekEndYMD || ledger?.currentWeekEndDate || '';
+
+  const visibleDays = useMemo(
+    () =>
+      getVisibleDaysForScope({
+        year,
+        month,
+        daysInMonth,
+        scope: dateScope,
+        selectedWeekIndex: safeWeekIdx,
+        currentWeekEndYMD: cutoffWeekEndYMD || undefined,
+      }),
+    [year, month, daysInMonth, dateScope, safeWeekIdx, cutoffWeekEndYMD]
+  );
+
+  const visibleDayMetas = useMemo(
+    () => visibleDays.map((d) => getDayMeta(year, month, d)),
+    [visibleDays, year, month]
+  );
+
+  const scopeSummaryLabel = useMemo(() => {
+    const mStr = String(month).padStart(2, '0');
+    if (dateScope === 'FULL_MONTH') {
+      return `Cả tháng (${daysInMonth} ngày)`;
+    }
+    if (dateScope === 'SINGLE_WEEK') {
+      return activeWeek
+        ? `${activeWeek.label} · ${visibleDays.length}/${daysInMonth} ngày`
+        : `${visibleDays.length}/${daysInMonth} ngày`;
+    }
+    if (visibleDays.length === 0) {
+      return `Tháng ${mStr}/${year} chưa đến tuần làm việc`;
+    }
+    const first = String(visibleDays[0]).padStart(2, '0');
+    const last = String(visibleDays[visibleDays.length - 1]).padStart(2, '0');
+    const rangeText = first === last ? `${first}/${mStr}` : `${first}/${mStr} – ${last}/${mStr}`;
+    return `Đến hết tuần này (${rangeText} · ${visibleDays.length}/${daysInMonth} ngày)`;
+  }, [dateScope, month, year, daysInMonth, activeWeek, visibleDays]);
+
   const handleExportExcel = async () => {
     setExporting(true);
     try {
+      const isPartial = visibleDays.length > 0 && visibleDays.length < daysInMonth;
       const res = await http.get('/leave-ledger/export-excel', {
-        params: { year, month, ...(departmentId ? { departmentId } : {}) },
+        params: {
+          year,
+          month,
+          includeFuture: String(includeFuture),
+          ...(departmentId ? { departmentId } : {}),
+          ...(isPartial
+            ? { startDay: visibleDays[0], endDay: visibleDays[visibleDays.length - 1] }
+            : {}),
+        },
         responseType: 'blob',
       });
       const blob = new Blob([res.data], {
@@ -115,10 +204,15 @@ export function LeaveLedgerPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `BANG_PHEP_THANG_${String(month).padStart(2, '0')}_${year}.xlsx`;
+      const rangeSuffix = isPartial
+        ? `_${String(visibleDays[0]).padStart(2, '0')}-${String(visibleDays[visibleDays.length - 1]).padStart(2, '0')}`
+        : '';
+      a.download = `BANG_PHEP_THANG_${String(month).padStart(2, '0')}_${year}${rangeSuffix}.xlsx`;
       a.click();
       URL.revokeObjectURL(url);
-      toast.success(`Đã xuất Bảng Phép Tháng ${String(month).padStart(2, '0')}/${year}.`);
+      toast.success(
+        `Đã xuất Bảng Phép Tháng ${String(month).padStart(2, '0')}/${year}${isPartial ? ` (${String(visibleDays[0]).padStart(2, '0')}–${String(visibleDays[visibleDays.length - 1]).padStart(2, '0')}/${String(month).padStart(2, '0')})` : ''}.`
+      );
     } catch (err) {
       toast.error(getApiErrorMessage(err));
     } finally {
@@ -183,6 +277,7 @@ export function LeaveLedgerPage() {
         ...vars,
         year,
         month,
+        includeFuture,
       });
       return res.data.data as { updatedRow?: LeaveLedgerRow | null };
     },
@@ -233,11 +328,6 @@ export function LeaveLedgerPage() {
     },
   });
 
-  const daysArray = useMemo(
-    () => Array.from({ length: ledger?.daysInMonth ?? 31 }, (_, i) => i + 1),
-    [ledger?.daysInMonth]
-  );
-
   const allRows = ledger?.rows ?? [];
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -252,11 +342,11 @@ export function LeaveLedgerPage() {
   }, [allRows, search]);
 
   const { groups: deptGroups, companyTotals } = useMemo(
-    () => groupLeaveLedgerByDepartment(rows, daysArray, year, month, summaryMode),
-    [rows, daysArray, year, month, summaryMode]
+    () => groupLeaveLedgerByDepartment(rows, visibleDays, year, month, summaryMode),
+    [rows, visibleDays, year, month, summaryMode]
   );
 
-  const totalColCount = 10 + daysArray.length + (month >= 2 ? 3 : 2) + 9 + 1;
+  const totalColCount = 10 + visibleDays.length + (month >= 2 ? 3 : 2) + 9 + 1;
 
   const { deptRowOffsets, totalNavigableRows } = useMemo(() => {
     const offsets: Record<string, number> = {};
@@ -275,7 +365,7 @@ export function LeaveLedgerPage() {
     (rowIndex: number, colIndex: number, dRow: number, dCol: number) => {
       const nextRow = rowIndex + dRow;
       const nextCol = colIndex + dCol;
-      if (nextRow < 0 || nextRow >= totalNavigableRows || nextCol < 0 || nextCol >= daysArray.length) {
+      if (nextRow < 0 || nextRow >= totalNavigableRows || nextCol < 0 || nextCol >= visibleDays.length) {
         return;
       }
       const el = document.querySelector<HTMLButtonElement>(
@@ -283,7 +373,7 @@ export function LeaveLedgerPage() {
       );
       el?.focus();
     },
-    [totalNavigableRows, daysArray.length]
+    [totalNavigableRows, visibleDays.length]
   );
 
   const handleSaveCell = useCallback(
@@ -414,6 +504,50 @@ export function LeaveLedgerPage() {
               </Select>
             </div>
           </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-zinc-700">Phạm vi ngày hiển thị</label>
+            <div className="grid grid-cols-3 gap-1.5">
+              <Button
+                variant={dateScope === 'UP_TO_CURRENT_WEEK' ? 'primary' : 'outline'}
+                size="sm"
+                className="h-9 px-2 text-[11px]"
+                onClick={() => setDateScope('UP_TO_CURRENT_WEEK')}
+              >
+                Đến tuần này
+              </Button>
+              <Button
+                variant={dateScope === 'SINGLE_WEEK' ? 'primary' : 'outline'}
+                size="sm"
+                className="h-9 px-2 text-[11px]"
+                onClick={() => setDateScope('SINGLE_WEEK')}
+              >
+                Từng tuần
+              </Button>
+              <Button
+                variant={dateScope === 'FULL_MONTH' ? 'primary' : 'outline'}
+                size="sm"
+                className="h-9 px-2 text-[11px]"
+                onClick={() => setDateScope('FULL_MONTH')}
+              >
+                Cả tháng
+              </Button>
+            </div>
+            {dateScope === 'SINGLE_WEEK' && (
+              <Select
+                value={safeWeekIdx}
+                onChange={(e) => setSelectedWeekIdx(Number(e.target.value))}
+                className="h-10 w-full text-xs"
+              >
+                {monthWeeks.map((w) => (
+                  <option key={w.index} value={w.index}>
+                    {w.label}
+                    {w.isCurrentWeek ? ' · Tuần này' : w.isFutureWeek ? ' · Sắp tới' : ''}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
+
           <div className="grid grid-cols-2 gap-2 pt-1">
             <Button
               variant={summaryMode === 'MONTH' ? 'primary' : 'outline'}
@@ -462,7 +596,7 @@ export function LeaveLedgerPage() {
           <Select
             value={month}
             onChange={(e) => setMonth(Number(e.target.value))}
-            className="h-8 w-32 text-xs"
+            className="h-8 w-28 text-xs"
           >
             {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
               <option key={m} value={m}>
@@ -470,6 +604,64 @@ export function LeaveLedgerPage() {
               </option>
             ))}
           </Select>
+
+          <div className="inline-flex rounded-md border border-emerald-200 bg-emerald-50/70 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setDateScope('UP_TO_CURRENT_WEEK')}
+              className={cn(
+                'rounded px-2 py-1 font-medium cursor-pointer transition-colors',
+                dateScope === 'UP_TO_CURRENT_WEEK'
+                  ? 'bg-emerald-700 text-white shadow-2xs'
+                  : 'text-emerald-900 hover:bg-emerald-100/70'
+              )}
+              title="Chỉ hiển thị từ ngày mùng 1 đến hết Chủ Nhật của tuần hiện tại"
+            >
+              Đến tuần này
+            </button>
+            <button
+              type="button"
+              onClick={() => setDateScope('SINGLE_WEEK')}
+              className={cn(
+                'rounded px-2 py-1 font-medium cursor-pointer transition-colors',
+                dateScope === 'SINGLE_WEEK'
+                  ? 'bg-emerald-700 text-white shadow-2xs'
+                  : 'text-emerald-900 hover:bg-emerald-100/70'
+              )}
+              title="Xem gọn từng tuần trong tháng (tối đa 7 cột)"
+            >
+              Từng tuần
+            </button>
+            <button
+              type="button"
+              onClick={() => setDateScope('FULL_MONTH')}
+              className={cn(
+                'rounded px-2 py-1 font-medium cursor-pointer transition-colors',
+                dateScope === 'FULL_MONTH'
+                  ? 'bg-emerald-700 text-white shadow-2xs'
+                  : 'text-emerald-900 hover:bg-emerald-100/70'
+              )}
+              title="Hiển thị đầy đủ tất cả các ngày trong tháng"
+            >
+              Cả tháng
+            </button>
+          </div>
+
+          {dateScope === 'SINGLE_WEEK' && (
+            <Select
+              value={safeWeekIdx}
+              onChange={(e) => setSelectedWeekIdx(Number(e.target.value))}
+              className="h-8 w-40 text-xs"
+              aria-label="Chọn tuần trong tháng"
+            >
+              {monthWeeks.map((w) => (
+                <option key={w.index} value={w.index}>
+                  {w.shortLabel}
+                  {w.isCurrentWeek ? ' · Nay' : ''}
+                </option>
+              ))}
+            </Select>
+          )}
 
           {canViewAllDepts && (
             <Select
@@ -561,11 +753,25 @@ export function LeaveLedgerPage() {
       </header>
 
       <div className="hidden md:flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 bg-emerald-50/50 px-4 py-1.5 text-[11px] text-slate-600 shrink-0">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Info className="h-3.5 w-3.5 text-emerald-700" />
           <span>
-            Hiển thị <strong>{rows.length}</strong> nhân sự · <strong>{deptGroups.length}</strong> phòng ban · Bấm tên NV để xem{' '}
-            <strong>12 tháng</strong> &amp; chỉnh quỹ phép.
+            Hiển thị <strong>{rows.length}</strong> nhân sự · <strong>{deptGroups.length}</strong> phòng ban ·{' '}
+            <strong className={dateScope === 'UP_TO_CURRENT_WEEK' && visibleDays.length === 0 ? 'text-amber-800' : 'text-emerald-900'}>
+              {scopeSummaryLabel}
+            </strong>
+          </span>
+          {dateScope === 'UP_TO_CURRENT_WEEK' && visibleDays.length === 0 && (
+            <button
+              type="button"
+              onClick={() => setDateScope('FULL_MONTH')}
+              className="ml-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+            >
+              Hiện cả tháng
+            </button>
+          )}
+          <span className="hidden xl:inline text-slate-500">
+            · Bấm tên NV để xem <strong>12 tháng</strong> &amp; chỉnh quỹ phép.
           </span>
           {deptGroups.length > 1 && (
             <div className="ml-2 inline-flex items-center gap-1">
@@ -616,6 +822,20 @@ export function LeaveLedgerPage() {
         </div>
       </div>
 
+      {/* Mobile Scope Hint Banner when viewing a future month */}
+      {dateScope === 'UP_TO_CURRENT_WEEK' && visibleDays.length === 0 && (
+        <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 md:hidden shrink-0">
+          <span>Tháng {String(month).padStart(2, '0')}/{year} chưa đến tuần làm việc.</span>
+          <button
+            type="button"
+            onClick={() => setDateScope('FULL_MONTH')}
+            className="shrink-0 rounded border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-900"
+          >
+            Hiện cả tháng
+          </button>
+        </div>
+      )}
+
       {/* Main Grid */}
       <div className="flex-1 overflow-auto pb-20 md:pb-0">
         {isLoading ? (
@@ -632,7 +852,7 @@ export function LeaveLedgerPage() {
             deptGroups={deptGroups}
             year={year}
             month={month}
-            daysArray={daysArray}
+            daysArray={visibleDays}
             summaryMode={summaryMode}
             canEdit={canEditLeaveLedger}
             onOpenDetail={handleOpenDetail}
@@ -664,12 +884,27 @@ export function LeaveLedgerPage() {
                   Tổng P
                 </th>
 
-                {daysArray.map((d) => (
+                {visibleDayMetas.map((meta, dIdx) => (
                   <th
-                    key={d}
-                    className="min-w-[34px] border-r border-zinc-200 px-0.5 py-2 text-center tabular-nums"
+                    key={meta.day}
+                    className={cn(
+                      'min-w-[38px] px-0.5 py-1.5 text-center tabular-nums leading-tight',
+                      meta.isSunday && dIdx < visibleDayMetas.length - 1
+                        ? 'border-r-2 border-r-emerald-300'
+                        : 'border-r border-zinc-200',
+                      meta.isSunday && 'bg-amber-50/80 text-amber-900'
+                    )}
+                    title={`${meta.weekdayLabel} ${String(meta.day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`}
                   >
-                    {d}
+                    <div>{meta.day}</div>
+                    <div
+                      className={cn(
+                        'text-[9px] font-medium',
+                        meta.isSunday ? 'text-amber-700' : 'text-slate-500'
+                      )}
+                    >
+                      {meta.weekdayLabel}
+                    </div>
                   </th>
                 ))}
 
@@ -706,9 +941,8 @@ export function LeaveLedgerPage() {
                   key={group.departmentId}
                   group={group}
                   isLastGroup={gIdx === deptGroups.length - 1}
-                  year={year}
                   month={month}
-                  daysArray={daysArray}
+                  dayMetas={visibleDayMetas}
                   totalColCount={totalColCount}
                   rowStartOffset={deptRowOffsets[group.departmentId] ?? 0}
                   visibleLimit={search.trim() ? group.rows.length : (deptVisibleLimits[group.departmentId] ?? 80)}
@@ -752,20 +986,23 @@ export function LeaveLedgerPage() {
                   >
                     {rows.length} nhân sự · {deptGroups.length} bộ phận
                   </td>
-                  {daysArray.map((d, dIdx) => {
+                  {visibleDayMetas.map((meta, dIdx) => {
                     const val = companyTotals.dailyAnnualLeave[dIdx] ?? 0;
                     const tip = buildDailyLeaveTooltip(
-                      d,
+                      meta.day,
                       month,
                       val,
                       companyTotals.dailyBreakdown[dIdx] ?? {}
                     );
                     return (
                       <td
-                        key={d}
+                        key={meta.day}
                         title={tip}
                         className={cn(
-                          'border-r border-zinc-200 px-0.5 py-2 text-center tabular-nums',
+                          'px-0.5 py-2 text-center tabular-nums',
+                          meta.isSunday && dIdx < visibleDayMetas.length - 1
+                            ? 'border-r-2 border-r-emerald-300'
+                            : 'border-r border-zinc-200',
                           val > 0 ? 'bg-emerald-100/80 text-emerald-950' : 'text-zinc-400'
                         )}
                       >
@@ -852,9 +1089,8 @@ export function LeaveLedgerPage() {
 const LeaveLedgerDepartmentSection = memo(function LeaveLedgerDepartmentSection({
   group,
   isLastGroup,
-  year,
   month,
-  daysArray,
+  dayMetas,
   totalColCount,
   rowStartOffset,
   visibleLimit,
@@ -870,9 +1106,8 @@ const LeaveLedgerDepartmentSection = memo(function LeaveLedgerDepartmentSection(
 }: {
   group: LeaveLedgerDepartmentGroup;
   isLastGroup: boolean;
-  year: number;
   month: number;
-  daysArray: number[];
+  dayMetas: DayColumnMeta[];
   totalColCount: number;
   rowStartOffset: number;
   visibleLimit: number;
@@ -934,9 +1169,8 @@ const LeaveLedgerDepartmentSection = memo(function LeaveLedgerDepartmentSection(
             row={row}
             idx={localIdx}
             navRowIndex={rowStartOffset + localIdx}
-            year={year}
             month={month}
-            daysArray={daysArray}
+            dayMetas={dayMetas}
             summaryMode={summaryMode}
             canEditLeaveLedger={canEditLeaveLedger}
             onOpenDetail={onOpenDetail}
@@ -985,16 +1219,19 @@ const LeaveLedgerDepartmentSection = memo(function LeaveLedgerDepartmentSection(
         >
           {group.rows.length} NV (tính NP = 1, 1/2P = 0.5)
         </td>
-        {daysArray.map((d, dIdx) => {
+        {dayMetas.map((meta, dIdx) => {
           const val = totals.dailyAnnualLeave[dIdx] ?? 0;
           const anyOff = totals.dailyAnyOffCount[dIdx] ?? 0;
-          const tip = buildDailyLeaveTooltip(d, month, val, totals.dailyBreakdown[dIdx] ?? {});
+          const tip = buildDailyLeaveTooltip(meta.day, month, val, totals.dailyBreakdown[dIdx] ?? {});
           return (
             <td
-              key={d}
+              key={meta.day}
               title={tip}
               className={cn(
-                'border-r border-emerald-200/80 px-0.5 py-1.5 text-center tabular-nums',
+                'px-0.5 py-1.5 text-center tabular-nums',
+                meta.isSunday && dIdx < dayMetas.length - 1
+                  ? 'border-r-2 border-r-emerald-300'
+                  : 'border-r border-emerald-200/80',
                 val > 0
                   ? 'bg-emerald-200/75 font-bold text-emerald-950'
                   : anyOff > 0
@@ -1043,9 +1280,8 @@ const LeaveLedgerRowItem = memo(function LeaveLedgerRowItem({
   row,
   idx,
   navRowIndex,
-  year,
   month,
-  daysArray,
+  dayMetas,
   summaryMode,
   canEditLeaveLedger,
   onOpenDetail,
@@ -1056,9 +1292,8 @@ const LeaveLedgerRowItem = memo(function LeaveLedgerRowItem({
   row: LeaveLedgerRow;
   idx: number;
   navRowIndex: number;
-  year: number;
   month: number;
-  daysArray: number[];
+  dayMetas: DayColumnMeta[];
   summaryMode: 'MONTH' | 'YTD';
   canEditLeaveLedger: boolean;
   onOpenDetail: (row: LeaveLedgerRow) => void;
@@ -1170,21 +1405,26 @@ const LeaveLedgerRowItem = memo(function LeaveLedgerRowItem({
         {formatNum(row.config.totalEntitlement)}
       </td>
 
-      {daysArray.map((d, dIdx) => {
-        const ymd = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        return (
-          <td key={d} className="border-r border-zinc-200 p-0 align-middle">
-            <LeaveLedgerCellEditor
-              entry={row.monthDays[ymd]}
-              canEdit={canEditLeaveLedger}
-              rowIndex={navRowIndex}
-              colIndex={dIdx}
-              onNavigate={(dr, dc) => onNavigateCell(navRowIndex, dIdx, dr, dc)}
-              onSave={(payload) => onSaveCell(row.employeeId, ymd, payload)}
-            />
-          </td>
-        );
-      })}
+      {dayMetas.map((meta, dIdx) => (
+        <td
+          key={meta.day}
+          className={cn(
+            'p-0 align-middle',
+            meta.isSunday && dIdx < dayMetas.length - 1
+              ? 'border-r-2 border-r-emerald-300'
+              : 'border-r border-zinc-200'
+          )}
+        >
+          <LeaveLedgerCellEditor
+            entry={row.monthDays[meta.ymd]}
+            canEdit={canEditLeaveLedger}
+            rowIndex={navRowIndex}
+            colIndex={dIdx}
+            onNavigate={(dr, dc) => onNavigateCell(navRowIndex, dIdx, dr, dc)}
+            onSave={(payload) => onSaveCell(row.employeeId, meta.ymd, payload)}
+          />
+        </td>
+      ))}
 
       <td className="border-r border-zinc-200 bg-orange-50/40 px-1.5 py-1.5 text-center font-semibold text-orange-900 tabular-nums">
         {formatNum(sm.usedAnnualInMonth)}
