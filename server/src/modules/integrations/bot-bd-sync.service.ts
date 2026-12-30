@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { env } from '../../config/env';
-import { formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
+import { formatDMY, formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
+import { createHrNotification } from '../../utils/hrNotification.util';
 import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
 import { evaluateManualTimesheetSymbol } from '../timesheets/timesheet.util';
 import { bumpRealtimeTopics } from '../realtime/realtime.service';
@@ -468,7 +469,10 @@ export async function flushBotBdOutbox(limit = 50): Promise<{ sent: number; fail
 export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
   const bdDept = await resolveBdDepartment();
   const results: Array<{ eventId: string; topic: string; status: string; appliedCount?: number; message?: string }> = [];
-  const touchedTopics = new Set<'schedules' | 'timesheets' | 'overtime' | 'leave_requests' | 'leave_ledger'>();
+  const touchedTopics = new Set<
+    'schedules' | 'timesheets' | 'overtime' | 'leave_requests' | 'leave_ledger' | 'notifications'
+  >();
+  const SYNC_ACTOR_NAME = 'Đồng bộ Bot Bảo Dưỡng';
 
   for (const ev of events) {
     // Idempotency check (no duplicates / no infinite sync loop)
@@ -558,6 +562,9 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
         }));
         let applied = 0;
         let lockedSkipped = 0;
+        let firstWorkDateObj: Date | null = null;
+        let lastShiftCode: string | null = null;
+        const singleMode = items.length === 1;
         for (const item of items) {
           if (isIgnoredEmployeeCode(item.employeeCode)) continue;
           const emp = await prisma.employee.findFirst({
@@ -587,10 +594,39 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
           }
 
           const workDateObj = parseYMD(item.workDate);
+          if (!firstWorkDateObj) firstWorkDateObj = workDateObj;
+          const existingSchedule = singleMode
+            ? await prisma.dailySchedule.findUnique({
+                where: { uq_employee_work_date: { employeeId: emp.id, workDate: workDateObj } },
+                select: { id: true, shiftCode: true, isWorking: true },
+              })
+            : null;
+
           if (item.deleted || !item.shiftCode.trim()) {
             await prisma.dailySchedule.deleteMany({
               where: { employeeId: emp.id, workDate: workDateObj },
             });
+            lastShiftCode = null;
+            if (singleMode) {
+              const isLeaveClear = existingSchedule ? !existingSchedule.isWorking : false;
+              await createHrNotification({
+                category: isLeaveClear ? 'LEAVE' : 'WORK_SHIFT',
+                eventType: isLeaveClear ? 'SCHEDULE_LEAVE_CLEARED' : 'WORK_SHIFT_CLEARED',
+                referenceType: 'DailySchedule',
+                referenceId: existingSchedule?.id ?? emp.id,
+                departmentId: bdDept.id,
+                departmentCode: bdDept.code,
+                actorName: SYNC_ACTOR_NAME,
+                employeeName: emp.fullName,
+                employeeCode: emp.employeeCode,
+                workDate: workDateObj,
+                shiftCode: null,
+                oldShiftCode: existingSchedule?.shiftCode ?? null,
+                title: `${bdDept.code}: ${SYNC_ACTOR_NAME} đã xóa ca ${existingSchedule?.shiftCode ?? ''} của ${emp.fullName}`,
+                message: `Ngày ${formatDMY(item.workDate)} · ${existingSchedule?.shiftCode ?? '(trống)'} → Trống.`,
+              });
+              touchedTopics.add('notifications');
+            }
           } else {
             const evShift = evaluateShift({
               departmentCode: bdDept.code,
@@ -605,7 +641,7 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                   ? { hasLunch: item.hasLunch, hasDinner: item.hasDinner }
                   : null,
             });
-            await prisma.dailySchedule.upsert({
+            const savedSched = await prisma.dailySchedule.upsert({
               where: { uq_employee_work_date: { employeeId: emp.id, workDate: workDateObj } },
               update: {
                 shiftCode: evShift.normalizedCode,
@@ -628,10 +664,59 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                 cellNote: item.cellNote ?? null,
               },
             });
+            lastShiftCode = savedSched.shiftCode;
+            if (singleMode) {
+              const isLeave = !savedSched.isWorking;
+              const oldLabel = existingSchedule?.shiftCode || 'Trống';
+              await createHrNotification({
+                category: isLeave ? 'LEAVE' : 'WORK_SHIFT',
+                eventType: isLeave
+                  ? 'SCHEDULE_LEAVE_SELECTED'
+                  : existingSchedule
+                    ? 'WORK_SHIFT_CHANGED'
+                    : 'WORK_SHIFT_SELECTED',
+                referenceType: 'DailySchedule',
+                referenceId: savedSched.id,
+                departmentId: bdDept.id,
+                departmentCode: bdDept.code,
+                actorName: SYNC_ACTOR_NAME,
+                employeeName: emp.fullName,
+                employeeCode: emp.employeeCode,
+                workDate: workDateObj,
+                shiftCode: savedSched.shiftCode,
+                oldShiftCode: existingSchedule?.shiftCode ?? null,
+                title: isLeave
+                  ? `${bdDept.code}: ${SYNC_ACTOR_NAME} ghi nhận nghỉ ${savedSched.shiftCode} cho ${emp.fullName}`
+                  : existingSchedule
+                    ? `${bdDept.code}: ${SYNC_ACTOR_NAME} đổi ca ${oldLabel} → ${savedSched.shiftCode} cho ${emp.fullName}`
+                    : `${bdDept.code}: ${SYNC_ACTOR_NAME} xếp ca ${savedSched.shiftCode} cho ${emp.fullName}`,
+                message: `Ngày ${formatDMY(item.workDate)} · ${oldLabel} → ${savedSched.shiftCode}${item.cellNote ? ` · ${item.cellNote}` : ''}.`,
+              });
+              touchedTopics.add('notifications');
+            }
           }
           applied += 1;
         }
-        if (applied > 0) touchedTopics.add('schedules');
+        if (applied > 0) {
+          touchedTopics.add('schedules');
+          if (!singleMode) {
+            await createHrNotification({
+              category: 'WORK_SHIFT',
+              eventType: 'WORK_SHIFT_BATCH_UPDATED',
+              referenceType: 'Department',
+              referenceId: bdDept.id,
+              departmentId: bdDept.id,
+              departmentCode: bdDept.code,
+              actorName: SYNC_ACTOR_NAME,
+              employeeName: `${bdDept.name} (${applied} ô)`,
+              workDate: firstWorkDateObj,
+              shiftCode: lastShiftCode,
+              title: `${bdDept.code}: ${SYNC_ACTOR_NAME} đã đồng bộ ${applied} ô lịch làm việc`,
+              message: `Cập nhật hàng loạt ${applied} ô lịch từ Bot Bảo Dưỡng.`,
+            });
+            touchedTopics.add('notifications');
+          }
+        }
         results.push({
           eventId: ev.eventId,
           topic: ev.topic,
@@ -728,8 +813,8 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
           if (!emp) continue;
 
           if (item.kind === 'CARRYOVER') {
-            await prisma.$transaction(async (tx) => {
-              await tx.employeeOvertimeCarryOver.upsert({
+            const savedCo = await prisma.$transaction(async (tx) => {
+              const co = await tx.employeeOvertimeCarryOver.upsert({
                 where: { uq_emp_ot_carryover_year: { employeeId: emp.id, year: item.year } },
                 create: {
                   employeeId: emp.id,
@@ -745,7 +830,23 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                 },
               });
               await recomputeEmployeeCompOffBalance(tx, emp.id);
+              return co;
             });
+            await createHrNotification({
+              category: 'OVERTIME',
+              eventType: 'OVERTIME_UPDATED',
+              referenceType: 'OvertimeRecord',
+              referenceId: savedCo.id,
+              departmentId: bdDept.id,
+              departmentCode: bdDept.code,
+              actorName: SYNC_ACTOR_NAME,
+              employeeName: emp.fullName,
+              employeeCode: emp.employeeCode,
+              shiftCode: `${item.carryOverHours}h`,
+              title: `${bdDept.code}: ${SYNC_ACTOR_NAME} cập nhật tồn giờ bù năm ${item.year} cho ${emp.fullName}`,
+              message: `Số giờ tồn năm ${item.year}: ${item.carryOverHours}h${item.note ? ` · ${item.note}` : ''}.`,
+            });
+            touchedTopics.add('notifications');
             applied += 1;
             continue;
           }
@@ -770,6 +871,23 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                 await tx.overtimeRecord.delete({ where: { id: existing.id } });
                 await recomputeEmployeeCompOffBalance(tx, emp.id);
               });
+              const isDeduct = existing.entryType === 'COMP_OFF_DEDUCT';
+              await createHrNotification({
+                category: 'OVERTIME',
+                eventType: 'OVERTIME_DELETED',
+                referenceType: 'OvertimeRecord',
+                referenceId: existing.id,
+                departmentId: bdDept.id,
+                departmentCode: bdDept.code,
+                actorName: SYNC_ACTOR_NAME,
+                employeeName: emp.fullName,
+                employeeCode: emp.employeeCode,
+                workDate: existing.workDate,
+                shiftCode: isDeduct ? `-${Number(existing.hours)}h` : `+${Number(existing.hours)}h`,
+                title: `${bdDept.code}: ${SYNC_ACTOR_NAME} đã xóa ${isDeduct ? 'trừ bù giờ' : 'tăng ca'} ${Number(existing.hours)}h của ${emp.fullName}`,
+                message: `Ngày ${formatDMY(item.workDate)} · Lý do cũ: ${existing.reason}.`,
+              });
+              touchedTopics.add('notifications');
               applied += 1;
             }
             continue;
@@ -786,8 +904,8 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
           const week = getWeekByDate(item.workDate, y) ?? getWeekByDate(item.workDate, y + 1);
           const workDateObj = parseYMD(item.workDate);
 
-          await prisma.$transaction(async (tx) => {
-            await tx.overtimeRecord.upsert({
+          const savedOt = await prisma.$transaction(async (tx) => {
+            const rec = await tx.overtimeRecord.upsert({
               where: { externalSyncId: item.externalSyncId },
               create: {
                 employeeId: emp.id,
@@ -821,7 +939,31 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
               },
             });
             await recomputeEmployeeCompOffBalance(tx, emp.id);
+            return rec;
           });
+          const isDeduct = entryType === 'COMP_OFF_DEDUCT';
+          const typeLabel = isDeduct ? 'trừ bù giờ' : 'tăng ca';
+          const otEventType = existing
+            ? 'OVERTIME_UPDATED'
+            : hrmStatus === 'APPROVED'
+              ? 'OVERTIME_APPROVED_BY_MANAGER'
+              : 'OVERTIME_SUBMITTED';
+          await createHrNotification({
+            category: 'OVERTIME',
+            eventType: otEventType,
+            referenceType: 'OvertimeRecord',
+            referenceId: savedOt.id,
+            departmentId: bdDept.id,
+            departmentCode: bdDept.code,
+            actorName: SYNC_ACTOR_NAME,
+            employeeName: emp.fullName,
+            employeeCode: emp.employeeCode,
+            workDate: workDateObj,
+            shiftCode: isDeduct ? `-${item.hours}h` : `+${item.hours}h`,
+            title: `${bdDept.code}: ${SYNC_ACTOR_NAME} ${existing ? `đã cập nhật ${typeLabel}` : hrmStatus === 'APPROVED' ? `đã ghi nhận ${typeLabel}` : `đã gửi phiếu ${typeLabel}`} ${item.hours}h cho ${emp.fullName}`,
+            message: `Ngày ${formatDMY(item.workDate)}${!isDeduct && startTime !== '00:00' ? ` (${startTime}–${endTime})` : ''} · ${reason}.`,
+          });
+          touchedTopics.add('notifications');
           applied += 1;
         }
 
@@ -878,6 +1020,23 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                   await recomputeEmployeeCompOffBalance(tx, emp.id);
                 }
               });
+              await createHrNotification({
+                category: 'LEAVE',
+                eventType: 'LEAVE_CANCELLED',
+                referenceType: 'LeaveRequest',
+                referenceId: existing.id,
+                departmentId: bdDept.id,
+                departmentCode: bdDept.code,
+                actorName: SYNC_ACTOR_NAME,
+                employeeName: emp.fullName,
+                employeeCode: emp.employeeCode,
+                workDate: existing.workDate,
+                shiftCode: null,
+                oldShiftCode: existing.requestedShiftCode,
+                title: `${bdDept.code}: ${SYNC_ACTOR_NAME} đã xóa đơn nghỉ ${existing.requestedShiftCode} của ${emp.fullName}`,
+                message: `Ngày ${formatDMY(item.workDate)} · Đơn nghỉ đã bị xóa bên Bot Bảo Dưỡng.`,
+              });
+              touchedTopics.add('notifications');
               applied += 1;
             }
             continue;
@@ -893,8 +1052,8 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                   : 'PENDING_HR';
           const workDateObj = parseYMD(item.workDate);
 
-          await prisma.$transaction(async (tx) => {
-            await tx.leaveRequest.upsert({
+          const savedLeave = await prisma.$transaction(async (tx) => {
+            const lr = await tx.leaveRequest.upsert({
               where: { externalSyncId: item.externalSyncId },
               create: {
                 employeeId: emp.id,
@@ -930,7 +1089,41 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
             if (item.requestedShiftCode === 'NBG') {
               await recomputeEmployeeCompOffBalance(tx, emp.id);
             }
+            return lr;
           });
+          const lrEventType =
+            hrmStatus === 'APPROVED'
+              ? 'LEAVE_APPROVED_BY_MANAGER'
+              : hrmStatus === 'REJECTED'
+                ? 'LEAVE_REJECTED'
+                : hrmStatus === 'CANCELLED'
+                  ? 'LEAVE_CANCELLED'
+                  : 'LEAVE_REQUEST_SUBMITTED';
+          const lrActionLabel =
+            hrmStatus === 'APPROVED'
+              ? 'đã duyệt nghỉ'
+              : hrmStatus === 'REJECTED'
+                ? 'đã từ chối nghỉ'
+                : hrmStatus === 'CANCELLED'
+                  ? 'đã hủy nghỉ'
+                  : 'đã gửi đơn nghỉ';
+          await createHrNotification({
+            category: 'LEAVE',
+            eventType: lrEventType,
+            referenceType: 'LeaveRequest',
+            referenceId: savedLeave.id,
+            departmentId: bdDept.id,
+            departmentCode: bdDept.code,
+            actorName: SYNC_ACTOR_NAME,
+            employeeName: emp.fullName,
+            employeeCode: emp.employeeCode,
+            workDate: workDateObj,
+            shiftCode: hrmStatus === 'CANCELLED' ? null : item.requestedShiftCode,
+            oldShiftCode: existing?.requestedShiftCode ?? null,
+            title: `${bdDept.code}: ${SYNC_ACTOR_NAME} ${lrActionLabel} ${item.requestedShiftCode} cho ${emp.fullName}`,
+            message: `Ngày ${formatDMY(item.workDate)} · Lý do: ${item.reason?.trim() || 'Đồng bộ từ Bot Bảo Dưỡng'}${item.reviewNote ? ` · Ghi chú: ${item.reviewNote}` : ''}.`,
+          });
+          touchedTopics.add('notifications');
           applied += 1;
         }
         if (applied > 0) touchedTopics.add('leave_requests');
