@@ -101,7 +101,7 @@ export async function pushEventsToBotBd(events: SyncEventEnvelope[]): Promise<vo
   const baseUrl = env.BOT_BD_SYNC_BASE_URL!.replace(/\/+$/, '');
   const secret = env.HRM_SYNC_SECRET!;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4_500);
+  const timer = setTimeout(() => controller.abort(), 15_000);
 
   try {
     const resp = await fetch(`${baseUrl}/api/integrations/hrm/sync`, {

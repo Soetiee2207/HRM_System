@@ -86,10 +86,25 @@ const LEGACY_OFF_MAP: Record<string, string> = {
   '1/2NKL': '1/2 NKL',
   NBH: 'NBH',
   NTS: 'NTS',
-  // Quy đổi từ mã cũ sang bộ mã chuẩn mới
+  NCD: 'NCD',
+  '1/2 NCD': '1/2 NCD',
+  '1/2NCD': '1/2 NCD',
+  'CĐ': 'NCD',
+  CD: 'NCD',
+  // Quy đổi từ mã cũ / mã ngắn bên Bot BD sang bộ mã chuẩn HRM
   BL: 'NBL',
+  '1/2BL': '1/2 NBL',
+  '1/2 BL': '1/2 NBL',
+  '1/2BT': '1/2 NBT',
+  '1/2 BT': '1/2 NBT',
+  BT: 'NBT',
   OL: 'NKL',
+  '1/2OL': '1/2 NKL',
+  '1/2 OL': '1/2 NKL',
   L: 'NL',
+  '1/2L': '1/2 NL',
+  '1/2 L': '1/2 NL',
+  '1/2L-C': '1/2 NL',
   BH: 'NBH',
   TS: 'NTS',
   P: 'NP',
@@ -97,8 +112,9 @@ const LEGACY_OFF_MAP: Record<string, string> = {
 };
 
 /**
- * Quy đổi mã nghỉ cũ (BL, OL, L, BH, TS, P, NB, NB-3..8) sang bộ 11 mã nghỉ chuẩn mới.
- * Các mã ca đi làm (HC, A, B, C, G, ...) và "1/2P" giữ nguyên.
+ * Quy đổi mã nghỉ cũ / mã ngắn bên BD (BL, OL, 1/2OL, L, 1/2L, BH, TS, P, NB, NB-3..8, CĐ)
+ * sang bộ mã nghỉ chuẩn bên HRM (NBL, NKL, 1/2 NKL, NL, 1/2 NL, NBH, NTS, NP, NBG, NCD).
+ * Các mã ca đi làm (HC, A, B, C, G, ...) và "1/2P" giữ nguyên theo convention HRM.
  */
 export function mapLegacyOffCode(rawCode: string | null | undefined): string {
   const normalized = normalizeShiftCode(rawCode);
