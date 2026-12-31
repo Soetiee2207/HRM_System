@@ -64,7 +64,7 @@
     },
     {
       "path": "/api/v1/integrations/bot-bd/cron/flush",
-      "schedule": "*/15 * * * *"
+      "schedule": "0 23 * * *"
     }
   ]
 }

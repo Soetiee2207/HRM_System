@@ -28,7 +28,7 @@ export function BotBdSyncPanel() {
   const [flushing, setFlushing] = useState(false);
   const [pushingMeta, setPushingMeta] = useState(false);
 
-  const { data: status, isFetching, refetch } = useQuery<BotBdSyncStatus>({
+  const { data: status, error, isFetching, refetch } = useQuery<BotBdSyncStatus>({
     queryKey: ['bot-bd-sync-status'],
     queryFn: async () => {
       const res = await http.get('/integrations/bot-bd/status');
@@ -37,7 +37,20 @@ export function BotBdSyncPanel() {
     retry: false,
   });
 
-  if (!status) return null;
+  if (!status) {
+    if (!error) return null;
+    return (
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-800">
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>Không tải được trạng thái đồng bộ Bot Bảo Dưỡng: {getApiErrorMessage(error)}</span>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+          Thử lại
+        </Button>
+      </div>
+    );
+  }
 
   const hasErrors = status.outbox.FAILED > 0 || status.outbox.DEAD_LETTER > 0;
 
@@ -122,6 +135,13 @@ export function BotBdSyncPanel() {
             Dead-letter: <strong className="text-rose-700">{status.outbox.DEAD_LETTER}</strong>
           </div>
         </div>
+
+        {canManage && !status.enabled && (
+          <p className="text-xs text-amber-700">
+            Cần bật biến môi trường <code>BOT_BD_SYNC_ENABLED=true</code> (và cấu hình{' '}
+            <code>BOT_BD_SYNC_BASE_URL</code>, <code>HRM_SYNC_SECRET</code>) trên Vercel để đồng bộ.
+          </p>
+        )}
 
         {canManage && status.enabled && (
           <div className="flex flex-wrap items-center gap-2">
