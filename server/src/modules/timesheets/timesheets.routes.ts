@@ -720,6 +720,19 @@ router.post(
       });
 
     if (body.overwriteManual) {
+      const bdCode = getBotBdDepartmentCode();
+      const deletedBdManuals = await prisma.timesheetEntry.findMany({
+        where: {
+          workDate: { gte: startDateObj, lte: endDateObj },
+          isManualOverride: true,
+          employee: {
+            department: { code: bdCode },
+            ...(body.departmentId ? { departmentId: body.departmentId } : {}),
+          },
+        },
+        include: { employee: { select: { employeeCode: true, fullName: true } } },
+      });
+
       await prisma.timesheetEntry.deleteMany({
         where: {
           workDate: { gte: startDateObj, lte: endDateObj },
@@ -728,6 +741,18 @@ router.post(
       });
       for (const chunk of chunkArray(rowsToSync, 500)) {
         await prisma.timesheetEntry.createMany({ data: chunk, skipDuplicates: true });
+      }
+      if (deletedBdManuals.length > 0) {
+        const nowIso = new Date().toISOString();
+        await emitTimesheetChangesToBotBd(
+          deletedBdManuals.map((m) => ({
+            employeeCode: m.employee.employeeCode,
+            fullName: m.employee.fullName,
+            workDate: formatYMD(m.workDate),
+            deleted: true,
+            updatedAt: nowIso,
+          })),
+        );
       }
     } else {
       for (const chunk of chunkArray(rowsToSync, 50)) {

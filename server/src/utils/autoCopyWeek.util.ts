@@ -280,6 +280,24 @@ export async function autoCopyPreviousWeekIfEmpty(params: {
     },
   });
 
+  const { emitBdScheduleRangeAfterMutation, getBotBdDepartmentCode } = await import(
+    '../modules/integrations/bot-bd-sync.service'
+  );
+  const bdCode = getBotBdDepartmentCode();
+  const bdDeptCopied = copiedDepartments.find((d) => d.code === bdCode);
+  if (bdDeptCopied) {
+    const bdEmpIds = departments
+      .find((d) => d.id === bdDeptCopied.id)
+      ?.employees.map((e) => e.id) ?? [];
+    if (bdEmpIds.length > 0) {
+      await emitBdScheduleRangeAfterMutation({
+        employeeIds: bdEmpIds,
+        startDate: params.week.startDate,
+        endDate: params.week.endDate,
+      });
+    }
+  }
+
   return {
     copiedFromWeek: prevWeek.weekNumber,
     copiedDepartments,

@@ -6,6 +6,7 @@ import { http, getApiErrorMessage } from '@/api/http';
 import { useAuth } from '@/stores/auth.context';
 import type { Department, ShiftCategory, ShiftRule } from '@/types';
 import { Badge, Button, Input, Label, Modal, Select, SlideOver } from '@/components/ui/primitives';
+import { BotBdSyncPanel } from '@/components/BotBdSyncPanel';
 
 export function DepartmentsPage() {
   const { user } = useAuth();
@@ -134,6 +135,7 @@ export function DepartmentsPage() {
       </header>
 
       <div className="flex-1 overflow-auto p-6">
+        <BotBdSyncPanel />
         <div className="rounded-lg border border-zinc-200 bg-white overflow-hidden">
           <table className="w-full border-collapse text-[13px]">
             <thead className="border-b border-zinc-200 bg-zinc-50 text-left text-[11px] font-semibold uppercase tracking-wide text-zinc-600">

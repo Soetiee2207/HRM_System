@@ -236,6 +236,35 @@ export function mapScheduleToTimesheetCell(schedule: {
     return { symbol: 'NBG', sourceCode: raw, workValue: 1.0, leaveValue: 0, holidayValue: 0 };
   }
 
+  // Paid regime/custom off codes (e.g. NCD / 1/2 NCD configured with workDaysWeight > 0)
+  if (!schedule.isWorking && schedule.workUnits > 0) {
+    if (upper === '1/2 NCD' || upper === '1/2NCD' || upper === '1/2 CĐ' || upper === '1/2CĐ') {
+      return {
+        symbol: '1/2NCD',
+        sourceCode: raw,
+        workValue: 0.5,
+        leaveValue: round1(Math.max(0, schedule.workUnits - 0.5)),
+        holidayValue: 0,
+      };
+    }
+    if (upper === 'NCD' || upper === 'CĐ' || upper === 'CD') {
+      return {
+        symbol: 'NCD',
+        sourceCode: raw,
+        workValue: 0,
+        leaveValue: round1(schedule.workUnits),
+        holidayValue: 0,
+      };
+    }
+    return {
+      symbol: schedule.workUnits <= 0.5 ? '1/2' : raw,
+      sourceCode: raw,
+      workValue: 0,
+      leaveValue: round1(schedule.workUnits),
+      holidayValue: 0,
+    };
+  }
+
   if (UNPAID_O_CODES.has(upper)) {
     return { symbol: 'O', sourceCode: raw, workValue: 0, leaveValue: 0, holidayValue: 0 };
   }
@@ -284,12 +313,24 @@ export function evaluateManualTimesheetSymbol(
   if (trimmed === 'BT') {
     return { symbol: 'BT', sourceCode: cleanSource ?? 'NBT', workValue: 0, leaveValue: 0, holidayValue: 0 };
   }
-  if (trimmed === 'NBG' || trimmed === 'B') {
+  if (trimmed === 'NBG' || trimmed === 'B' || /^NB[-\s]?\d+(\.\d+)?$/i.test(trimmed)) {
     return { symbol: 'NBG', sourceCode: cleanSource ?? 'NBG', workValue: 1.0, leaveValue: 0, holidayValue: 0 };
+  }
+  if (trimmed === 'NCD' || trimmed === 'CĐ' || trimmed === 'CD') {
+    return { symbol: 'NCD', sourceCode: cleanSource ?? 'NCD', workValue: 0, leaveValue: 1.0, holidayValue: 0 };
+  }
+  if (trimmed === '1/2NCD' || trimmed === '1/2 NCD' || trimmed === '1/2CĐ' || trimmed === '1/2CD') {
+    return { symbol: '1/2NCD', sourceCode: cleanSource ?? '1/2 NCD', workValue: 0.5, leaveValue: 0.5, holidayValue: 0 };
+  }
+  if (trimmed === '1/2P/O') {
+    return { symbol: '1/2P/O', sourceCode: cleanSource ?? '1/2P/O', workValue: 0, leaveValue: 0.5, holidayValue: 0 };
+  }
+  if (trimmed === '1/2P/B') {
+    return { symbol: '1/2P/B', sourceCode: cleanSource ?? '1/2P/B', workValue: 0, leaveValue: 0.5, holidayValue: 0 };
   }
 
   throw new Error(
-    `Ký hiệu chấm công "${rawSymbol}" không hợp lệ. Chỉ chấp nhận: +, 1/2, P, 1/2P, O, L, 1/2L, BL, 1/2BL, BT, NBG.`
+    `Ký hiệu chấm công "${rawSymbol}" không hợp lệ. Chỉ chấp nhận: +, 1/2, P, 1/2P, O, L, 1/2L, BL, 1/2BL, BT, NBG, NCD, 1/2NCD.`
   );
 }
 

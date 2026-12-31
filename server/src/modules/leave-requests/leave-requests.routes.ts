@@ -629,7 +629,16 @@ router.post(
     }
 
     const normalizedCode = normalizeShiftCode(body.requestedShiftCode);
-    if (!requiresLeaveApprovalCode(normalizedCode)) {
+    const deptRulesForCheck: ShiftRuleInput[] = employee.department.shiftRules.map((r) => ({
+      shiftCode: r.shiftCode,
+      category: r.category,
+      countsAsWork: r.countsAsWork,
+      workDaysWeight: Number(r.workDaysWeight),
+      countsAsLunch: r.countsAsLunch,
+      countsAsDinner: r.countsAsDinner,
+      description: r.description,
+    }));
+    if (!requiresLeaveApprovalCode(normalizedCode, deptRulesForCheck)) {
       throw Errors.validation(
         `Mã "${normalizedCode}" không thuộc nhóm mã nghỉ cần duyệt (NT được điền trực tiếp trên bảng tuần).`
       );

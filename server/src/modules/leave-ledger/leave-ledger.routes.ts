@@ -18,7 +18,13 @@ import {
   buildPhepNamImportPlan,
   executePhepNamImportPlan,
 } from '../../utils/phepNamImport.util';
-import { formatDMY, formatYMD, getCurrentWeekEndYMD, getTodayVN, parseYMD } from '../../utils/week2027.util';
+import { formatDMY, formatYMD, getCurrentWeekEndYMD, getTodayVN, getWeekByDate, parseYMD } from '../../utils/week2027.util';
+import { resolveDepartmentWeekLock } from '../../utils/weekLock.util';
+import {
+  emitLeaveConfigChangesToBotBd,
+  emitWorkScheduleChangesToBotBd,
+  getBotBdDepartmentCode,
+} from '../integrations/bot-bd-sync.service';
 import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
 import { sortEmployeesWithDepartment } from '../../utils/employeeSort.util';
 import {
@@ -590,6 +596,38 @@ router.put(
 
     resolveScopedDepartmentId(req, emp.departmentId);
 
+    const canOverrideLock =
+      req.user!.role === 'ADMIN' || req.user!.role === 'HR_MANAGER';
+    if (!canOverrideLock) {
+      const targetYearGuess = Number(body.workDate.slice(0, 4)) || 2027;
+      const week =
+        getWeekByDate(body.workDate, targetYearGuess) ??
+        getWeekByDate(body.workDate, targetYearGuess + 1);
+      if (week) {
+        const lockRec = await prisma.weekDepartmentLock.findUnique({
+          where: {
+            uq_year_week_dept_lock: {
+              year: week.year,
+              weekNumber: week.weekNumber,
+              departmentId: emp.departmentId,
+            },
+          },
+        });
+        const resolved = resolveDepartmentWeekLock({
+          week,
+          todayYMD: getTodayVN(),
+          role: req.user!.role,
+          lockRecord: lockRec,
+          canEditPastWeek: false,
+        });
+        if (!resolved.canEdit) {
+          throw Errors.weekLocked(
+            `Tuần ${week.weekNumber} của ${emp.department.code} đang khóa. Không thể sửa ô trên Bảng phép năm.`,
+          );
+        }
+      }
+    }
+
     const workDateObj = parseYMD(body.workDate);
     const trimmedCode = body.shiftCode.trim();
 
@@ -610,6 +648,18 @@ router.put(
     if (!trimmedCode) {
       if (existing) {
         await prisma.dailySchedule.delete({ where: { id: existing.id } });
+        if (emp.department.code === getBotBdDepartmentCode()) {
+          await emitWorkScheduleChangesToBotBd([
+            {
+              employeeCode: emp.employeeCode,
+              fullName: emp.fullName,
+              workDate: body.workDate,
+              shiftCode: '',
+              deleted: true,
+              updatedAt: new Date().toISOString(),
+            },
+          ]);
+        }
         void recordSystemLog({
           req,
           module: 'LEAVE_LEDGER',
@@ -694,6 +744,22 @@ router.put(
       },
     });
 
+    if (emp.department.code === getBotBdDepartmentCode()) {
+      await emitWorkScheduleChangesToBotBd([
+        {
+          employeeCode: emp.employeeCode,
+          fullName: emp.fullName,
+          workDate: body.workDate,
+          shiftCode: saved.shiftCode,
+          cellNote: saved.cellNote ?? null,
+          hasLunch: saved.hasLunch,
+          hasDinner: saved.hasDinner,
+          isManualMealOverride: false,
+          updatedAt: saved.updatedAt.toISOString(),
+        },
+      ]);
+    }
+
     void recordSystemLog({
       req,
       module: 'LEAVE_LEDGER',
@@ -776,6 +842,28 @@ router.post(
       }
     });
 
+    const bdDeptCode = getBotBdDepartmentCode();
+    const bdRolloverItems = fromData.rows
+      .filter((r) => r.departmentCode === bdDeptCode)
+      .map((r) => {
+        const yearEndRemaining = r._fullCalc.months[11].fullYearRemainingEndOfMonth;
+        const carryOverNext = Math.max(0, Math.min(2, Math.round(yearEndRemaining * 2) / 2));
+        return {
+          employeeCode: r.employeeCode,
+          fullName: r.fullName,
+          year: body.toYear,
+          contractDate: r.contractDate,
+          annualEntitlementDays: 12,
+          carryOverDays: carryOverNext,
+          carryOverExpiryDate: `${body.toYear}-03-31`,
+          notes: `Chốt chuyển tồn từ ${body.fromYear}`,
+          updatedAt: new Date().toISOString(),
+        };
+      });
+    if (bdRolloverItems.length > 0) {
+      await emitLeaveConfigChangesToBotBd(bdRolloverItems);
+    }
+
     await recordSystemLog({
       req,
       module: 'LEAVE_LEDGER',
@@ -828,6 +916,28 @@ router.post(
         plan,
         updatedById: req.user!.id,
       });
+      const bdDeptCode = getBotBdDepartmentCode();
+      const bdConfigs = await prisma.employeeAnnualLeaveConfig.findMany({
+        where: { year, employee: { department: { code: bdDeptCode } } },
+        include: { employee: { select: { employeeCode: true, fullName: true, contractDate: true } } },
+      });
+      if (bdConfigs.length > 0) {
+        await emitLeaveConfigChangesToBotBd(
+          bdConfigs.map((c) => ({
+            employeeCode: c.employee.employeeCode,
+            fullName: c.employee.fullName,
+            year: c.year,
+            contractDate: c.employee.contractDate ? formatYMD(c.employee.contractDate) : null,
+            annualEntitlementDays: Number(c.annualEntitlement),
+            seniorityDaysOverride:
+              c.seniorityDaysOverride !== null ? Number(c.seniorityDaysOverride) : null,
+            carryOverDays: Number(c.carryOverDays),
+            carryOverExpiryDate: formatYMD(c.carryOverExpiryDate),
+            notes: c.notes,
+            updatedAt: c.updatedAt.toISOString(),
+          })),
+        );
+      }
       await recordSystemLog({
         req,
         module: 'LEAVE_LEDGER',

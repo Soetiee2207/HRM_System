@@ -2,24 +2,29 @@ import crypto from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { env } from '../../config/env';
-import { formatDMY, formatYMD, getWeekByDate, parseYMD } from '../../utils/week2027.util';
+import { formatDMY, formatYMD, getTodayVN, getWeekByDate, parseYMD } from '../../utils/week2027.util';
+import { resolveDepartmentWeekLock } from '../../utils/weekLock.util';
 import { createHrNotification } from '../../utils/hrNotification.util';
-import { evaluateShift, type ShiftRuleInput } from '../../utils/shiftFormula.util';
+import { evaluateShift, normalizeShiftCode, type ShiftRuleInput } from '../../utils/shiftFormula.util';
 import { evaluateManualTimesheetSymbol } from '../timesheets/timesheet.util';
 import { bumpRealtimeTopics } from '../realtime/realtime.service';
 import { recomputeEmployeeCompOffBalance } from '../overtime/compOffBalance.util';
 import {
+  employeesBatchPayloadSchema,
   isIgnoredEmployeeCode,
   leaveConfigBatchPayloadSchema,
   leaveRequestBatchPayloadSchema,
   lockEventPayloadSchema,
   overtimeBatchPayloadSchema,
+  shiftRulesPayloadSchema,
   timesheetBatchPayloadSchema,
   workScheduleBatchPayloadSchema,
+  type EmployeeSyncItemPayload,
   type LeaveConfigSyncItemPayload,
   type LeaveRequestSyncItemPayload,
   type LockEventPayload,
   type OvertimeSyncItemPayload,
+  type ShiftRulesSyncPayload,
   type SyncEventEnvelope,
   type TimesheetCellEventPayload,
   type WorkScheduleCellEventPayload,
@@ -59,13 +64,44 @@ export async function isBdDepartmentId(departmentId: string | null | undefined):
   return Boolean(dept && dept.id === departmentId);
 }
 
+function normalizePersonNameKey(name: string | null | undefined): string {
+  if (!name) return '';
+  return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('vi-VN');
+}
+
+async function resolveBdEmployeeByCodeOrName(
+  bdDeptId: string,
+  employeeCode: string,
+  fullName?: string,
+) {
+  const byCode = await prisma.employee.findFirst({
+    where: {
+      departmentId: bdDeptId,
+      employeeCode: { equals: employeeCode.trim(), mode: 'insensitive' },
+    },
+  });
+  if (byCode) return byCode;
+  if (fullName?.trim()) {
+    const targetName = normalizePersonNameKey(fullName);
+    const deptEmps = await prisma.employee.findMany({ where: { departmentId: bdDeptId } });
+    const matches = deptEmps.filter((e) => normalizePersonNameKey(e.fullName) === targetName);
+    if (matches.length === 1) {
+      console.warn(
+        `[BotBdSync] Matched BD employee by normalized fullName "${fullName}" (code mismatch: "${employeeCode}" vs "${matches[0]!.employeeCode}")`,
+      );
+      return matches[0]!;
+    }
+  }
+  return null;
+}
+
 export async function pushEventsToBotBd(events: SyncEventEnvelope[]): Promise<void> {
   if (!isBotBdSyncEnabled() || events.length === 0) return;
 
   const baseUrl = env.BOT_BD_SYNC_BASE_URL!.replace(/\/+$/, '');
   const secret = env.HRM_SYNC_SECRET!;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
+  const timer = setTimeout(() => controller.abort(), 4_500);
 
   try {
     const resp = await fetch(`${baseUrl}/api/integrations/hrm/sync`, {
@@ -114,7 +150,7 @@ export async function pushEventsToBotBd(events: SyncEventEnvelope[]): Promise<vo
   }
 }
 
-export function emitLockChangeToBotBd(payload: LockEventPayload): void {
+export async function emitLockChangeToBotBd(payload: LockEventPayload): Promise<void> {
   if (!isBotBdSyncEnabled()) return;
   const nowIso = new Date().toISOString();
   const envelope: SyncEventEnvelope = {
@@ -124,10 +160,12 @@ export function emitLockChangeToBotBd(payload: LockEventPayload): void {
     occurredAt: nowIso,
     payload,
   };
-  void pushEventsToBotBd([envelope]).catch(() => undefined);
+  await pushEventsToBotBd([envelope]).catch(() => undefined);
 }
 
-export function emitWorkScheduleChangesToBotBd(items: WorkScheduleCellEventPayload[]): void {
+export async function emitWorkScheduleChangesToBotBd(
+  items: WorkScheduleCellEventPayload[],
+): Promise<void> {
   if (!isBotBdSyncEnabled()) return;
   const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
   if (filtered.length === 0) return;
@@ -139,10 +177,12 @@ export function emitWorkScheduleChangesToBotBd(items: WorkScheduleCellEventPaylo
     occurredAt: nowIso,
     payload: { items: filtered },
   };
-  void pushEventsToBotBd([envelope]).catch(() => undefined);
+  await pushEventsToBotBd([envelope]).catch(() => undefined);
 }
 
-export function emitTimesheetChangesToBotBd(items: TimesheetCellEventPayload[]): void {
+export async function emitTimesheetChangesToBotBd(
+  items: TimesheetCellEventPayload[],
+): Promise<void> {
   if (!isBotBdSyncEnabled()) return;
   const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
   if (filtered.length === 0) return;
@@ -154,10 +194,10 @@ export function emitTimesheetChangesToBotBd(items: TimesheetCellEventPayload[]):
     occurredAt: nowIso,
     payload: { items: filtered },
   };
-  void pushEventsToBotBd([envelope]).catch(() => undefined);
+  await pushEventsToBotBd([envelope]).catch(() => undefined);
 }
 
-export function emitOvertimeChangesToBotBd(items: OvertimeSyncItemPayload[]): void {
+export async function emitOvertimeChangesToBotBd(items: OvertimeSyncItemPayload[]): Promise<void> {
   if (!isBotBdSyncEnabled()) return;
   const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
   if (filtered.length === 0) return;
@@ -169,7 +209,122 @@ export function emitOvertimeChangesToBotBd(items: OvertimeSyncItemPayload[]): vo
     occurredAt: nowIso,
     payload: { items: filtered },
   };
-  void pushEventsToBotBd([envelope]).catch(() => undefined);
+  await pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export async function emitShiftRulesToBotBd(
+  departmentId: string,
+  mode: 'REPLACE_ALL' | 'MEAL_CONFIG_ONLY' = 'REPLACE_ALL',
+): Promise<void> {
+  if (!isBotBdSyncEnabled()) return;
+  const bdDept = await resolveBdDepartment();
+  if (!bdDept || bdDept.id !== departmentId) return;
+  const sortedRules = [...bdDept.shiftRules].sort((a, b) =>
+    a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.shiftCode.localeCompare(b.shiftCode),
+  );
+  const payload: ShiftRulesSyncPayload = {
+    departmentCode: 'BD',
+    mode,
+    mealConfig: {
+      extraLunchPerDay: bdDept.extraLunchPerDay,
+      extraDinnerPerDay: bdDept.extraDinnerPerDay,
+    },
+    rules:
+      mode === 'REPLACE_ALL'
+        ? sortedRules.map((r) => ({
+            shiftCode: r.shiftCode,
+            category: r.category,
+            countsAsWork: r.countsAsWork,
+            workDaysWeight: Number(r.workDaysWeight),
+            countsAsLunch: r.countsAsLunch,
+            countsAsDinner: r.countsAsDinner,
+            description: r.description,
+            sortOrder: r.sortOrder,
+            isActive: true,
+          }))
+        : undefined,
+    updatedAt: new Date().toISOString(),
+  };
+  const envelope: SyncEventEnvelope = {
+    eventId: `hrm:${crypto.randomUUID()}`,
+    origin: 'HRM_SYSTEM',
+    topic: 'SHIFT_RULES',
+    occurredAt: payload.updatedAt,
+    payload,
+  };
+  await pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export async function emitEmployeesToBotBd(items: EmployeeSyncItemPayload[]): Promise<void> {
+  if (!isBotBdSyncEnabled()) return;
+  const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
+  if (filtered.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const envelope: SyncEventEnvelope = {
+    eventId: `hrm:${crypto.randomUUID()}`,
+    origin: 'HRM_SYSTEM',
+    topic: 'EMPLOYEES',
+    occurredAt: nowIso,
+    payload: { items: filtered },
+  };
+  await pushEventsToBotBd([envelope]).catch(() => undefined);
+}
+
+export function mapHrmEmployeeToSyncItem(
+  e: {
+    employeeCode: string;
+    fullName: string;
+    position: string | null;
+    teamName: string | null;
+    phone: string | null;
+    contractDate: Date | null;
+    includeInLunch: boolean;
+    includeInDinner: boolean;
+    status: 'ACTIVE' | 'MATERNITY_LEAVE' | 'INACTIVE' | 'RESIGNED';
+    sortOrder: number;
+    updatedAt: Date;
+  },
+  options?: { previousEmployeeCode?: string | null; deleted?: boolean; forceInactive?: boolean },
+): EmployeeSyncItemPayload {
+  const isActive = options?.forceInactive ? false : e.status === 'ACTIVE' || e.status === 'MATERNITY_LEAVE';
+  return {
+    employeeCode: e.employeeCode,
+    previousEmployeeCode: options?.previousEmployeeCode ?? null,
+    fullName: e.fullName,
+    position: e.position ?? null,
+    teamName: e.teamName ?? null,
+    phone: e.phone ?? null,
+    contractDate: e.contractDate ? formatYMD(e.contractDate) : null,
+    includeInLunch: e.includeInLunch,
+    includeInDinner: e.includeInDinner,
+    isActive,
+    hrmStatus: options?.forceInactive ? 'INACTIVE' : e.status,
+    sortOrder: e.sortOrder,
+    deleted: options?.deleted,
+    updatedAt: options?.deleted ? new Date().toISOString() : e.updatedAt.toISOString(),
+  };
+}
+
+export async function emitAllBdMetaToBotBd(): Promise<{
+  shiftRulesSent: number;
+  employeesSent: number;
+}> {
+  const bdDept = await resolveBdDepartment();
+  if (!bdDept) {
+    throw new Error(`Không tìm thấy bộ phận "${getBotBdDepartmentCode()}" trên HRM_System.`);
+  }
+  await emitShiftRulesToBotBd(bdDept.id, 'REPLACE_ALL');
+  const emps = await prisma.employee.findMany({
+    where: { departmentId: bdDept.id },
+    orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
+  });
+  const items = emps
+    .filter((e) => !isIgnoredEmployeeCode(e.employeeCode))
+    .map((e) => mapHrmEmployeeToSyncItem(e));
+  if (items.length > 0) {
+    await emitEmployeesToBotBd(items);
+  }
+  return { shiftRulesSent: bdDept.shiftRules.length, employeesSent: items.length };
 }
 
 export function mapHrmOvertimeToSyncItem(
@@ -177,6 +332,7 @@ export function mapHrmOvertimeToSyncItem(
     id: string;
     externalSyncId?: string | null;
     entryType: string;
+    compensationType?: string | null;
     workDate: Date;
     startTime: string;
     endTime: string;
@@ -192,6 +348,9 @@ export function mapHrmOvertimeToSyncItem(
 ): OvertimeSyncItemPayload | null {
   if (r.department.code !== getBotBdDepartmentCode()) return null;
   if (isIgnoredEmployeeCode(r.employee.employeeCode)) return null;
+  if (r.entryType === 'OVERTIME' && r.compensationType && r.compensationType !== 'COMP_OFF') {
+    return null;
+  }
   const extId = r.externalSyncId ?? `hrm-ot:${r.id}`;
   const status: 'PENDING' | 'APPROVED' | 'REJECTED' =
     r.status === 'PENDING_HR' ? 'PENDING' : r.status === 'REJECTED' ? 'REJECTED' : 'APPROVED';
@@ -227,7 +386,9 @@ export function mapHrmOvertimeToSyncItem(
   };
 }
 
-export function emitLeaveRequestChangesToBotBd(items: LeaveRequestSyncItemPayload[]): void {
+export async function emitLeaveRequestChangesToBotBd(
+  items: LeaveRequestSyncItemPayload[],
+): Promise<void> {
   if (!isBotBdSyncEnabled()) return;
   const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
   if (filtered.length === 0) return;
@@ -239,10 +400,12 @@ export function emitLeaveRequestChangesToBotBd(items: LeaveRequestSyncItemPayloa
     occurredAt: nowIso,
     payload: { items: filtered },
   };
-  void pushEventsToBotBd([envelope]).catch(() => undefined);
+  await pushEventsToBotBd([envelope]).catch(() => undefined);
 }
 
-export function emitLeaveConfigChangesToBotBd(items: LeaveConfigSyncItemPayload[]): void {
+export async function emitLeaveConfigChangesToBotBd(
+  items: LeaveConfigSyncItemPayload[],
+): Promise<void> {
   if (!isBotBdSyncEnabled()) return;
   const filtered = items.filter((it) => !isIgnoredEmployeeCode(it.employeeCode));
   if (filtered.length === 0) return;
@@ -254,7 +417,7 @@ export function emitLeaveConfigChangesToBotBd(items: LeaveConfigSyncItemPayload[
     occurredAt: nowIso,
     payload: { items: filtered },
   };
-  void pushEventsToBotBd([envelope]).catch(() => undefined);
+  await pushEventsToBotBd([envelope]).catch(() => undefined);
 }
 
 export function mapHrmLeaveToSyncItem(
@@ -299,9 +462,9 @@ export function mapHrmLeaveToSyncItem(
   };
 }
 
-export function emitBdLeaveRequestsByIds(ids: string[]): void {
+export async function emitBdLeaveRequestsByIds(ids: string[]): Promise<void> {
   if (!isBotBdSyncEnabled() || ids.length === 0) return;
-  void (async () => {
+  try {
     const bdDept = await resolveBdDepartment();
     if (!bdDept) return;
     const rows = await prisma.leaveRequest.findMany({
@@ -314,13 +477,15 @@ export function emitBdLeaveRequestsByIds(ids: string[]): void {
     const items = rows
       .map((r) => mapHrmLeaveToSyncItem(r))
       .filter((x): x is LeaveRequestSyncItemPayload => Boolean(x));
-    if (items.length > 0) emitLeaveRequestChangesToBotBd(items);
-  })().catch(() => undefined);
+    if (items.length > 0) await emitLeaveRequestChangesToBotBd(items);
+  } catch {
+    // Non-fatal; outbox captures HTTP errors
+  }
 }
 
-export function emitBdOvertimeRecordsByIds(ids: string[]): void {
+export async function emitBdOvertimeRecordsByIds(ids: string[]): Promise<void> {
   if (!isBotBdSyncEnabled() || ids.length === 0) return;
-  void (async () => {
+  try {
     const bdDept = await resolveBdDepartment();
     if (!bdDept) return;
     const rows = await prisma.overtimeRecord.findMany({
@@ -333,8 +498,10 @@ export function emitBdOvertimeRecordsByIds(ids: string[]): void {
     const items = rows
       .map((r) => mapHrmOvertimeToSyncItem(r))
       .filter((x): x is OvertimeSyncItemPayload => Boolean(x));
-    if (items.length > 0) emitOvertimeChangesToBotBd(items);
-  })().catch(() => undefined);
+    if (items.length > 0) await emitOvertimeChangesToBotBd(items);
+  } catch {
+    // Non-fatal; outbox captures HTTP errors
+  }
 }
 
 async function resolveSystemActorUserId(): Promise<string> {
@@ -350,14 +517,14 @@ async function resolveSystemActorUserId(): Promise<string> {
   return anyUser.id;
 }
 
-export function emitBdScheduleRangeAfterMutation(params: {
+export async function emitBdScheduleRangeAfterMutation(params: {
   employeeIds: string[];
   startDate: string;
   endDate: string;
   cleared?: boolean;
-}): void {
+}): Promise<void> {
   if (!isBotBdSyncEnabled() || params.employeeIds.length === 0) return;
-  void (async () => {
+  try {
     const bdDept = await resolveBdDepartment();
     if (!bdDept) return;
     const bdEmps = await prisma.employee.findMany({
@@ -377,7 +544,7 @@ export function emitBdScheduleRangeAfterMutation(params: {
         }
         cur = new Date(cur.getTime() + 86_400_000);
       }
-      emitWorkScheduleChangesToBotBd(items);
+      await emitWorkScheduleChangesToBotBd(items);
       return;
     }
     const rows = await prisma.dailySchedule.findMany({
@@ -388,7 +555,7 @@ export function emitBdScheduleRangeAfterMutation(params: {
       include: { employee: { select: { employeeCode: true, fullName: true } } },
     });
     if (rows.length > 0) {
-      emitWorkScheduleChangesToBotBd(
+      await emitWorkScheduleChangesToBotBd(
         rows.map((r) => ({
           employeeCode: r.employee.employeeCode,
           fullName: r.employee.fullName,
@@ -402,7 +569,9 @@ export function emitBdScheduleRangeAfterMutation(params: {
         })),
       );
     }
-  })().catch(() => undefined);
+  } catch {
+    // Non-fatal
+  }
 }
 
 export async function flushBotBdOutbox(limit = 50): Promise<{ sent: number; failed: number }> {
@@ -470,7 +639,14 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
   const bdDept = await resolveBdDepartment();
   const results: Array<{ eventId: string; topic: string; status: string; appliedCount?: number; message?: string }> = [];
   const touchedTopics = new Set<
-    'schedules' | 'timesheets' | 'overtime' | 'leave_requests' | 'leave_ledger' | 'notifications'
+    | 'schedules'
+    | 'timesheets'
+    | 'overtime'
+    | 'leave_requests'
+    | 'leave_ledger'
+    | 'notifications'
+    | 'departments'
+    | 'employees'
   >();
   const SYNC_ACTOR_NAME = 'Đồng bộ Bot Bảo Dưỡng';
 
@@ -567,12 +743,7 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
         const singleMode = items.length === 1;
         for (const item of items) {
           if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-          const emp = await prisma.employee.findFirst({
-            where: {
-              departmentId: bdDept.id,
-              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
-            },
-          });
+          const emp = await resolveBdEmployeeByCodeOrName(bdDept.id, item.employeeCode, item.fullName);
           if (!emp) continue;
 
           const yearGuess = Number(item.workDate.slice(0, 4)) || 2027;
@@ -587,7 +758,14 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                 },
               },
             });
-            if (lockRec?.status === 'LOCKED') {
+            const resolvedLock = resolveDepartmentWeekLock({
+              week,
+              todayYMD: getTodayVN(),
+              role: 'DEPARTMENT_MANAGER',
+              lockRecord: lockRec,
+              canEditPastWeek: false,
+            });
+            if (!resolvedLock.canEdit) {
               lockedSkipped += 1;
               continue;
             }
@@ -730,12 +908,7 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
         let lockedSkipped = 0;
         for (const item of items) {
           if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-          const emp = await prisma.employee.findFirst({
-            where: {
-              departmentId: bdDept.id,
-              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
-            },
-          });
+          const emp = await resolveBdEmployeeByCodeOrName(bdDept.id, item.employeeCode, item.fullName);
           if (!emp) continue;
           const y = Number(item.workDate.slice(0, 4));
           const m = Number(item.workDate.slice(5, 7));
@@ -804,12 +977,7 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
 
         for (const item of items) {
           if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-          const emp = await prisma.employee.findFirst({
-            where: {
-              departmentId: bdDept.id,
-              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
-            },
-          });
+          const emp = await resolveBdEmployeeByCodeOrName(bdDept.id, item.employeeCode, item.fullName);
           if (!emp) continue;
 
           if (item.kind === 'CARRYOVER') {
@@ -983,12 +1151,7 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
 
         for (const item of items) {
           if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-          const emp = await prisma.employee.findFirst({
-            where: {
-              departmentId: bdDept.id,
-              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
-            },
-          });
+          const emp = await resolveBdEmployeeByCodeOrName(bdDept.id, item.employeeCode, item.fullName);
           if (!emp) continue;
 
           const y = Number(item.workDate.slice(0, 4)) || 2027;
@@ -1003,7 +1166,14 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                 },
               },
             });
-            if (lockRec?.status === 'LOCKED') {
+            const resolvedLock = resolveDepartmentWeekLock({
+              week,
+              todayYMD: getTodayVN(),
+              role: 'DEPARTMENT_MANAGER',
+              lockRecord: lockRec,
+              canEditPastWeek: false,
+            });
+            if (!resolvedLock.canEdit) {
               lockedSkipped += 1;
               continue;
             }
@@ -1018,6 +1188,17 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
                 await tx.leaveRequest.delete({ where: { id: existing.id } });
                 if (existing.requestedShiftCode === 'NBG') {
                   await recomputeEmployeeCompOffBalance(tx, emp.id);
+                }
+                const curSched = await tx.dailySchedule.findUnique({
+                  where: { uq_employee_work_date: { employeeId: emp.id, workDate: existing.workDate } },
+                });
+                if (
+                  curSched &&
+                  normalizeShiftCode(curSched.shiftCode).toUpperCase() ===
+                    normalizeShiftCode(existing.requestedShiftCode).toUpperCase()
+                ) {
+                  await tx.dailySchedule.delete({ where: { id: curSched.id } });
+                  touchedTopics.add('schedules');
                 }
               });
               await createHrNotification({
@@ -1089,6 +1270,64 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
             if (item.requestedShiftCode === 'NBG') {
               await recomputeEmployeeCompOffBalance(tx, emp.id);
             }
+            // Keep HRM daily_schedules in sync with Bot BD leave request status (no outbound echo!)
+            if (hrmStatus === 'APPROVED') {
+              const deptRules: ShiftRuleInput[] = bdDept.shiftRules.map((r) => ({
+                shiftCode: r.shiftCode,
+                category: r.category,
+                countsAsWork: r.countsAsWork,
+                workDaysWeight: Number(r.workDaysWeight),
+                countsAsLunch: r.countsAsLunch,
+                countsAsDinner: r.countsAsDinner,
+                description: r.description,
+              }));
+              const evShift = evaluateShift({
+                departmentCode: bdDept.code,
+                rawShiftCode: item.requestedShiftCode,
+                departmentRules: deptRules,
+                includeInLunch: emp.includeInLunch,
+                includeInDinner: emp.includeInDinner,
+              });
+              await tx.dailySchedule.upsert({
+                where: { uq_employee_work_date: { employeeId: emp.id, workDate: workDateObj } },
+                update: {
+                  shiftCode: evShift.normalizedCode,
+                  isWorking: evShift.isWorking,
+                  workUnits: new Prisma.Decimal(evShift.workUnits),
+                  hasLunch: evShift.hasLunch,
+                  hasDinner: evShift.hasDinner,
+                  isManualMealOverride: false,
+                  cellNote: item.reason?.trim() || null,
+                },
+                create: {
+                  employeeId: emp.id,
+                  workDate: workDateObj,
+                  shiftCode: evShift.normalizedCode,
+                  isWorking: evShift.isWorking,
+                  workUnits: new Prisma.Decimal(evShift.workUnits),
+                  hasLunch: evShift.hasLunch,
+                  hasDinner: evShift.hasDinner,
+                  isManualMealOverride: false,
+                  cellNote: item.reason?.trim() || null,
+                },
+              });
+              touchedTopics.add('schedules');
+            } else if (
+              existing?.status === 'APPROVED' &&
+              (hrmStatus === 'CANCELLED' || hrmStatus === 'REJECTED')
+            ) {
+              const curSched = await tx.dailySchedule.findUnique({
+                where: { uq_employee_work_date: { employeeId: emp.id, workDate: workDateObj } },
+              });
+              if (
+                curSched &&
+                normalizeShiftCode(curSched.shiftCode).toUpperCase() ===
+                  normalizeShiftCode(existing.requestedShiftCode).toUpperCase()
+              ) {
+                await tx.dailySchedule.delete({ where: { id: curSched.id } });
+                touchedTopics.add('schedules');
+              }
+            }
             return lr;
           });
           const lrEventType =
@@ -1139,12 +1378,7 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
         let applied = 0;
         for (const item of items) {
           if (isIgnoredEmployeeCode(item.employeeCode)) continue;
-          const emp = await prisma.employee.findFirst({
-            where: {
-              departmentId: bdDept.id,
-              employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' },
-            },
-          });
+          const emp = await resolveBdEmployeeByCodeOrName(bdDept.id, item.employeeCode, item.fullName);
           if (!emp) continue;
           await prisma.$transaction(async (tx) => {
             if (item.contractDate !== undefined) {
@@ -1193,6 +1427,133 @@ export async function handleInboundFromBotBd(events: SyncEventEnvelope[]) {
         }
         if (applied > 0) touchedTopics.add('leave_ledger');
         results.push({ eventId: ev.eventId, topic: ev.topic, status: 'APPLIED', appliedCount: applied });
+      } else if (ev.topic === 'SHIFT_RULES') {
+        const p = shiftRulesPayloadSchema.parse(ev.payload);
+        let appliedCount = 0;
+        await prisma.$transaction(async (tx) => {
+          if (p.mealConfig) {
+            await tx.department.update({
+              where: { id: bdDept.id },
+              data: {
+                extraLunchPerDay: Math.max(0, Math.round(p.mealConfig.extraLunchPerDay)),
+                extraDinnerPerDay: Math.max(0, Math.round(p.mealConfig.extraDinnerPerDay)),
+              },
+            });
+            appliedCount += 1;
+          }
+          if (p.mode === 'REPLACE_ALL' && p.rules && p.rules.length > 0) {
+            const activeRules = p.rules.filter((r) => r.isActive !== false);
+            await tx.departmentShiftRule.deleteMany({ where: { departmentId: bdDept.id } });
+            await tx.departmentShiftRule.createMany({
+              data: activeRules.map((r, idx) => ({
+                departmentId: bdDept.id,
+                shiftCode: r.shiftCode.trim(),
+                category: r.category,
+                countsAsWork: r.countsAsWork,
+                workDaysWeight: new Prisma.Decimal(r.workDaysWeight),
+                countsAsLunch: r.countsAsLunch,
+                countsAsDinner: r.countsAsDinner,
+                description: r.description?.trim() || null,
+                sortOrder: r.sortOrder ?? idx + 1,
+              })),
+            });
+            appliedCount += activeRules.length;
+          }
+        });
+        touchedTopics.add('departments');
+        touchedTopics.add('schedules');
+        touchedTopics.add('timesheets');
+        touchedTopics.add('leave_ledger');
+        results.push({ eventId: ev.eventId, topic: ev.topic, status: 'APPLIED', appliedCount });
+      } else if (ev.topic === 'EMPLOYEES') {
+        const { items } = employeesBatchPayloadSchema.parse(ev.payload);
+        let applied = 0;
+        for (const item of items) {
+          if (isIgnoredEmployeeCode(item.employeeCode)) continue;
+          const prevCode = item.previousEmployeeCode?.trim();
+          let existing = prevCode
+            ? await prisma.employee.findFirst({
+                where: {
+                  departmentId: bdDept.id,
+                  employeeCode: { equals: prevCode, mode: 'insensitive' },
+                },
+              })
+            : null;
+          if (!existing) {
+            existing = await resolveBdEmployeeByCodeOrName(
+              bdDept.id,
+              item.employeeCode,
+              item.fullName,
+            );
+          }
+
+          if (item.deleted) {
+            if (existing) {
+              await prisma.employee.update({
+                where: { id: existing.id },
+                data: { status: 'RESIGNED', resignDate: new Date() },
+              });
+              applied += 1;
+            }
+            continue;
+          }
+
+          if (!existing) {
+            // Check code conflict across other departments before creating
+            const globalDup = await prisma.employee.findFirst({
+              where: { employeeCode: { equals: item.employeeCode.trim(), mode: 'insensitive' } },
+            });
+            if (globalDup) continue;
+            await prisma.employee.create({
+              data: {
+                employeeCode: item.employeeCode.trim().toUpperCase(),
+                fullName: item.fullName.trim(),
+                departmentId: bdDept.id,
+                position: item.position?.trim() || 'Nhân viên',
+                teamName: item.teamName?.trim() || null,
+                phone: item.phone?.trim() || null,
+                contractDate: item.contractDate ? parseYMD(item.contractDate) : null,
+                includeInLunch: item.includeInLunch ?? true,
+                includeInDinner: item.includeInDinner ?? true,
+                status: item.hrmStatus ?? (item.isActive ? 'ACTIVE' : 'INACTIVE'),
+                sortOrder: item.sortOrder ?? 0,
+              },
+            });
+            applied += 1;
+          } else {
+            await prisma.employee.update({
+              where: { id: existing.id },
+              data: {
+                employeeCode: item.employeeCode.trim().toUpperCase(),
+                fullName: item.fullName.trim(),
+                ...(item.position !== undefined ? { position: item.position?.trim() || 'Nhân viên' } : {}),
+                ...(item.teamName !== undefined ? { teamName: item.teamName?.trim() || null } : {}),
+                ...(item.phone !== undefined ? { phone: item.phone?.trim() || null } : {}),
+                ...(item.contractDate !== undefined
+                  ? { contractDate: item.contractDate ? parseYMD(item.contractDate) : null }
+                  : {}),
+                ...(item.includeInLunch !== undefined ? { includeInLunch: item.includeInLunch } : {}),
+                ...(item.includeInDinner !== undefined ? { includeInDinner: item.includeInDinner } : {}),
+                ...(item.sortOrder !== undefined ? { sortOrder: item.sortOrder } : {}),
+                status:
+                  item.hrmStatus ??
+                  (item.isActive
+                    ? existing.status === 'MATERNITY_LEAVE'
+                      ? 'MATERNITY_LEAVE'
+                      : 'ACTIVE'
+                    : existing.status === 'RESIGNED'
+                      ? 'RESIGNED'
+                      : 'INACTIVE'),
+              },
+            });
+            applied += 1;
+          }
+        }
+        if (applied > 0) {
+          touchedTopics.add('employees');
+          touchedTopics.add('schedules');
+        }
+        results.push({ eventId: ev.eventId, topic: ev.topic, status: 'APPLIED', appliedCount: applied });
       } else {
         results.push({
           eventId: ev.eventId,
@@ -1227,7 +1588,7 @@ export async function getBdSnapshot(from: string, to: string) {
   const fromObj = parseYMD(from);
   const toObj = parseYMD(to);
 
-  const [weekLocksRaw, tsLocksRaw, otLocksRaw, schedulesRaw, timesheetsRaw, overtimeRaw, carryOversRaw, leaveRequestsRaw, leaveConfigsRaw] = await Promise.all([
+  const [weekLocksRaw, tsLocksRaw, otLocksRaw, schedulesRaw, timesheetsRaw, overtimeRaw, carryOversRaw, leaveRequestsRaw, leaveConfigsRaw, employeesRaw] = await Promise.all([
     prisma.weekDepartmentLock.findMany({ where: { departmentId: bdDept.id } }),
     prisma.timesheetPeriodLock.findMany(),
     prisma.overtimePeriodLock.findMany(),
@@ -1270,6 +1631,10 @@ export async function getBdSnapshot(from: string, to: string) {
     prisma.employeeAnnualLeaveConfig.findMany({
       where: { employee: { departmentId: bdDept.id } },
       include: { employee: { select: { employeeCode: true, fullName: true, contractDate: true } } },
+    }),
+    prisma.employee.findMany({
+      where: { departmentId: bdDept.id },
+      orderBy: [{ sortOrder: 'asc' }, { employeeCode: 'asc' }],
     }),
   ]);
 
@@ -1347,7 +1712,11 @@ export async function getBdSnapshot(from: string, to: string) {
           updatedAt: co.updatedAt.toISOString(),
         })),
       ...overtimeRaw
-        .filter((r) => !isIgnoredEmployeeCode(r.employee.employeeCode))
+        .filter(
+          (r) =>
+            !isIgnoredEmployeeCode(r.employee.employeeCode) &&
+            (r.entryType === 'COMP_OFF_DEDUCT' || r.compensationType === 'COMP_OFF'),
+        )
         .map((r) => {
           const extId = r.externalSyncId ?? `hrm-ot:${r.id}`;
           const status = (r.status === 'PENDING_HR' ? 'PENDING' : r.status === 'REJECTED' ? 'REJECTED' : 'APPROVED') as
@@ -1402,6 +1771,29 @@ export async function getBdSnapshot(from: string, to: string) {
         notes: c.notes,
         updatedAt: c.updatedAt.toISOString(),
       })),
+    mealConfig: {
+      extraLunchPerDay: bdDept.extraLunchPerDay,
+      extraDinnerPerDay: bdDept.extraDinnerPerDay,
+      updatedAt: bdDept.updatedAt.toISOString(),
+    },
+    shiftRules: [...bdDept.shiftRules]
+      .sort((a, b) =>
+        a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.shiftCode.localeCompare(b.shiftCode),
+      )
+      .map((r) => ({
+        shiftCode: r.shiftCode,
+        category: r.category,
+        countsAsWork: r.countsAsWork,
+        workDaysWeight: Number(r.workDaysWeight),
+        countsAsLunch: r.countsAsLunch,
+        countsAsDinner: r.countsAsDinner,
+        description: r.description,
+        sortOrder: r.sortOrder,
+        isActive: true,
+      })),
+    employees: employeesRaw
+      .filter((e) => !isIgnoredEmployeeCode(e.employeeCode))
+      .map((e) => mapHrmEmployeeToSyncItem(e)),
   };
 }
 

@@ -10,6 +10,11 @@ import { Errors } from '../../utils/errors';
 import { recordSystemLog } from '../../utils/systemLog.util';
 import { parseYMD } from '../../utils/week2027.util';
 import { sortEmployeesWithDepartment } from '../../utils/employeeSort.util';
+import {
+  emitEmployeesToBotBd,
+  isBdDepartmentId,
+  mapHrmEmployeeToSyncItem,
+} from '../integrations/bot-bd-sync.service';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -136,6 +141,12 @@ router.patch(
         })
       )
     );
+    if (await isBdDepartmentId(body.departmentId)) {
+      const reordered = await prisma.employee.findMany({
+        where: { id: { in: body.orderedEmployeeIds }, departmentId: body.departmentId },
+      });
+      await emitEmployeesToBotBd(reordered.map((e) => mapHrmEmployeeToSyncItem(e)));
+    }
     res.json({ success: true, data: { updated: body.orderedEmployeeIds.length } });
   })
 );
@@ -224,6 +235,10 @@ router.post(
       return emp;
     });
 
+    if (await isBdDepartmentId(created.departmentId)) {
+      await emitEmployeesToBotBd([mapHrmEmployeeToSyncItem(created)]);
+    }
+
     res.status(201).json({
       success: true,
       data: {
@@ -249,8 +264,10 @@ router.patch(
   requirePermission('employees.manage'),
   asyncHandler(async (req, res) => {
     const body = updateEmployeeSchema.parse(req.body);
+    const empId = String(req.params.id);
+    const previous = await prisma.employee.findUnique({ where: { id: empId } });
     const updated = await prisma.employee.update({
-      where: { id: String(req.params.id) },
+      where: { id: empId },
       data: {
         ...(body.employeeCode !== undefined ? { employeeCode: body.employeeCode.trim().toUpperCase() } : {}),
         ...(body.caddieNumber !== undefined
@@ -300,6 +317,26 @@ router.patch(
       summary: `Cập nhật hồ sơ nhân sự ${updated.fullName} (${updated.employeeCode}) — ${updated.department.code}`,
     });
 
+    const wasBd = previous ? await isBdDepartmentId(previous.departmentId) : false;
+    const isNowBd = await isBdDepartmentId(updated.departmentId);
+    if (isNowBd) {
+      await emitEmployeesToBotBd([
+        mapHrmEmployeeToSyncItem(updated, {
+          previousEmployeeCode:
+            previous && previous.employeeCode !== updated.employeeCode
+              ? previous.employeeCode
+              : null,
+        }),
+      ]);
+    } else if (wasBd && !isNowBd) {
+      await emitEmployeesToBotBd([
+        mapHrmEmployeeToSyncItem(updated, {
+          previousEmployeeCode: previous?.employeeCode ?? null,
+          forceInactive: true,
+        }),
+      ]);
+    }
+
     res.json({
       success: true,
       data: {
@@ -324,8 +361,10 @@ router.delete(
       }
       const deleted = await prisma.employee.delete({
         where: { id },
-        select: { id: true, fullName: true, employeeCode: true },
       });
+      if (await isBdDepartmentId(deleted.departmentId)) {
+        await emitEmployeesToBotBd([mapHrmEmployeeToSyncItem(deleted, { deleted: true })]);
+      }
       await recordSystemLog({
         req,
         module: 'EMPLOYEES',
@@ -342,8 +381,10 @@ router.delete(
     const resigned = await prisma.employee.update({
       where: { id },
       data: { status: 'RESIGNED', resignDate: new Date() },
-      select: { id: true, fullName: true, employeeCode: true },
     });
+    if (await isBdDepartmentId(resigned.departmentId)) {
+      await emitEmployeesToBotBd([mapHrmEmployeeToSyncItem(resigned)]);
+    }
     await recordSystemLog({
       req,
       module: 'EMPLOYEES',

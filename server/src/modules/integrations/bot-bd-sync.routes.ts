@@ -7,6 +7,7 @@ import { requireNonCaddie, requirePermission } from '../../middlewares/rbac.midd
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import {
+  emitAllBdMetaToBotBd,
   flushBotBdOutbox,
   getBdDepartmentCode,
   getBdSnapshot,
@@ -115,6 +116,38 @@ botBdSyncRouter.post(
   asyncHandler(async (req, res) => {
     const q = adminStatusSchema.parse(req.body ?? {});
     const result = await flushBotBdOutbox(q.limit ?? 50);
+    res.json({ success: true, data: result });
+  }),
+);
+
+botBdSyncRouter.post(
+  '/push-meta',
+  authenticate,
+  requireNonCaddie,
+  requirePermission('schedules.lock_unlock'),
+  asyncHandler(async (_req, res) => {
+    const result = await emitAllBdMetaToBotBd();
+    res.json({ success: true, data: result });
+  }),
+);
+
+// Vercel Cron / server-to-server flush endpoint
+botBdSyncRouter.get(
+  '/cron/flush',
+  asyncHandler(async (req, res) => {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const okCron = cronSecret ? verifySyncSecretConstantTime(bearerToken, cronSecret) : false;
+    const okSync = verifySyncSecretConstantTime(req.headers['x-sync-secret'], env.HRM_SYNC_SECRET);
+    if (!okCron && !okSync) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'CRON_SECRET hoặc X-Sync-Secret không hợp lệ.' },
+      });
+      return;
+    }
+    const result = await flushBotBdOutbox(100);
     res.json({ success: true, data: result });
   }),
 );

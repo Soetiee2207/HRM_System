@@ -7,6 +7,8 @@ import { hasPermission, requireNonCaddie, requirePermission, resolveScopedDepart
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { recordSystemLog } from '../../utils/systemLog.util';
+import { emitShiftRulesToBotBd } from '../integrations/bot-bd-sync.service';
+import { bumpRealtimeTopics } from '../realtime/realtime.service';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -126,6 +128,13 @@ router.patch(
       targetLabel: `${updated.code} — ${updated.name}`,
       summary: `Cập nhật bộ phận ${updated.code} (cơm trưa +${updated.extraLunchPerDay}, tối +${updated.extraDinnerPerDay})`,
     });
+    if (body.extraLunchPerDay !== undefined || body.extraDinnerPerDay !== undefined) {
+      await emitShiftRulesToBotBd(updated.id, 'MEAL_CONFIG_ONLY');
+    }
+    void bumpRealtimeTopics(['departments'], {
+      actorId: req.user?.id,
+      summary: 'DEPARTMENT_UPDATED',
+    }).catch(() => undefined);
     res.json({ success: true, data: updated });
   })
 );
@@ -207,6 +216,12 @@ router.put(
         orderBy: [{ sortOrder: 'asc' }],
       });
     });
+
+    await emitShiftRulesToBotBd(deptId, 'REPLACE_ALL');
+    void bumpRealtimeTopics(['departments', 'schedules', 'timesheets', 'leave_ledger'], {
+      actorId: req.user?.id,
+      summary: 'SHIFT_RULES_UPDATED',
+    }).catch(() => undefined);
 
     res.json({
       success: true,

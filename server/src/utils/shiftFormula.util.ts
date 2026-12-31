@@ -124,20 +124,36 @@ export function isWeeklyOffCode(rawCode: string | null | undefined): boolean {
   return getWeeklyOffWeight(rawCode) > 0;
 }
 
-export function isOffShiftCode(rawCode: string | null | undefined): boolean {
+export function isOffShiftCode(
+  rawCode: string | null | undefined,
+  departmentRules?: ShiftRuleInput[],
+): boolean {
   const upper = normalizeShiftCode(rawCode).toUpperCase();
   if (!upper) return false;
   if (upper === 'CT') return false;
+  if (departmentRules && departmentRules.length > 0) {
+    const compact = upper.replace(/\s+/g, '');
+    const matched = departmentRules.find((r) => {
+      const rUpper = normalizeShiftCode(r.shiftCode).toUpperCase();
+      return rUpper === upper || (rUpper.startsWith('1/2 ') && rUpper.replace(/\s+/g, '') === compact);
+    });
+    if (matched) {
+      return matched.category !== 'WORK' && matched.category !== 'BUSINESS_TRIP';
+    }
+  }
   if (OFF_CODE_CATEGORIES[upper]) return true;
   if (/^NB[-\s]?\d+(\.\d+)?$/i.test(upper)) return true;
   return false;
 }
 
-export function requiresLeaveApprovalCode(rawCode: string | null | undefined): boolean {
+export function requiresLeaveApprovalCode(
+  rawCode: string | null | undefined,
+  departmentRules?: ShiftRuleInput[],
+): boolean {
   const upper = normalizeShiftCode(rawCode).toUpperCase();
   if (!upper) return false;
   if (isWeeklyOffCode(upper)) return false;
-  return isOffShiftCode(upper);
+  return isOffShiftCode(upper, departmentRules);
 }
 
 const OFF_CODE_CATEGORIES: Record<string, ShiftCategory> = {
@@ -176,6 +192,9 @@ const OFF_CODE_CATEGORIES: Record<string, ShiftCategory> = {
   L: 'HOLIDAY',
   TS: 'SICK_LEAVE',
   BH: 'SICK_LEAVE',
+  NCD: 'SICK_LEAVE',
+  '1/2 NCD': 'SICK_LEAVE',
+  '1/2NCD': 'SICK_LEAVE',
   'CĐ': 'SICK_LEAVE',
   CD: 'SICK_LEAVE',
 };
@@ -196,6 +215,9 @@ const OFF_DEFAULT_WORK_UNITS: Record<string, number> = {
   '1/2NBL': 1.0,
   '1/2 NKL': 0.5,
   '1/2NKL': 0.5,
+  NCD: 1.0,
+  '1/2 NCD': 1.0,
+  '1/2NCD': 1.0,
 };
 
 const COMMON_OFF_RULES: ShiftRuleInput[] = [

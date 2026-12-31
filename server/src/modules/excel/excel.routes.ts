@@ -5,8 +5,13 @@ import { requireNonCaddie, requirePermission, resolveScopedDepartmentId } from '
 import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { recordSystemLog } from '../../utils/systemLog.util';
-import { getActiveWeekNumber, getTodayVN } from '../../utils/week2027.util';
+import { getActiveWeekNumber, getTodayVN, getWeekByNumber } from '../../utils/week2027.util';
 import { generateWeeklyExcelBuffer, importWeeklyExcel } from './excel.service';
+import {
+  emitBdScheduleRangeAfterMutation,
+  getBotBdDepartmentCode,
+} from '../integrations/bot-bd-sync.service';
+import { prisma } from '../../config/db';
 
 const router = Router();
 router.use(authenticate, requireNonCaddie);
@@ -74,6 +79,20 @@ router.post(
         targetLabel: `Tuần ${weekNumber}/${year}`,
         summary: `Import Excel lịch làm việc Tuần ${weekNumber}/${year} (${req.file.originalname})`,
       });
+      const weekInfo = getWeekByNumber(weekNumber, year);
+      if (weekInfo) {
+        const bdEmps = await prisma.employee.findMany({
+          where: { department: { code: getBotBdDepartmentCode() } },
+          select: { id: true },
+        });
+        if (bdEmps.length > 0) {
+          await emitBdScheduleRangeAfterMutation({
+            employeeIds: bdEmps.map((e) => e.id),
+            startDate: weekInfo.startDate,
+            endDate: weekInfo.endDate,
+          });
+        }
+      }
     }
 
     res.json({ success: true, data: result });

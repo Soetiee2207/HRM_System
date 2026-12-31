@@ -109,7 +109,16 @@ export function getScheduleExcelCellStyle(
     };
   }
   if (
-    ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', '1/2 NKL', '1/2NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS', 'CĐ', 'CD'].includes(code)
+    ['NCD', '1/2 NCD', '1/2NCD', 'CĐ', 'CD'].includes(code)
+  ) {
+    return {
+      fillArgb: EXCEL_COLOR_PALETTE.violet100,
+      fontArgb: EXCEL_COLOR_PALETTE.violet900,
+      bold: true,
+    };
+  }
+  if (
+    ['NỐ', 'NO', 'NCỐ', 'NCO', 'NKL', '1/2 NKL', '1/2NKL', 'NBH', 'NTS', 'OL', 'BH', 'TS'].includes(code)
   ) {
     return {
       fillArgb: EXCEL_COLOR_PALETTE.rose200,
@@ -191,6 +200,13 @@ export function getTimesheetExcelCellStyle(
     return {
       fillArgb: EXCEL_COLOR_PALETTE.rose200,
       fontArgb: EXCEL_COLOR_PALETTE.rose950,
+      bold: true,
+    };
+  }
+  if (s === 'NCD' || s === '1/2NCD' || s === 'CĐ') {
+    return {
+      fillArgb: EXCEL_COLOR_PALETTE.violet100,
+      fontArgb: EXCEL_COLOR_PALETTE.violet900,
       bold: true,
     };
   }

@@ -44,6 +44,8 @@ export const OFF_CODE_LABELS: Record<string, string> = {
   '1/2 NKL': 'Nửa ngày nghỉ không lương (0.5 công)',
   NBH: 'Nghỉ bảo hiểm',
   NTS: 'Nghỉ thai sản',
+  NCD: 'Nghỉ chế độ',
+  '1/2 NCD': 'Nửa ngày nghỉ chế độ',
 };
 
 export function normalizeShiftCode(raw: string | null | undefined): string {
@@ -91,6 +93,9 @@ const OFF_SET = new Set([
   'L',
   'TS',
   'BH',
+  'NCD',
+  '1/2 NCD',
+  '1/2NCD',
   'CĐ',
   'CD',
 ]);
@@ -111,6 +116,9 @@ const OFF_DEFAULT_WORK_UNITS: Record<string, number> = {
   '1/2NBL': 1.0,
   '1/2 NKL': 0.5,
   '1/2NKL': 0.5,
+  NCD: 1.0,
+  '1/2 NCD': 1.0,
+  '1/2NCD': 1.0,
 };
 
 export function getWeeklyOffWeightClient(rawCode: string | null | undefined): number {
