@@ -317,3 +317,173 @@ test('parseCaddieMessage matches bot mention identically in Unicode NFC and NFD 
     expected
   );
 });
+
+test('parseCaddieMessage handles trailing punctuation on dates and multiple commands on the same line', () => {
+  const opts = { refYMD: '2027-01-01', botNames: ['Bot quản lý lịch nghỉ'] };
+
+  // Exact incident message from Nga on 01/01/2027
+  assert.deepEqual(
+    parseCaddieMessage('@Bot quản lý lịch nghỉ 103 xnp 3/1. xnt 5/1.\n44 xnt 5/1.', opts),
+    [
+      {
+        kind: 'LEAVE',
+        command: 'xnp',
+        shiftCode: 'NP',
+        isHalfDay: false,
+        caddieNumber: '103',
+        dates: ['2027-01-03'],
+        reason: null,
+      },
+      {
+        kind: 'LEAVE',
+        command: 'xnt',
+        shiftCode: 'NT',
+        isHalfDay: false,
+        caddieNumber: '103',
+        dates: ['2027-01-05'],
+        reason: null,
+      },
+      {
+        kind: 'LEAVE',
+        command: 'xnt',
+        shiftCode: 'NT',
+        isHalfDay: false,
+        caddieNumber: '44',
+        dates: ['2027-01-05'],
+        reason: null,
+      },
+    ]
+  );
+
+  // Trailing punctuation variants and missing space after dot
+  assert.deepEqual(parseCaddieMessage('103 xnp 3/1.xnt 5/1.', opts), [
+    {
+      kind: 'LEAVE',
+      command: 'xnp',
+      shiftCode: 'NP',
+      isHalfDay: false,
+      caddieNumber: '103',
+      dates: ['2027-01-03'],
+      reason: null,
+    },
+    {
+      kind: 'LEAVE',
+      command: 'xnt',
+      shiftCode: 'NT',
+      isHalfDay: false,
+      caddieNumber: '103',
+      dates: ['2027-01-05'],
+      reason: null,
+    },
+  ]);
+
+  // Different caddies on same line, semicolon, half-day with dot, dot-date with trailing dot
+  assert.deepEqual(parseCaddieMessage('103 xnp 3.1. 0,5. 44 xnt 5/1;', opts), [
+    {
+      kind: 'LEAVE',
+      command: 'xnp',
+      shiftCode: '1/2P',
+      isHalfDay: true,
+      caddieNumber: '103',
+      dates: ['2027-01-03'],
+      reason: null,
+    },
+    {
+      kind: 'LEAVE',
+      command: 'xnt',
+      shiftCode: 'NT',
+      isHalfDay: false,
+      caddieNumber: '44',
+      dates: ['2027-01-05'],
+      reason: null,
+    },
+  ]);
+
+  // Reason before chained command should be preserved cleanly without trailing punctuation
+  assert.deepEqual(parseCaddieMessage('103 xnp 3/1, 4/1 việc riêng. xnt 5/1.', opts), [
+    {
+      kind: 'LEAVE',
+      command: 'xnp',
+      shiftCode: 'NP',
+      isHalfDay: false,
+      caddieNumber: '103',
+      dates: ['2027-01-03', '2027-01-04'],
+      reason: 'việc riêng',
+    },
+    {
+      kind: 'LEAVE',
+      command: 'xnt',
+      shiftCode: 'NT',
+      isHalfDay: false,
+      caddieNumber: '103',
+      dates: ['2027-01-05'],
+      reason: null,
+    },
+  ]);
+
+  // Singular parseCaddieCommandLine should not pollute reason with next command
+  assert.deepEqual(parseCaddieCommandLine('103 xnp 3/1. xnt 5/1.', opts), {
+    kind: 'LEAVE',
+    command: 'xnp',
+    shiftCode: 'NP',
+    isHalfDay: false,
+    caddieNumber: '103',
+    dates: ['2027-01-03'],
+    reason: null,
+  });
+
+  // Trailing punctuation on CANCEL and AMEND
+  assert.deepEqual(parseCaddieCommandLine('03 huy 24/12.', { refYMD: REF }), {
+    kind: 'CANCEL',
+    command: 'huy',
+    shiftCode: 'ANY',
+    caddieNumber: '03',
+    dates: ['2026-12-24'],
+  });
+  assert.deepEqual(parseCaddieCommandLine('03 dc xnp 24/12 sang 27/12.', { refYMD: REF }), {
+    kind: 'AMEND',
+    command: 'dc',
+    shiftCode: 'NP',
+    caddieNumber: '03',
+    oldDate: '2026-12-24',
+    newDate: '2026-12-27',
+  });
+  assert.deepEqual(parseCaddieMessage('03 huy 24/12. xnt 25/12.', { refYMD: REF }), [
+    {
+      kind: 'CANCEL',
+      command: 'huy',
+      shiftCode: 'ANY',
+      caddieNumber: '03',
+      dates: ['2026-12-24'],
+    },
+    {
+      kind: 'LEAVE',
+      command: 'xnt',
+      shiftCode: 'NT',
+      isHalfDay: false,
+      caddieNumber: '03',
+      dates: ['2026-12-25'],
+      reason: null,
+    },
+  ]);
+  assert.deepEqual(parseCaddieMessage('xnp 103 3/1. xnt 44 5/1.', opts), [
+    {
+      kind: 'LEAVE',
+      command: 'xnp',
+      shiftCode: 'NP',
+      isHalfDay: false,
+      caddieNumber: '103',
+      dates: ['2027-01-03'],
+      reason: null,
+    },
+    {
+      kind: 'LEAVE',
+      command: 'xnt',
+      shiftCode: 'NT',
+      isHalfDay: false,
+      caddieNumber: '44',
+      dates: ['2027-01-05'],
+      reason: null,
+    },
+  ]);
+});
