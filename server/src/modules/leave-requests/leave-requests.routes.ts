@@ -14,7 +14,11 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { Errors } from '../../utils/errors';
 import { createHrNotification } from '../../utils/hrNotification.util';
 import { cancelActiveLeaveRequestsForCells } from '../../utils/leaveCancel.util';
-import { getEmployeeCompOffBreakdown, recomputeEmployeeCompOffBalance } from '../overtime/compOffBalance.util';
+import {
+  getEmployeeCompOffBreakdown,
+  recomputeEmployeeCompOffBalance,
+  roundHours2,
+} from '../overtime/compOffBalance.util';
 import { dispatchPushForNotification } from '../push/push.service';
 import {
   evaluateShift,
@@ -709,16 +713,17 @@ router.post(
         }
       );
 
+      let compOffBreakdown: Awaited<ReturnType<typeof getEmployeeCompOffBreakdown>> | null = null;
       if (isNbg && compOffHoursVal != null) {
-        const bal = await getEmployeeCompOffBreakdown(tx, employee.id);
-        if (compOffHoursVal > bal.availableHours) {
+        compOffBreakdown = await getEmployeeCompOffBreakdown(tx, employee.id);
+        if (compOffHoursVal > compOffBreakdown.availableHours) {
           throw Errors.validation(
-            `Số giờ nghỉ bù còn lại của ${employee.fullName} là ${bal.availableHours}h (TC tồn ${bal.carryOverHours}h + TC duyệt ${bal.earnedApprovedHours}h − Đã dùng/chờ ${Math.round((bal.usedApprovedHours + bal.usedPendingHours) * 100) / 100}h), không đủ để nghỉ ${compOffHoursVal}h.`
+            `Số giờ nghỉ bù còn lại của ${employee.fullName} là ${compOffBreakdown.availableHours}h (TC tồn ${compOffBreakdown.carryOverHours}h + TC duyệt ${compOffBreakdown.earnedApprovedHours}h − Đã dùng/chờ ${Math.round((compOffBreakdown.usedApprovedHours + compOffBreakdown.usedPendingHours) * 100) / 100}h), không đủ để nghỉ ${compOffHoursVal}h.`
           );
         }
       }
 
-      const leaveCreated = await tx.leaveRequest.create({
+      const leaveCreatedRow = await tx.leaveRequest.create({
         data: {
           employeeId: employee.id,
           departmentId: employee.departmentId,
@@ -739,10 +744,38 @@ router.post(
           hrReviewedAt: now,
           hrReviewNote: 'Tự động duyệt & cập nhật lịch',
         },
-        include: LEAVE_INCLUDE,
       });
 
-      if (isNbg || cancelledLeaves.some((c) => c.refundedCompOffHours > 0)) {
+      const actorSummary = {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        role: req.user!.role,
+      };
+      const leaveCreated = {
+        ...leaveCreatedRow,
+        employee: {
+          id: employee.id,
+          employeeCode: employee.employeeCode,
+          fullName: employee.fullName,
+          position: employee.position,
+        },
+        department: {
+          id: employee.department.id,
+          code: employee.department.code,
+          name: employee.department.name,
+        },
+        requestedBy: actorSummary,
+        deptReviewedBy: actorSummary,
+        hrReviewedBy: actorSummary,
+      };
+
+      if (isNbg && compOffHoursVal != null && compOffBreakdown) {
+        const nextBalance = roundHours2(compOffBreakdown.currentBalance - compOffHoursVal);
+        await tx.employee.update({
+          where: { id: employee.id },
+          data: { compOffBalance: new Prisma.Decimal(nextBalance) },
+        });
+      } else if (cancelledLeaves.some((c) => c.refundedCompOffHours > 0)) {
         await recomputeEmployeeCompOffBalance(tx, employee.id);
       }
 
